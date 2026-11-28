@@ -91,8 +91,8 @@ fn column_keys(app: &mut App, k: KeyEvent, ed: &mut LayoutEditor) -> bool {
 
 /// Keys over the module menu. Returns `true` to close the editor.
 fn menu_keys(app: &mut App, k: KeyEvent, ed: &mut LayoutEditor, sel: usize) -> bool {
-    let ids: Vec<&'static str> = app.registry.ids().collect();
-    let Some(&id) = ids.get(sel) else {
+    let ids: Vec<String> = app.registry.ids().map(str::to_string).collect();
+    let Some(id) = ids.get(sel).map(String::as_str) else {
         ed.menu = None;
         return false;
     };

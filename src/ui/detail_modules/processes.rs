@@ -6,13 +6,13 @@ use crate::ui::detail_modules::{DetailContext, DetailModule};
 pub struct Processes;
 
 impl DetailModule for Processes {
-    fn id(&self) -> &'static str {
+    fn id(&self) -> &str {
         "processes"
     }
-    fn title(&self) -> &'static str {
+    fn title(&self) -> &str {
         "PROCESSES"
     }
-    fn description(&self) -> &'static str {
+    fn description(&self) -> &str {
         "Processes running in the workspace"
     }
     fn lines(&self, ctx: &DetailContext<'_>, width: u16) -> Vec<ratatui::text::Line<'static>> {

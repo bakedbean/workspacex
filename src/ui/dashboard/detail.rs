@@ -511,7 +511,7 @@ fn render_container(
     for (i, id) in module_ids.iter().enumerate() {
         match reg.get(id) {
             Some(m) => {
-                virtual_lines.push(Line::from(Span::styled(m.title(), label_style)));
+                virtual_lines.push(Line::from(Span::styled(m.title().to_string(), label_style)));
                 virtual_lines.extend(m.lines(ctx, content_width));
             }
             None => {

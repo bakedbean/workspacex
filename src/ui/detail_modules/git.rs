@@ -15,13 +15,13 @@ use ratatui::text::{Line, Span};
 pub struct Git;
 
 impl DetailModule for Git {
-    fn id(&self) -> &'static str {
+    fn id(&self) -> &str {
         "git"
     }
-    fn title(&self) -> &'static str {
+    fn title(&self) -> &str {
         "GIT"
     }
-    fn description(&self) -> &'static str {
+    fn description(&self) -> &str {
         "Commits ahead, unpushed and uncommitted counts, a commit-size graph, and the commit list"
     }
     fn lines(&self, ctx: &DetailContext<'_>, width: u16) -> Vec<Line<'static>> {

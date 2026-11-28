@@ -6,13 +6,13 @@ use crate::ui::detail_modules::{DetailContext, DetailModule};
 pub struct RecentFiles;
 
 impl DetailModule for RecentFiles {
-    fn id(&self) -> &'static str {
+    fn id(&self) -> &str {
         "recent_files"
     }
-    fn title(&self) -> &'static str {
+    fn title(&self) -> &str {
         "RECENT FILES"
     }
-    fn description(&self) -> &'static str {
+    fn description(&self) -> &str {
         "Files the agent edited, with diff stats"
     }
     fn lines(&self, ctx: &DetailContext<'_>, width: u16) -> Vec<ratatui::text::Line<'static>> {

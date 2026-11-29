@@ -68,7 +68,13 @@ async fn ensure_valid_branch(repo: &Path, branch: &str) -> Result<()> {
 /// refuse it inline instead of closing on a create that is bound to fail.
 pub async fn validate_name(store: &Store, repo: &Repo, name: &str) -> Result<()> {
     let prefix = crate::data::repo::resolve_branch_prefix(repo, store)?;
-    ensure_valid_branch(&repo.path, &compose_branch(&prefix, name)).await
+    validate_name_with_prefix(&repo.path, &prefix, name).await
+}
+
+/// [`validate_name`] with the branch prefix already resolved, for callers
+/// that can't hold the `Store` across the git check (it isn't `Sync`).
+pub async fn validate_name_with_prefix(repo_path: &Path, prefix: &str, name: &str) -> Result<()> {
+    ensure_valid_branch(repo_path, &compose_branch(prefix, name)).await
 }
 
 /// Map a setup run's outcome to the persisted setup status.

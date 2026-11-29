@@ -119,8 +119,14 @@ impl Fixture {
 
     /// Poll loads and draw until `done`.
     fn until(&mut self, done: impl Fn(&Self) -> bool) {
+        self.until_with(done, |_| {});
+    }
+
+    /// [`until`](Self::until), running `each` on the app every round.
+    fn until_with(&mut self, done: impl Fn(&Self) -> bool, mut each: impl FnMut(&mut App)) {
         let deadline = Instant::now() + Duration::from_secs(10);
         loop {
+            each(&mut self.app);
             self.app
                 .user_modules
                 .as_mut()
@@ -132,7 +138,9 @@ impl Fixture {
             }
             assert!(
                 Instant::now() < deadline,
-                "timed out:\n{}",
+                "timed out (focus {:?}, notice {:?}):\n{}",
+                self.app.focus,
+                self.app.module_notice,
                 screen(&self.term)
             );
             std::thread::sleep(Duration::from_millis(10));
@@ -217,6 +225,25 @@ async fn other_keys_are_swallowed_and_esc_returns_focus() {
     assert!(matches!(fx.app.focus, PaneFocus::DetailModule));
     fx.key(KeyCode::Esc).await;
     assert!(matches!(fx.app.focus, PaneFocus::Dashboard));
+}
+
+#[tokio::test(flavor = "multi_thread", worker_threads = 2)]
+async fn a_failing_action_shows_its_error_in_the_footer() {
+    let mut fx = Fixture::new();
+    let shared = std::sync::Arc::new(tokio::sync::Mutex::new(
+        App::new(
+            Store::open_in_memory().unwrap(),
+            PathBuf::from("/tmp/wsx-test"),
+        )
+        .unwrap(),
+    ));
+    fx.key(KeyCode::Tab).await;
+    fx.key(KeyCode::Char('j')).await;
+    fx.key(KeyCode::Enter).await;
+    fx.until_with(
+        |fx| screen(&fx.term).contains("tickets: tickets.lua:14: ran t2"),
+        |app| app.handle_module_events(&shared),
+    );
 }
 
 #[tokio::test(flavor = "multi_thread", worker_threads = 2)]

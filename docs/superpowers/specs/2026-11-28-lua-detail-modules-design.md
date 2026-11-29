@@ -118,9 +118,25 @@ worker owns that module's Lua state.
 
 Runaway protection: a Lua instruction-count hook aborts a render that
 runs longer than 2 seconds of Lua time (time spent waiting in
-`wsx.exec` is bounded by its own timeout instead). A render error, a
+`wsx.exec` is bounded by its own timeout instead). The budget stays on
+while wsx reads the returned tables, since a metatable `__index` can
+run Lua too. Each Lua state has a 64 MiB memory limit. `wsx.exec`
+returns by its deadline even when the program exits but leaves
+background processes holding its pipes: the process group is killed
+and output collection stops after a short grace period. Output is
+capped by lines, spans per line and total characters. A render error, a
 timeout or a malformed return value is cached as an error line in the
 `err` style and logged, and the next refresh tries again.
+
+## Loading off the UI thread
+
+Loading a file means reading it and running its top level, both of
+which can be slow, so neither happens on the UI thread. A new file is
+registered at once as a placeholder that draws `…`; its load runs on the
+module's own thread, and the tick (every 125 ms) collects the result
+without blocking. A changed file keeps its current module until the new
+version has loaded. A load that hasn't finished after 5 seconds is shown
+as failed.
 
 ## Load errors and reload
 
@@ -133,7 +149,10 @@ Once a second, on the housekeeping tick (as `theme.toml` reload does),
 wsx fingerprints the modules directory. A changed file is reloaded in
 place (its worker is replaced and its cache cleared), a new file is
 registered, and a deleted file's module is unregistered; a layout that
-still names it shows the existing `[unknown: id]` line.
+still names it shows the existing `[unknown: id]` line. A file skipped
+for an id clash is retried once that id frees up. If the directory
+can't be read for a reason other than not existing, the loaded modules
+are left as they are.
 
 ## Changes to existing code
 

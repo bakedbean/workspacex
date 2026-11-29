@@ -28,7 +28,7 @@ return {
 
 Then press `b`, then `a`, pick **BRANCH AGE**, and press `Enter`.
 
-The module's id is its file name without `.lua`, lowercased, with characters other than letters, digits and `_` turned into `_`. So `ci-status.lua` has the id `ci_status`. That's the name the `containers` setting uses. A file whose id matches a built-in module, such as `git.lua`, is skipped.
+The module's id is its file name without `.lua`, lowercased, with characters other than letters, digits and `_` turned into `_`. So `ci-status.lua` has the id `ci_status`. That's the name the `containers` setting uses. A file whose id matches a built-in module, such as `git.lua`, is skipped. So is a file whose id matches another custom file's: if `ci-status.lua` and `ci_status.lua` both exist, the one that sorts first by name (`ci-status.lua`) wins. The skipped file is picked up as soon as the id frees up. Skipped files are noted in the wsx log.
 
 More examples are in [`docs/examples/modules`](https://github.com/bakedbean/workspacex/tree/main/docs/examples/modules): TODO counts per file, and GitHub Actions runs for the branch.
 
@@ -41,7 +41,7 @@ The file returns a table:
 | `render`      | Required. `function(ctx, width)` returning the module's lines                 |
 | `title`       | The heading drawn above the module. Defaults to the id in upper case          |
 | `description` | One line for the layout editor's module menu                                  |
-| `interval`    | Seconds between refreshes. Default 5, minimum 1                               |
+| `interval`    | Seconds between refreshes. Default 5, minimum 1, maximum 86400 (a day)       |
 
 Code at the top level of the file runs once, when the file is loaded, so it can hold state that persists between renders, such as a counter or a cache. It must finish within half a second, and it can't call `wsx.exec`.
 
@@ -61,7 +61,7 @@ A line that's a two-item list with a style word as its second item, like `{ "sol
 
 A style is a list of words separated by spaces. Colours come from your theme, so modules match it and change with it: `ok`, `warn`, `err`, `dim`, `path`, `code`, `header`, `attention`, `merged`, `question`, `stalled`, `waiting`, `thinking`, `complete` and `idle`. The modifiers are `bold`, `italic` and `underline`. Unknown words are ignored.
 
-Lines aren't wrapped for you: use `width`, the column's width in characters, to fit them. Escape sequences and control characters are removed, and output stops after 500 lines.
+Lines aren't wrapped for you: use `width`, the column's width in characters, to fit them. Escape sequences and control characters are removed. Output is capped at 500 lines, 100 spans per line, 2,000 characters per span and 100,000 characters in all; past a cap, the rest is dropped and the module ends with `… output truncated`.
 
 ## The `ctx` table
 
@@ -92,16 +92,16 @@ Fields may be added in later versions, but none will be renamed or removed witho
 | `wsx.log(msg)`            | Writes `msg` to the wsx log. `print` does the same                                                |
 | `wsx.api_version`         | `1`                                                                                               |
 
-`wsx.exec` takes the program and its arguments as a list, such as `{ "git", "status", "--short" }`. It runs in the workspace's worktree; `opts.cwd` names another directory, relative to the worktree. `opts.timeout` is in seconds (default 5, at most 30). A program that runs over is killed, and the result has `timed_out = true` and `code = nil`. A program that can't be started, for example because it isn't installed, raises an error, which you can catch with `pcall`.
+`wsx.exec` takes the program and its arguments as a list, such as `{ "git", "status", "--short" }`. It runs in the workspace's worktree; `opts.cwd` names another directory, relative to the worktree. `opts.timeout` is in seconds (default 5, at most 30). wsx never waits past the timeout: a program that runs over is killed along with everything it started, and the result has `timed_out = true` and `code = nil`. A program that exits in time but leaves background processes holding its output also gets `timed_out = true`; those processes are killed, and `code` is the program's own exit code. `stdout` and `stderr` each keep the first 1 MiB. A program that can't be started, for example because it isn't installed, raises an error, which you can catch with `pcall`.
 
-`wsx.read_file` reads a relative path from the worktree.
+`wsx.read_file` reads a relative path from the worktree, or an absolute path as given. It reads regular files only (not directories, pipes or devices) and returns at most the first 4 MiB.
 
 Modules get Lua's `string`, `table`, `math`, `utf8` and `coroutine` libraries, and `os.time`, `os.date`, `os.clock`, `os.difftime` and `os.getenv`. `io`, `require`, `load`, `dofile` and the rest of `os` aren't available, because they could write over the dashboard or exit wsx. Run a program with `wsx.exec` instead.
 
 ## How modules run
 
-Each module runs on its own thread, never in the middle of drawing the screen, so a slow module can't slow the dashboard down. While a module renders for the first time, the bar shows `…`. After that it shows the last result until a new one arrives. wsx renders a module again once `interval` has passed, when you select another workspace, and when the column's width changes.
+Each module loads and runs on its own thread, never in the middle of drawing the screen, so a slow module can't slow the dashboard down. While a file loads, and while the module renders for the first time, the bar shows `…`. When you edit a file, the previous version keeps showing until the new one has loaded. After that it shows the last result until a new one arrives. wsx renders a module again once `interval` has passed, when you select another workspace, and when the column's width changes.
 
-A render that spends more than 2 seconds running Lua is stopped. Time spent waiting for `wsx.exec` doesn't count. When a module fails, whether from a Lua error, a timeout or a return value wsx can't read, its body shows the error in the error colour, and wsx tries again at the next refresh. A file that fails to load shows its error too, under the module's id, until you fix the file. Errors are also written to the wsx log.
+A render that spends more than 2 seconds running Lua is stopped, and so is a file whose top level takes more than half a second. Time spent waiting for `wsx.exec` doesn't count. Each module's Lua may use at most 64 MiB of memory, and a module file may be at most 1 MiB. When a module fails, whether from a Lua error, a timeout or a return value wsx can't read, its body shows the error in the error colour, and wsx tries again at the next refresh. A file that fails to load shows its error too, under the module's id, until you fix the file. Errors are also written to the wsx log.
 
-Modules are trusted like your shell configuration: they can run any program you can.
+Modules are trusted like your shell configuration: they can run any program you can. The limits above keep a buggy module from freezing or crashing wsx; they aren't a security boundary. A program a module starts that moves itself into a new process group, as some daemons do, isn't killed at the timeout, although wsx still stops waiting for it.

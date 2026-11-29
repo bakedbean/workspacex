@@ -3,7 +3,10 @@
 //! never displays a layout that isn't stored.
 
 use crate::app::App;
-use crate::app::detail_bar_layout::{LayoutScope, WidthsEdit, save_layout, stored_layout};
+use crate::app::detail_bar_layout::{
+    LayoutScope, WidthsEdit, drop_layout, fork_layout, save_layout, scope_label, scope_of,
+    stored_layout,
+};
 use crate::config::detail_bar_config::DetailBarConfig;
 use crate::config::detail_bar_layout::{self as ops, Pos, Rows};
 use crate::ui::modal::{LayoutEditor, Modal};
@@ -11,9 +14,14 @@ use crossterm::event::{KeyCode, KeyEvent};
 
 pub(in crate::app::input) fn keys(app: &mut App, k: KeyEvent, mut ed: LayoutEditor) {
     ed.notice = None;
+    let confirming = std::mem::take(&mut ed.confirm_drop);
     ed.cursor = ops::clamp(&ed.rows, ed.cursor);
     let close = match ed.menu {
         Some(sel) => menu_keys(app, k, &mut ed, sel),
+        None if k.code == KeyCode::Char('R') => {
+            toggle_scope(app, &mut ed, confirming);
+            false
+        }
         None => layout_keys(app, k, &mut ed),
     };
     app.modal = (!close).then_some(Modal::DetailBarLayout(ed));
@@ -127,6 +135,48 @@ fn layout_keys(app: &mut App, k: KeyEvent, ed: &mut LayoutEditor) -> bool {
         _ => {}
     }
     false
+}
+
+/// `R`: give the selection's repo its own layout (a copy of the global
+/// one), or, pressed twice in repo scope, drop it and edit the global
+/// layout again.
+fn toggle_scope(app: &mut App, ed: &mut LayoutEditor, confirming: bool) {
+    let Some((repo, name)) = ed.repo.clone() else {
+        ed.notice = Some("select a repo or workspace to give it its own layout".into());
+        return;
+    };
+    let result = match ed.scope {
+        LayoutScope::Global => fork_layout(app, repo).map(|rows| {
+            ed.notice = Some(format!("{name} has its own layout now"));
+            (LayoutScope::Repo(repo), rows)
+        }),
+        LayoutScope::Repo(_) if !confirming => {
+            ed.confirm_drop = true;
+            ed.notice = Some(format!(
+                "press R again to drop {name}'s layout and use the global one"
+            ));
+            return;
+        }
+        LayoutScope::Repo(_) => drop_layout(app, repo).map(|rows| {
+            ed.notice = Some(format!("{name} uses the global layout again"));
+            (LayoutScope::Global, rows)
+        }),
+    };
+    match result {
+        Ok((scope, rows)) => {
+            ed.scope = scope;
+            ed.scope_label = scope_label(app, scope);
+            ed.rows = rows;
+            ed.cursor = ops::clamp(&ed.rows, ed.cursor);
+        }
+        Err(e) => {
+            ed.notice = Some(format!("could not change {name}'s layout: {e}"));
+            ed.scope = scope_of(app, Some(repo));
+            ed.scope_label = scope_label(app, ed.scope);
+            ed.rows = stored_layout(app, ed.scope);
+            ed.cursor = ops::clamp(&ed.rows, ed.cursor);
+        }
+    }
 }
 
 /// Keys over the module menu. Returns `true` to close the editor.

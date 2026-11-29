@@ -99,6 +99,16 @@ pub(crate) fn layout_for(app: &App, repo: Option<RepoId>) -> (LayoutScope, Rows)
     (scope, stored_layout(app, scope))
 }
 
+/// The editor's title for `scope`: `global`, or `repo <name>`.
+pub(crate) fn scope_label(app: &App, scope: LayoutScope) -> String {
+    match scope {
+        LayoutScope::Global => "global".to_string(),
+        LayoutScope::Repo(id) => {
+            repo_of(app, id).map_or_else(|| "repo".to_string(), |r| format!("repo {}", r.name))
+        }
+    }
+}
+
 fn repo_of(app: &App, id: RepoId) -> Option<&crate::data::store::Repo> {
     app.repos.iter().find(|r| r.id == id)
 }
@@ -255,6 +265,59 @@ pub(crate) fn save_layout(
         }
     }
     reshape_widths(app, scope, widths, &rows)
+}
+
+/// Give `repo` its own layout, starting from a copy of the global layout
+/// and the global dragged sizes. Returns the layout it now has.
+pub(crate) fn fork_layout(app: &mut App, repo: RepoId) -> Result<Rows> {
+    let rows = stored_layout(app, LayoutScope::Global);
+    let height = dragged_height(app, LayoutScope::Global);
+    let widths =
+        dragged_widths(app, LayoutScope::Global).map(|w| DetailBarConfig::format_row_widths(&w));
+    save_layout(app, LayoutScope::Repo(repo), &rows, WidthsEdit::Keep)?;
+    app.store
+        .set_repo_detail_bar_sizes(repo, height, widths.as_deref())?;
+    app.repos = app.store.repos()?;
+    Ok(rows)
+}
+
+/// Drop `repo`'s own layout and its dragged sizes, so it shows the global
+/// layout again; other fields of its override are kept. Returns the
+/// global layout.
+pub(crate) fn drop_layout(app: &mut App, repo: RepoId) -> Result<Rows> {
+    let stored = repo_of(app, repo).and_then(|r| r.detail_bar_config.clone());
+    let fix = "the repo's detail_bar_config (s on the dashboard)";
+    let mut obj = match stored.as_deref().map(str::trim).filter(|s| !s.is_empty()) {
+        None => Map::new(),
+        Some(raw) => match serde_json::from_str::<Value>(raw) {
+            Ok(Value::Object(obj)) => obj,
+            _ => {
+                return Err(Error::UserInput(format!(
+                    "the stored detail_bar_config isn't a valid JSON object; fix it with {fix}"
+                )));
+            }
+        },
+    };
+    obj.remove("containers");
+    obj.remove("rows");
+    let raw = if obj.is_empty() {
+        None
+    } else {
+        let value = Value::Object(obj);
+        if let Err(e) = serde_json::from_value::<DetailBarOverride>(value.clone()) {
+            return Err(Error::UserInput(format!(
+                "the stored detail_bar_config is invalid ({e}); fix it with {fix}"
+            )));
+        }
+        Some(
+            serde_json::to_string_pretty(&value)
+                .map_err(|e| Error::UserInput(format!("detail_bar_config: {e}")))?,
+        )
+    };
+    app.store.set_repo_detail_bar_config(repo, raw.as_deref())?;
+    app.store.set_repo_detail_bar_sizes(repo, None, None)?;
+    app.repos = app.store.repos()?;
+    Ok(stored_layout(app, LayoutScope::Global))
 }
 
 /// `stored` (a JSON object, or nothing) with its layout replaced by
@@ -535,6 +598,54 @@ mod tests {
         save_layout(&mut app, scope, &three, WidthsEdit::Clear).unwrap();
         assert_eq!(dragged_widths(&app, scope), None);
         assert_eq!(app.dashboard.detail_widths, Some(vec![vec![1, 1]]));
+    }
+
+    #[test]
+    fn fork_copies_the_global_layout_and_sizes_and_drop_undoes_it() {
+        let (mut app, rid) = app();
+        let global = layout(&[&["agents"], &["git"]]);
+        save_layout(&mut app, LayoutScope::Global, &global, WidthsEdit::Keep).unwrap();
+        set_dragged_height(&mut app, LayoutScope::Global, 15, true).unwrap();
+        set_dragged_widths(&mut app, LayoutScope::Global, vec![vec![2, 1]], true).unwrap();
+        app.store
+            .set_repo_detail_bar_config(rid, Some(r#"{"visible": false}"#))
+            .unwrap();
+        app.refresh().unwrap();
+
+        assert_eq!(fork_layout(&mut app, rid).unwrap(), global);
+        let repo_scope = LayoutScope::Repo(rid);
+        assert_eq!(scope_of(&app, Some(rid)), repo_scope);
+        assert_eq!(stored_layout(&app, repo_scope), global);
+        assert_eq!(dragged_height(&app, repo_scope), Some(15));
+        assert_eq!(dragged_widths(&app, repo_scope), Some(vec![vec![2, 1]]));
+
+        // The repo's edits stay its own.
+        let own = layout(&[&["processes"]]);
+        save_layout(&mut app, repo_scope, &own, WidthsEdit::Clear).unwrap();
+        assert_eq!(stored_layout(&app, LayoutScope::Global), global);
+        assert_eq!(
+            dragged_widths(&app, LayoutScope::Global),
+            Some(vec![vec![2, 1]])
+        );
+
+        assert_eq!(drop_layout(&mut app, rid).unwrap(), global);
+        assert_eq!(scope_of(&app, Some(rid)), LayoutScope::Global);
+        let repo = app.repos.iter().find(|r| r.id == rid).unwrap();
+        let ovr: DetailBarOverride =
+            serde_json::from_str(repo.detail_bar_config.as_deref().unwrap()).unwrap();
+        assert_eq!(ovr.visible, Some(false), "other fields are kept");
+        assert_eq!(ovr.rows, None);
+        assert_eq!(repo.detail_bar_height, None);
+        assert_eq!(repo.detail_bar_widths, None);
+    }
+
+    #[test]
+    fn dropping_a_layout_only_override_clears_it() {
+        let (mut app, rid) = app();
+        fork_layout(&mut app, rid).unwrap();
+        drop_layout(&mut app, rid).unwrap();
+        let repo = app.repos.iter().find(|r| r.id == rid).unwrap();
+        assert_eq!(repo.detail_bar_config, None);
     }
 
     #[test]

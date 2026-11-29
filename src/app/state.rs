@@ -45,7 +45,7 @@ impl App {
             .get_setting(crate::config::detail_bar_config::DetailBarConfig::WIDTHS_SETTING)
             .ok()
             .flatten()
-            .and_then(|w| crate::config::detail_bar_config::DetailBarConfig::parse_widths(&w));
+            .and_then(|w| crate::config::detail_bar_config::DetailBarConfig::parse_row_widths(&w));
         let mut attached_panel = crate::ui::dashboard::side_panel::SidePanelState::default();
         attached_panel.width = panel_width;
         // Several tests construct an `App` only incidentally and then create
@@ -167,9 +167,10 @@ impl App {
             tags_manager_rect: None,
             attention_rects: Vec::new(),
             attention_more_rect: None,
-            detail_scroll_offsets: [0; 4],
+            detail_scroll_offsets: Vec::new(),
             detail_scroll_last_workspace: None,
-            detail_container_rects: [None; 4],
+            detail_container_rects: Vec::new(),
+            detail_drawn_slots: None,
             detail_columns: Vec::new(),
             attached_pane_rects: Vec::new(),
             attached_pane_focus_rects: Vec::new(),
@@ -937,10 +938,11 @@ pub struct App {
     /// the updates panel. Same draw-populates / input-reads pattern as
     /// `attention_rects`; cleared each frame.
     pub attention_more_rect: Option<ratatui::layout::Rect>,
-    /// Per-slot scroll offset for detail-bar containers. Bumped by mouse
+    /// Per-slot scroll offset for detail-bar containers, a slot per
+    /// container in `DetailBarConfig::containers` order. Bumped by mouse
     /// wheel via `handle_mouse`, clamped on every draw to
     /// `content_height - visible_height` for the matching container.
-    pub detail_scroll_offsets: [u16; 4],
+    pub detail_scroll_offsets: Vec<u16>,
     /// Sentinel for reset-on-workspace-switch. When the selected
     /// workspace changes, `detail_scroll_offsets` zeroes out and this
     /// updates. See `src/ui/dashboard/detail.rs::render`.
@@ -948,11 +950,17 @@ pub struct App {
     /// Rect for each rendered detail-bar container slot, populated each
     /// draw and consumed by `handle_mouse` for hit-testing wheel events.
     /// Mirrors the `chip_rects` draw-populates-input-reads pattern.
-    pub detail_container_rects: [Option<ratatui::layout::Rect>; 4],
-    /// The detail bar's container columns as last drawn, left to right,
-    /// when two or more sit side by side: the separators between them drag
-    /// sideways to resize the pair. Empty otherwise.
-    pub detail_columns: Vec<ratatui::layout::Rect>,
+    pub detail_container_rects: Vec<Option<ratatui::layout::Rect>>,
+    /// Which container slots the full detail bar drew last time it
+    /// rendered: a row dropped for lack of height, or a container the
+    /// narrow collapse hides, is `false`. Unlike `detail_container_rects`
+    /// it survives the per-frame reset, so focus can be settled before
+    /// the bar redraws. `None` until the bar first draws.
+    pub detail_drawn_slots: Option<Vec<bool>>,
+    /// The detail bar's container columns as last drawn, per body row,
+    /// left to right, when two or more sit side by side: the separators
+    /// between them drag sideways to resize the pair. Empty otherwise.
+    pub detail_columns: Vec<Vec<ratatui::layout::Rect>>,
     /// Per-pane `(session, content rect)` from the last attached-view draw.
     /// Consumed by `handle_mouse` to find the pane under the cursor and
     /// forward wheel events to a mouse-aware agent. Cleared each frame.

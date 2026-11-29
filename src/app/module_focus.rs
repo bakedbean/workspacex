@@ -16,9 +16,11 @@ const NOTICE_MS: u64 = 5_000;
 
 impl App {
     /// Ids of the interactive modules the selected workspace's detail
-    /// bar shows, left to right and top to bottom. Empty when the
-    /// selection isn't a workspace, the bar is hidden, or it only shows
-    /// the reply row (repo focus).
+    /// bar shows, row by row, left to right and top to bottom. Empty
+    /// when the selection isn't a workspace, the bar is hidden, or it
+    /// only shows the reply row (repo focus). A container the bar didn't
+    /// draw last time (its row dropped for lack of height, or hidden by
+    /// the narrow collapse) offers no stop: its module can't show focus.
     pub(crate) fn interactive_modules(&self) -> Vec<String> {
         if !matches!(self.selected_target(), Some(SelectionTarget::Workspace(_)))
             || self.dashboard.focused_repo.is_some()
@@ -29,8 +31,18 @@ impl App {
         if !cfg.visible {
             return Vec::new();
         }
+        let drawn = |slot: usize| {
+            self.detail_drawn_slots
+                .as_ref()
+                .is_none_or(|d| d.get(slot).copied().unwrap_or(true))
+        };
         let mut ids: Vec<String> = Vec::new();
-        for id in cfg.containers.iter().flatten() {
+        let visible = cfg
+            .containers()
+            .enumerate()
+            .filter(|(slot, _)| drawn(*slot))
+            .flat_map(|(_, c)| c);
+        for id in visible {
             // A module placed twice is one Tab stop: focus is by id, so a
             // second stop would find the first again and trap Tab.
             if !ids.contains(id)

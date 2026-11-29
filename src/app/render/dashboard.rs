@@ -309,7 +309,7 @@ pub(super) fn draw_dashboard(f: &mut ratatui::Frame, app: &mut App, area: ratatu
                     if let Some(sep) = app
                         .dashboard
                         .detail_column_resize
-                        .and_then(|p| out.columns.get(p.right.wrapping_sub(1)))
+                        .and_then(|p| out.columns.get(p.row)?.get(p.right.wrapping_sub(1)))
                     {
                         let sep = ratatui::layout::Rect {
                             x: sep.x + sep.width,
@@ -319,6 +319,8 @@ pub(super) fn draw_dashboard(f: &mut ratatui::Frame, app: &mut App, area: ratatu
                         f.buffer_mut().set_style(sep, app.theme.selected_style());
                     }
                     app.detail_columns = out.columns.clone();
+                    app.detail_drawn_slots =
+                        Some(out.container_rects.iter().map(Option::is_some).collect());
                     out
                 };
                 app.detail_container_rects = out.container_rects;

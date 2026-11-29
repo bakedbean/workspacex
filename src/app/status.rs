@@ -347,7 +347,7 @@ mod derive_stopped_kind_tests {
     #[test]
     fn reset_detail_scroll_zeroes_offsets_on_workspace_change() {
         use crate::data::store::WorkspaceId;
-        let mut offsets = [3u16, 7, 0, 2];
+        let mut offsets = vec![3u16, 7, 0, 2];
         let mut last = Some(WorkspaceId(100));
 
         super::reset_detail_scroll_on_workspace_change(
@@ -356,14 +356,14 @@ mod derive_stopped_kind_tests {
             Some(WorkspaceId(200)),
         );
 
-        assert_eq!(offsets, [0; 4]);
+        assert_eq!(offsets, vec![0; 4]);
         assert_eq!(last, Some(WorkspaceId(200)));
     }
 
     #[test]
     fn reset_detail_scroll_preserves_offsets_on_same_workspace() {
         use crate::data::store::WorkspaceId;
-        let mut offsets = [3u16, 7, 0, 2];
+        let mut offsets = vec![3u16, 7, 0, 2];
         let mut last = Some(WorkspaceId(100));
 
         super::reset_detail_scroll_on_workspace_change(
@@ -382,7 +382,7 @@ mod derive_stopped_kind_tests {
         // App starts with detail_scroll_last_workspace = None and offsets
         // already zero; first draw with a selected workspace should update
         // the sentinel even though the offsets are technically unchanged.
-        let mut offsets = [5u16, 0, 0, 0]; // seeded non-zero
+        let mut offsets = vec![5u16, 0, 0, 0]; // seeded non-zero
         let mut last: Option<WorkspaceId> = None;
 
         super::reset_detail_scroll_on_workspace_change(
@@ -391,7 +391,7 @@ mod derive_stopped_kind_tests {
             Some(WorkspaceId(42)),
         );
 
-        assert_eq!(offsets, [0; 4]);
+        assert_eq!(offsets, vec![0; 4]);
         assert_eq!(last, Some(WorkspaceId(42)));
     }
 }

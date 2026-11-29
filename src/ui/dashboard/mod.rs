@@ -123,10 +123,10 @@ pub struct DashboardState {
     pub detail_height: Option<u16>,
     /// The press on the detail bar's top edge being dragged, if any.
     pub detail_resize: Option<DetailResize>,
-    /// The widths the user dragged the detail bar's containers to, one per
-    /// container; `None` shares the width evenly. Kept in the
-    /// `detail_bar_widths` setting.
-    pub detail_widths: Option<Vec<u16>>,
+    /// The widths the user dragged the detail bar's containers to, per
+    /// body row, one per container; `None` (or an empty row) shares the
+    /// width evenly. Kept in the `detail_bar_widths` setting.
+    pub detail_widths: Option<Vec<Vec<u16>>>,
     /// The press on a separator between detail-bar containers being
     /// dragged, if any.
     pub detail_column_resize: Option<DetailColumnResize>,
@@ -321,6 +321,8 @@ pub struct DetailResize {
 /// it sideways to share their width differently.
 #[derive(Debug, Clone, Copy, PartialEq, Eq)]
 pub struct DetailColumnResize {
+    /// The body row the separator is in.
+    pub row: usize,
     /// The container right of the separator; the drag resizes it and the
     /// one before it.
     pub right: usize,

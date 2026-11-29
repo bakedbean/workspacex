@@ -293,12 +293,12 @@ impl App {
 /// field access lets the borrow checker split disjoint borrows where a
 /// method on `&mut App` cannot.
 pub(crate) fn reset_detail_scroll_on_workspace_change(
-    offsets: &mut [u16; 4],
+    offsets: &mut [u16],
     last_workspace: &mut Option<crate::data::store::WorkspaceId>,
     current: Option<crate::data::store::WorkspaceId>,
 ) {
     if *last_workspace != current {
-        *offsets = [0; 4];
+        offsets.iter_mut().for_each(|o| *o = 0);
         *last_workspace = current;
     }
 }

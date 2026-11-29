@@ -65,8 +65,15 @@ wsx
    is marked `[x]` and appears in the bar's second column. Press Esc,
    move onto AGENTS, and press `d`. Expected: it leaves the drawer and
    the bar. Press `n`, then `X`. Expected: a fourth column appears in
-   the drawer and the bar, then goes away. Press `r`, then `b`.
-   Expected: the default layout, and the drawer closes.
+   the drawer and the bar, then goes away. Press `o`. Expected: a
+   `ROW 2` heading with one empty container appears in the drawer, and
+   the bar splits its body into two rows with a rule between. Press
+   `n`, `a`, walk to `AGENTS`, press Enter, then Esc. Expected: AGENTS
+   shows in the bar's second row, right half. Press `[`. Expected: that
+   row moves above the default one in both. Drag the separator in the
+   AGENTS row. Expected: only that row's columns resize. Press `D`.
+   Expected: the row goes away. Press `r`, then `b`. Expected: the
+   default layout, and the drawer closes.
 
 10. **Git module.** Select a workspace whose branch has commits ahead
     of the repo's base branch and an uncommitted edit. Press `b`, then

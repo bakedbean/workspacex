@@ -76,7 +76,7 @@ pub(in crate::app::input) fn adjust_detail_scroll(
     up: bool,
 ) {
     if slot >= app.detail_scroll_offsets.len() {
-        return;
+        app.detail_scroll_offsets.resize(slot + 1, 0);
     }
     let cur = app.detail_scroll_offsets[slot];
     app.detail_scroll_offsets[slot] = if up {
@@ -257,9 +257,10 @@ pub(in crate::app::input) async fn handle_mouse(app: &mut App, shared: &SharedAp
 
             // A press on a separator between detail-bar containers starts
             // dragging it sideways to share their width differently.
-            if let Some(right) = detail_separator_at(&app.detail_columns, &m) {
+            if let Some((row, right)) = detail_separator_at(&app.detail_columns, &m) {
                 app.dashboard.detail_column_resize =
                     Some(crate::ui::dashboard::DetailColumnResize {
+                        row,
                         right,
                         from_column: m.column,
                         moved: false,
@@ -576,18 +577,25 @@ fn detail_bar_resize(app: &mut App, m: &MouseEvent) -> bool {
     true
 }
 
-/// The container right of the separator `m` is on, if any. A separator
-/// sits one cell right of each column but the last, spanning its rows.
-fn detail_separator_at(columns: &[ratatui::layout::Rect], m: &MouseEvent) -> Option<usize> {
-    columns
-        .windows(2)
-        .position(|pair| {
-            let left = pair[0];
-            m.column == left.x.saturating_add(left.width)
-                && m.row >= left.y
-                && m.row < left.y.saturating_add(left.height)
-        })
-        .map(|i| i + 1)
+/// The body row and the container right of the separator `m` is on, if
+/// any. A separator sits one cell right of each column but the last,
+/// spanning its rows. On a rule shared by two rows, the upper row's
+/// separator wins.
+fn detail_separator_at(
+    rows: &[Vec<ratatui::layout::Rect>],
+    m: &MouseEvent,
+) -> Option<(usize, usize)> {
+    rows.iter().enumerate().find_map(|(row, columns)| {
+        columns
+            .windows(2)
+            .position(|pair| {
+                let left = pair[0];
+                m.column == left.x.saturating_add(left.width)
+                    && m.row >= left.y
+                    && m.row < left.y.saturating_add(left.height)
+            })
+            .map(|i| (row, i + 1))
+    })
 }
 
 /// The column widths with the separator left of container `right` moved
@@ -619,7 +627,12 @@ fn detail_column_resize(app: &mut App, m: &MouseEvent) -> bool {
     let Some(mut press) = app.dashboard.detail_column_resize else {
         return false;
     };
-    if app.modal.is_some() || app.detail_columns.len() <= press.right {
+    if app.modal.is_some()
+        || app
+            .detail_columns
+            .get(press.row)
+            .is_none_or(|c| c.len() <= press.right)
+    {
         app.dashboard.detail_column_resize = None;
         return false;
     }
@@ -637,13 +650,20 @@ fn detail_column_resize(app: &mut App, m: &MouseEvent) -> bool {
     if !press.moved {
         return true;
     }
-    let Some(widths) = detail_widths_at(&app.detail_columns, press.right, m.column) else {
+    let Some(row_widths) = detail_widths_at(&app.detail_columns[press.row], press.right, m.column)
+    else {
         return true;
     };
+    // Only the dragged row changes; other rows keep what they had.
+    let mut widths = app.dashboard.detail_widths.clone().unwrap_or_default();
+    if widths.len() <= press.row {
+        widths.resize(press.row + 1, Vec::new());
+    }
+    widths[press.row] = row_widths;
     if release {
         if let Err(e) = app.store.set_setting(
             crate::config::detail_bar_config::DetailBarConfig::WIDTHS_SETTING,
-            &crate::config::detail_bar_config::DetailBarConfig::format_widths(&widths),
+            &crate::config::detail_bar_config::DetailBarConfig::format_row_widths(&widths),
         ) {
             tracing::warn!(error = %e, "failed to persist detail_bar_widths");
         }

@@ -13,7 +13,7 @@ working together in one workspace.
 - **Attention alerts**: status glyphs, a terminal bell, and a live activity line show which sessions need you. See [Status indicators](dashboard/status-indicators.md).
 - **Agent status and recaps**: agents report their status and a goal/state/next recap with `wsx status` and `wsx recap`. See [Status and recap](agents/status-and-recap.md).
 - **Project manager digest**: one pane summarizes what every workspace is for and what's next. See [Project manager digest](dashboard/project-manager-digest.md).
-- **Configurable detail bar**: up to four containers of built-in or custom modules. See [Detail bar](dashboard/detail-bar.md).
+- **Configurable detail bar**: rows of up to four containers each, holding built-in or custom modules. See [Detail bar](dashboard/detail-bar.md).
 - **Tags and hiding**: label workspaces and hide them by tag or PR state. See [Tags and hiding](dashboard/tags-and-hiding.md).
 - **Split panes and saved layouts**: watch other workspaces while attached. See [Updates panel and split panes](attached-view/updates-and-splits.md).
 - **Pinned commands and prompt tags**: fire saved prompts with `Ctrl-x <digit>` and insert XML-wrapped prompt sections. See [Pinned commands](attached-view/pinned-commands.md) and [Prompt tags](attached-view/prompt-tags.md).

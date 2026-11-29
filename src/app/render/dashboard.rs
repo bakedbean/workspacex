@@ -33,6 +33,9 @@ pub(super) fn draw_dashboard(f: &mut ratatui::Frame, app: &mut App, area: ratatu
     let selection_is_workspace =
         matches!(app.selected_target(), Some(SelectionTarget::Workspace(_)));
     let detail_cfg = resolve_dashboard_detail_cfg(app);
+    // A repo with its own layout has its own dragged sizes.
+    let bar_scope = crate::app::detail_bar_layout::bar_scope(app);
+    let column_weights = crate::app::detail_bar_layout::dragged_widths(app, bar_scope);
     // The repo focus view's tall rows already show what the bar's header
     // and containers would, so there the bar shrinks to its reply row and
     // the rows keep the height.
@@ -76,7 +79,7 @@ pub(super) fn draw_dashboard(f: &mut ratatui::Frame, app: &mut App, area: ratatu
         detail_visible,
         &detail_cfg,
         reply_only,
-        app.dashboard.detail_height,
+        crate::app::detail_bar_layout::dragged_height(app, bar_scope),
     );
     // A full bar with a body to grow, and room to grow it in, can be
     // dragged taller or shorter by its top edge; the bounds are the ones
@@ -270,7 +273,7 @@ pub(super) fn draw_dashboard(f: &mut ratatui::Frame, app: &mut App, area: ratatu
                     bar_specs: &app.bar_specs,
                     fleet: &fleet,
                     scroll_offsets: &mut app.detail_scroll_offsets,
-                    column_weights: app.dashboard.detail_widths.as_deref(),
+                    column_weights: column_weights.as_deref(),
                     // Field accesses, not a method: `scroll_offsets`
                     // borrows `app` mutably alongside.
                     module_focus: matches!(app.focus, crate::ui::PaneFocus::DetailModule)

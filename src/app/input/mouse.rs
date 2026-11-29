@@ -565,14 +565,10 @@ fn detail_bar_resize(app: &mut App, m: &MouseEvent) -> bool {
         return true;
     }
     let height = d.height_at(m.row, press.grab);
-    app.dashboard.detail_height = Some(height);
-    if release {
-        if let Err(e) = app.store.set_setting(
-            crate::config::detail_bar_config::DetailBarConfig::HEIGHT_SETTING,
-            &height.to_string(),
-        ) {
-            tracing::warn!(error = %e, "failed to persist detail_bar_height");
-        }
+    // A repo with its own layout keeps its own height.
+    let scope = crate::app::detail_bar_layout::bar_scope(app);
+    if let Err(e) = crate::app::detail_bar_layout::set_dragged_height(app, scope, height, release) {
+        tracing::warn!(error = %e, "failed to persist the detail bar height");
     }
     true
 }
@@ -654,21 +650,17 @@ fn detail_column_resize(app: &mut App, m: &MouseEvent) -> bool {
     else {
         return true;
     };
-    // Only the dragged row changes; other rows keep what they had.
-    let mut widths = app.dashboard.detail_widths.clone().unwrap_or_default();
+    // Only the dragged row changes; other rows keep what they had. A repo
+    // with its own layout keeps its own widths.
+    let scope = crate::app::detail_bar_layout::bar_scope(app);
+    let mut widths = crate::app::detail_bar_layout::dragged_widths(app, scope).unwrap_or_default();
     if widths.len() <= press.row {
         widths.resize(press.row + 1, Vec::new());
     }
     widths[press.row] = row_widths;
-    if release {
-        if let Err(e) = app.store.set_setting(
-            crate::config::detail_bar_config::DetailBarConfig::WIDTHS_SETTING,
-            &crate::config::detail_bar_config::DetailBarConfig::format_row_widths(&widths),
-        ) {
-            tracing::warn!(error = %e, "failed to persist detail_bar_widths");
-        }
+    if let Err(e) = crate::app::detail_bar_layout::set_dragged_widths(app, scope, widths, release) {
+        tracing::warn!(error = %e, "failed to persist the detail bar widths");
     }
-    app.dashboard.detail_widths = Some(widths);
     true
 }
 

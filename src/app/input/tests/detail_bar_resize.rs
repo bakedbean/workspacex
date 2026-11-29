@@ -224,3 +224,45 @@ async fn a_short_terminal_offers_no_drag() {
     draw_at(&mut app, 19);
     assert!(app.detail_bar_drag.is_some());
 }
+
+/// A repo with its own layout keeps its own height: a drag stores it on
+/// the repo, leaves the global setting alone, and the global height
+/// doesn't reach its bar.
+#[tokio::test]
+async fn a_repo_with_its_own_layout_keeps_its_own_height() {
+    let mut app = app();
+    let auto = bar(&app).height;
+    app.dashboard.detail_height = Some(auto + 4);
+    let rid = app.selected_repo().expect("a repo is selected");
+    app.store
+        .set_repo_detail_bar_config(rid, Some(r#"{"containers": [["session_summary"]]}"#))
+        .unwrap();
+    app.refresh().unwrap();
+    draw(&mut app);
+    let before = bar(&app);
+    assert_eq!(
+        before.height, auto,
+        "the global height doesn't apply to the repo"
+    );
+
+    let shared = shared_app();
+    for (kind, row) in [
+        (MouseEventKind::Down(MouseButton::Left), before.y),
+        (MouseEventKind::Drag(MouseButton::Left), before.y - 3),
+        (MouseEventKind::Up(MouseButton::Left), before.y - 3),
+    ] {
+        handle_mouse(&mut app, &shared, left(kind, row)).await;
+    }
+    draw(&mut app);
+    assert_eq!(bar(&app).height, auto + 3);
+    let stored = app.store.repos().unwrap();
+    let repo = stored.iter().find(|r| r.id == rid).unwrap();
+    assert_eq!(repo.detail_bar_height, Some(auto + 3));
+    assert_eq!(app.dashboard.detail_height, Some(auto + 4));
+    assert_eq!(
+        app.store
+            .get_setting(DetailBarConfig::HEIGHT_SETTING)
+            .unwrap(),
+        None
+    );
+}

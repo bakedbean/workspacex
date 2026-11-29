@@ -8,8 +8,7 @@
 -- (Settings > API Keys) in a header file only you can read, so it never
 -- shows up in `ps`:
 --
---   printf 'Authorization: Bearer <key>\n' > ~/.config/wsx/ellocharlie-header
---   chmod 600 ~/.config/wsx/ellocharlie-header
+--   (umask 077; printf 'Authorization: Bearer <key>\n' > ~/.config/wsx/ellocharlie-header)
 --
 -- Needs `curl` and `jq`. Shows open conversations that aren't snoozed,
 -- spam or archived, newest message first. A conversation whose customer
@@ -22,10 +21,12 @@ local EVERY = 120 -- seconds between fetches (the API allows 100 a minute)
 local SHOWN = 20 -- conversations listed
 
 local CONVERSATIONS = [[
-  (now | todate) as $now
-  | .data[]
-  | select((.isArchived | not) and (.isSpam | not)
-           and (.snoozedUntil == null or .snoozedUntil < $now))
+  def time: sub("\\.[0-9]+"; "") | fromdateiso8601;
+  .data
+  | map(select((.isArchived | not) and (.isSpam | not)
+               and (.snoozedUntil == null or (.snoozedUntil | time) < now)))
+  | sort_by(.lastMessageAt // "") | reverse
+  | .[]
   | [
       .id,
       (.conversationNumber // .id),
@@ -38,11 +39,11 @@ local CONVERSATIONS = [[
 ]]
 -- The transcript for a new workspace's prompt, without internal notes.
 local MESSAGES = [[
-  .data[]
-  | select((.isInternalNote | not) and .deletedAt == null and (.message // "") != "")
+  [.data[] | select((.isInternalNote | not) and .deletedAt == null and (.message // "") != "")]
+  | .[-100:][]
   | "\(.senderName // .senderType): \(.message)\n"
 ]]
-local TRANSCRIPT_MAX = 8000 -- characters kept from the end of a transcript
+local TRANSCRIPT_MAX = 8000 -- bytes kept from the end of a transcript
 
 local convos, by_id, fetched_at, err = {}, {}, 0, nil
 
@@ -66,7 +67,7 @@ local function link(id)
 end
 
 local function fetch()
-  local out, e = get("/conversations?status=open&limit=100", CONVERSATIONS)
+  local out, e = get("/conversations?status=open&limit=200", CONVERSATIONS)
   if not out then return nil, e end
   local list, index = {}, {}
   for line in out:gmatch("[^\n]+") do
@@ -129,14 +130,17 @@ return {
         local slug = c.num:lower():gsub("[^%w%-]", "-")
         local prompt = "Investigate ElloCharlie support conversation " .. c.num
         if c.who ~= "" then prompt = prompt .. " with " .. c.who end
-        local transcript = get("/conversations/" .. id .. "/messages", MESSAGES, 20)
+        local transcript, terr = get("/conversations/" .. id .. "/messages", MESSAGES, 20)
         if transcript and transcript ~= "" then
           if #transcript > TRANSCRIPT_MAX then
-            transcript = "…" .. transcript:sub(-TRANSCRIPT_MAX)
+            -- Cut on a character boundary: drop a split character's tail.
+            transcript = "…" .. transcript:sub(-TRANSCRIPT_MAX):gsub("^[\128-\191]+", "")
           end
           prompt = prompt .. ".\n\nTranscript:\n\n" .. transcript
-        elseif c.subject ~= "" then
-          prompt = prompt .. ": " .. c.subject
+        else
+          if c.subject ~= "" then prompt = prompt .. ": " .. c.subject end
+          prompt = prompt .. "\n\n(The transcript couldn't be fetched"
+            .. (terr and ": " .. terr or "") .. "; read the conversation at the link below.)"
         end
         prompt = prompt .. "\n\nConversation: " .. link(id)
         wsx.create_workspace({ name = slug, tags = { "support" }, prompt = prompt })

@@ -45,7 +45,6 @@ local MESSAGES = [[
 local TRANSCRIPT_MAX = 8000 -- characters kept from the end of a transcript
 
 local convos, by_id, fetched_at, err = {}, {}, 0, nil
-local workspace -- the ElloCharlie workspace's address, from /me
 
 -- GET `path` and run `filter` over it; returns jq's output or nil and an
 -- error. Not `curl | jq`: without pipefail a failed curl would look like
@@ -61,14 +60,9 @@ local function get(path, filter, timeout)
   return r.stdout
 end
 
--- Where a conversation opens in the browser; adjust if your links differ.
+-- Where a conversation opens in the browser, as the ElloCharlie app links it.
 local function link(id)
-  if not workspace then
-    local out = get("/me", ".data.workspace.slug // empty")
-    workspace = out and out:match("[^\n]+")
-  end
-  if not workspace then return nil end
-  return APP .. "/" .. workspace .. "/inbox/" .. id
+  return APP .. "/helpdesk?conversation=" .. id
 end
 
 local function fetch()
@@ -144,17 +138,14 @@ return {
         elseif c.subject ~= "" then
           prompt = prompt .. ": " .. c.subject
         end
-        local url = link(id)
-        if url then prompt = prompt .. "\n\nConversation: " .. url end
+        prompt = prompt .. "\n\nConversation: " .. link(id)
         wsx.create_workspace({ name = slug, tags = { "support" }, prompt = prompt })
       end,
     },
     o = {
       label = "open",
       run = function(ctx, id)
-        local url = link(id)
-        if not url then error("couldn't look up the ElloCharlie workspace address") end
-        wsx.exec({ "xdg-open", url })
+        wsx.exec({ "xdg-open", link(id) })
       end,
     },
   },

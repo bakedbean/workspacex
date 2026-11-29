@@ -91,6 +91,7 @@ async fn main() -> Result<()> {
     sweep_orphaned_claude_entries(&store, &worktree_base);
     let mut app_state = app::App::new(store, worktree_base)?;
     app_state.set_theme_path(dirs.theme_path(), wsx::util::time::now_ms_u64());
+    app_state.set_modules_dir(dirs.modules_dir());
     let app = Arc::new(Mutex::new(app_state));
 
     if let Some((repo, slug)) = &select {

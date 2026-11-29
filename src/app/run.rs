@@ -309,6 +309,8 @@ pub async fn run<B: Backend<Error = std::io::Error> + std::io::Write>(
                 // Pick up edits to ~/.config/wsx/theme.toml (fingerprint
                 // check once a second; reparse only on change).
                 g.maybe_reload_theme(now_ms);
+                // Same for user Lua modules in ~/.config/wsx/modules.
+                g.maybe_reload_modules();
                 // Warm a freshly updated claude binary before it is attached.
                 g.maybe_prewarm_claude();
                 // Apply a settled terminal resize to backgrounded sessions so

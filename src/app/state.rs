@@ -135,6 +135,7 @@ impl App {
             theme_active: false,
             theme_fingerprint: None,
             theme_notice: None,
+            user_modules: None,
             prewarmed_claude: Default::default(),
             pm_visible: false,
             focus: crate::ui::PaneFocus::Dashboard,
@@ -873,6 +874,9 @@ pub struct App {
     pub theme_fingerprint: Option<(std::time::SystemTime, u64, u32)>,
     /// `(message, expires_at_ms)` for the footer after a failed reload.
     pub theme_notice: Option<(String, u64)>,
+    /// User Lua detail bar modules from `~/.config/wsx/modules`, set by
+    /// `main` after construction. `None` in tests and headless apps.
+    pub user_modules: Option<crate::ui::detail_modules::lua::UserModules>,
     /// Warm-up state for `maybe_prewarm_claude`, shared with its worker.
     pub prewarmed_claude: std::sync::Arc<crate::app::binary_prewarm::ClaudePrewarm>,
     pub pm_visible: bool,

@@ -65,6 +65,11 @@ impl Dirs {
         self.config_dir().join("theme.toml")
     }
 
+    /// `~/.config/wsx/modules` — user Lua detail bar modules.
+    pub fn modules_dir(&self) -> PathBuf {
+        self.config_dir().join("modules")
+    }
+
     pub fn app_dir(&self) -> PathBuf {
         self.state_root.join("wsx")
     }

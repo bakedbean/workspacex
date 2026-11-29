@@ -426,9 +426,20 @@ mod tests {
 
     /// Poll `view` until the entry for `key` satisfies `done`.
     fn wait_for(w: &Worker, key: i64, width: u16, done: impl Fn(&Cached) -> bool) -> String {
+        wait_for_with(w, key, width, snap, done)
+    }
+
+    /// `wait_for`, rendering from snapshots made by `mk`.
+    fn wait_for_with(
+        w: &Worker,
+        key: i64,
+        width: u16,
+        mk: impl Fn() -> Snapshot,
+        done: impl Fn(&Cached) -> bool,
+    ) -> String {
         let deadline = Instant::now() + Duration::from_secs(10);
         loop {
-            let got = w.view(WorkspaceId(key), width, 0, Duration::from_secs(3600), snap);
+            let got = w.view(WorkspaceId(key), width, 0, Duration::from_secs(3600), &mk);
             if let Some(c) = got.filter(|c| done(c)) {
                 return text(&c.outcome);
             }
@@ -578,8 +589,18 @@ mod tests {
         )
         .wait()
         .unwrap();
+        // Actions run with the snapshot of the last render, and `wsx.exec`
+        // runs in its worktree. The stub's `/wt` doesn't exist, so an action
+        // the worker picked up before the drop would fail to spawn instead
+        // of finishing quietly.
+        let dir = tempfile::tempdir().unwrap();
+        let in_dir = || {
+            let mut s = snap();
+            s.worktree = dir.path().to_path_buf();
+            s
+        };
         let key = WorkspaceId(1);
-        wait_for(&w, 1, 20, |_| true);
+        wait_for_with(&w, 1, 20, in_dir, |_| true);
         for _ in 0..3 {
             w.invoke(key, ActionKey::Enter, "a").unwrap();
         }

@@ -132,8 +132,13 @@ pub struct Rendered {
     pub ids: Vec<(usize, String)>,
 }
 
-/// The `id` a line table carries, if any: a string or a number, cleaned
-/// like span text. An empty id counts as none.
+/// Longest line id accepted. Ids are never drawn, so they're kept as
+/// given rather than cleaned like text; this only bounds memory.
+pub const MAX_ID_BYTES: usize = 1024;
+
+/// The `id` a line table carries, if any: a string or a number, kept
+/// as given so the action gets back exactly what render returned. An
+/// empty id counts as none.
 fn line_id(t: &mlua::Table, line: usize) -> Result<Option<String>, String> {
     let id = match t.get::<Value>("id").map_err(|e| e.to_string())? {
         Value::Nil => return Ok(None),
@@ -146,7 +151,11 @@ fn line_id(t: &mlua::Table, line: usize) -> Result<Option<String>, String> {
             ));
         }
     };
-    let id = clean(&id);
+    if id.len() > MAX_ID_BYTES {
+        return Err(format!(
+            "line {line}: id is longer than {MAX_ID_BYTES} bytes"
+        ));
+    }
     Ok((!id.is_empty()).then_some(id))
 }
 
@@ -483,6 +492,20 @@ mod tests {
     fn a_bad_id_reports_the_line() {
         let e = eval("return { 'x', { id = {}, 'y' } }").unwrap_err();
         assert!(e.contains("line 2") && e.contains("id"), "{e}");
+        let e = eval("return { { id = ('x'):rep(2000), 'y' } }").unwrap_err();
+        assert!(e.contains("longer than"), "{e}");
+    }
+
+    #[test]
+    fn ids_are_kept_as_given() {
+        let lua = Lua::new();
+        let v: Value = lua
+            .load("return { { id = 'a\\tb\\27[0m', 'x' }, { id = 'a b', 'y' } }")
+            .eval()
+            .unwrap();
+        let r = parse_rendered(v).unwrap();
+        assert_eq!(r.ids[0].1, "a\tb\u{1b}[0m");
+        assert_ne!(r.ids[0].1, r.ids[1].1);
     }
 
     #[test]

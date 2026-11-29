@@ -250,12 +250,19 @@ impl Worker {
     }
 
     /// Queue `action` on the line with id `id` for workspace `key`,
-    /// with the snapshot that workspace last rendered from.
+    /// with the snapshot that workspace last rendered from. The id must be
+    /// in that same render: the caller read it under an earlier lock, and
+    /// a render may have replaced the entry since.
     pub fn invoke(&self, key: WorkspaceId, action: ActionKey, id: &str) -> Result<(), String> {
         let mut st = lock(&self.shared);
-        let Some(snap) = st.entries.get(&key).map(|e| e.snap.clone()) else {
+        let Some(entry) = st.entries.get(&key) else {
             return Err("the module hasn't rendered yet".into());
         };
+        let listed = matches!(&entry.outcome, Ok(r) if r.ids.iter().any(|(_, i)| i == id));
+        if !listed {
+            return Err("the list changed under the cursor; try again".into());
+        }
+        let snap = entry.snap.clone();
         if st.actions.len() >= MAX_QUEUED_ACTIONS {
             return Err("the module is still busy with earlier actions".into());
         }
@@ -323,6 +330,15 @@ fn run(name: &str, rt: &Runtime, shared: &Shared, events: &Sender<ModuleEvent>) 
             let mut st = lock(shared);
             loop {
                 if st.closed {
+                    // Reloaded or removed: say so for each action the user
+                    // asked for that won't run now. One already running
+                    // finishes, and its requests still go out.
+                    for _ in st.actions.drain(..) {
+                        let _ = events.send(ModuleEvent::ActionFailed {
+                            module: name.to_string(),
+                            error: "the module was reloaded before the action ran".into(),
+                        });
+                    }
                     return;
                 }
                 // Actions first: the user is waiting on them.
@@ -512,6 +528,8 @@ mod tests {
         );
         assert_eq!(wait_for(&w, 1, 20, |_| true), "item 1");
         assert_eq!(w.selectable(key), vec![(0, "a".to_string())]);
+        let e = w.invoke(key, ActionKey::Enter, "gone").unwrap_err();
+        assert!(e.contains("list changed"), "{e}");
 
         w.invoke(key, ActionKey::Enter, "a").unwrap();
         let ev = rx.recv_timeout(Duration::from_secs(10)).unwrap();
@@ -542,6 +560,42 @@ mod tests {
             }
             other => panic!("unexpected {other:?}"),
         }
+    }
+
+    #[test]
+    fn actions_dropped_by_a_reload_are_reported() {
+        let (tx, rx) = std::sync::mpsc::channel();
+        let (_, w) = Worker::start(
+            "slow",
+            || {
+                Ok(r#"return {
+                    render = function() return { { id = "a", "x" } } end,
+                    actions = { enter = function() wsx.exec({ "sleep", "0.3" }) end },
+                }"#
+                .into())
+            },
+            tx,
+        )
+        .wait()
+        .unwrap();
+        let key = WorkspaceId(1);
+        wait_for(&w, 1, 20, |_| true);
+        for _ in 0..3 {
+            w.invoke(key, ActionKey::Enter, "a").unwrap();
+        }
+        drop(w);
+        // The first may already be running and finish quietly; the rest
+        // are reported.
+        let mut dropped = 0;
+        while let Ok(ev) = rx.recv_timeout(Duration::from_secs(10)) {
+            match ev {
+                ModuleEvent::ActionFailed { error, .. } if error.contains("reloaded") => {
+                    dropped += 1
+                }
+                other => panic!("unexpected {other:?}"),
+            }
+        }
+        assert!(dropped >= 2, "{dropped}");
     }
 
     #[test]

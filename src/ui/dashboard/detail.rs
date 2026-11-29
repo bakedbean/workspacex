@@ -535,15 +535,14 @@ fn render_container(
                 }
                 virtual_lines.push(title);
                 let body_start = virtual_lines.len();
-                let body = m.lines(ctx, content_width);
+                // Body and ids from one cache read, so the highlight is on
+                // the row the action will get.
+                let (body, lines) = m.lines_and_ids(ctx, content_width);
                 let body_len = body.len();
                 virtual_lines.extend(body);
                 if let Some(fc) = focused {
-                    let lines = m.selectable(ctx.workspace.id);
                     selected = crate::ui::detail_modules::cursor_index(&lines, fc.cursor)
                         .map(|c| lines[c].0)
-                        // The cache can be newer than the body just drawn
-                        // only by a render; guard anyway.
                         .filter(|l| *l < body_len)
                         .map(|l| body_start + l);
                     if let Some(row) = selected {

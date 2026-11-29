@@ -60,6 +60,13 @@ impl DetailModule for LuaModule {
         &self.description
     }
     fn lines(&self, ctx: &DetailContext<'_>, width: u16) -> Vec<Line<'static>> {
+        self.lines_and_ids(ctx, width).0
+    }
+    fn lines_and_ids(
+        &self,
+        ctx: &DetailContext<'_>,
+        width: u16,
+    ) -> (Vec<Line<'static>>, Vec<(usize, String)>) {
         // `view` holds its lock only to copy the entry out; styling
         // happens here, unlocked. The fingerprint is cheap (no
         // allocation) and lets a change in the dashboard's data trigger a
@@ -71,9 +78,9 @@ impl DetailModule for LuaModule {
                 Snapshot::from_ctx(ctx)
             });
         match cached.map(|c| c.outcome) {
-            None => loading_lines(ctx.theme),
-            Some(Ok(r)) => spans::to_lines(&r.body, ctx.theme),
-            Some(Err(msg)) => error_lines(&msg, width, ctx.theme),
+            None => (loading_lines(ctx.theme), Vec::new()),
+            Some(Ok(r)) => (spans::to_lines(&r.body, ctx.theme), r.ids.clone()),
+            Some(Err(msg)) => (error_lines(&msg, width, ctx.theme), Vec::new()),
         }
     }
 }

@@ -64,6 +64,30 @@ pub trait DetailModule: Send + Sync {
     /// is the column width the content will be drawn into (use for
     /// wrapping/truncation decisions).
     fn lines(&self, ctx: &DetailContext<'_>, width: u16) -> Vec<ratatui::text::Line<'static>>;
+
+    /// Keys the module acts on while it has focus. A module with any is
+    /// interactive: Tab can focus it. See
+    /// `docs/superpowers/specs/2026-11-29-lua-module-actions-design.md`.
+    fn actions(&self) -> &[lua::ActionDef] {
+        &[]
+    }
+
+    /// The selectable lines of the module's current body for workspace
+    /// `ws`, as `(line index, id)` in line order. Must not block.
+    fn selectable(&self, _ws: crate::data::store::WorkspaceId) -> Vec<(usize, String)> {
+        Vec::new()
+    }
+
+    /// Run the action bound to `key` on the line with id `id`. Must not
+    /// block: the action runs later, off the UI thread.
+    fn invoke(
+        &self,
+        _ws: crate::data::store::WorkspaceId,
+        _key: lua::ActionKey,
+        _id: &str,
+    ) -> Result<(), String> {
+        Err("this module has no actions".into())
+    }
 }
 
 pub struct Registry {

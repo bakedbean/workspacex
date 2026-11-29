@@ -309,7 +309,7 @@ pub(super) fn draw_dashboard(f: &mut ratatui::Frame, app: &mut App, area: ratatu
                     if let Some(sep) = app
                         .dashboard
                         .detail_column_resize
-                        .and_then(|p| out.columns.get(p.right.wrapping_sub(1)))
+                        .and_then(|p| out.columns.get(p.row)?.get(p.right.wrapping_sub(1)))
                     {
                         let sep = ratatui::layout::Rect {
                             x: sep.x + sep.width,

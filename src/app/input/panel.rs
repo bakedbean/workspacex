@@ -170,11 +170,11 @@ impl Panel {
             Self::GlobalSettings => {
                 app.modal = Some(Modal::GlobalSettings { selected: 0 });
             }
-            // Edits the selection's repo override when it sets containers,
+            // Edits the selection's repo override when it sets a layout,
             // else the global layout; works with nothing selected too.
             Self::DetailBarLayout => {
                 use crate::app::detail_bar_layout::{LayoutScope, layout_for};
-                let (scope, containers) = layout_for(app, app.selected_repo());
+                let (scope, rows) = layout_for(app, app.selected_repo());
                 let label = match scope {
                     LayoutScope::Global => "global".to_string(),
                     LayoutScope::Repo(id) => app
@@ -184,7 +184,7 @@ impl Panel {
                         .map_or_else(|| "repo".to_string(), |r| format!("repo {}", r.name)),
                 };
                 app.modal = Some(Modal::DetailBarLayout(crate::ui::modal::LayoutEditor::new(
-                    scope, label, containers,
+                    scope, label, rows,
                 )));
             }
             Self::WorkspaceTags => {

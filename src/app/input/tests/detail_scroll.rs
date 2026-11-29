@@ -22,7 +22,7 @@ async fn wheel_over_container_scrolls_that_container() {
     let store = Store::open_in_memory().unwrap();
     let mut app = App::new(store, PathBuf::from("/tmp/wsx-test")).unwrap();
     app.view = View::Dashboard;
-    app.detail_container_rects = [
+    app.detail_container_rects = vec![
         Some(Rect {
             x: 0,
             y: 20,
@@ -53,7 +53,7 @@ async fn wheel_outside_containers_does_not_touch_detail_offsets() {
     let store = Store::open_in_memory().unwrap();
     let mut app = App::new(store, PathBuf::from("/tmp/wsx-test")).unwrap();
     app.view = View::Dashboard;
-    app.detail_container_rects = [
+    app.detail_container_rects = vec![
         Some(Rect {
             x: 0,
             y: 20,
@@ -70,7 +70,7 @@ async fn wheel_outside_containers_does_not_touch_detail_offsets() {
         mouse_at(MouseEventKind::ScrollDown, 50, 5),
     )
     .await;
-    assert_eq!(app.detail_scroll_offsets, [0; 4]);
+    assert!(app.detail_scroll_offsets.iter().all(|&o| o == 0));
 }
 
 #[tokio::test(flavor = "multi_thread", worker_threads = 2)]
@@ -106,7 +106,7 @@ async fn wheel_in_attached_view_does_not_touch_detail_offsets() {
         workspace_id: crate::data::store::WorkspaceId(1),
         instance: crate::data::store::AgentInstanceId(1),
     }));
-    app.detail_container_rects = [
+    app.detail_container_rects = vec![
         Some(Rect {
             x: 0,
             y: 20,
@@ -123,7 +123,7 @@ async fn wheel_in_attached_view_does_not_touch_detail_offsets() {
         mouse_at(MouseEventKind::ScrollDown, 5, 22),
     )
     .await;
-    assert_eq!(app.detail_scroll_offsets, [0; 4]);
+    assert!(app.detail_scroll_offsets.iter().all(|&o| o == 0));
 }
 
 #[tokio::test(flavor = "multi_thread", worker_threads = 2)]
@@ -131,7 +131,7 @@ async fn wheel_up_scrolls_back_with_saturating_sub() {
     let store = Store::open_in_memory().unwrap();
     let mut app = App::new(store, PathBuf::from("/tmp/wsx-test")).unwrap();
     app.view = View::Dashboard;
-    app.detail_container_rects = [
+    app.detail_container_rects = vec![
         Some(Rect {
             x: 0,
             y: 20,
@@ -142,7 +142,7 @@ async fn wheel_up_scrolls_back_with_saturating_sub() {
         None,
         None,
     ];
-    app.detail_scroll_offsets[0] = 2;
+    app.detail_scroll_offsets = vec![2, 0, 0, 0];
     handle_mouse(
         &mut app,
         &super::common::shared_app(),

@@ -2,7 +2,7 @@
 
 use super::common::*;
 use super::*;
-use crate::config::detail_bar_config::{DetailBarConfig, resolve_global_only};
+use crate::config::detail_bar_config::{DetailBarConfig, Rows, resolve_global_only};
 use crate::data::store::Store;
 use crate::ui::modal::Modal;
 use crossterm::event::{KeyEvent, KeyModifiers};
@@ -42,11 +42,16 @@ fn editor(app: &App) -> &crate::ui::modal::LayoutEditor {
     }
 }
 
-fn stored(app: &App) -> Vec<Vec<String>> {
-    resolve_global_only(&app.store).containers
+fn stored(app: &App) -> Rows {
+    resolve_global_only(&app.store).rows
 }
 
-fn ids(spec: &[&[&str]]) -> Vec<Vec<String>> {
+/// A one-row layout.
+fn ids(spec: &[&[&str]]) -> Rows {
+    vec![row(spec)]
+}
+
+fn row(spec: &[&[&str]]) -> Vec<Vec<String>> {
     spec.iter()
         .map(|c| c.iter().map(|s| s.to_string()).collect())
         .collect()
@@ -56,10 +61,7 @@ fn ids(spec: &[&[&str]]) -> Vec<Vec<String>> {
 async fn b_opens_on_the_current_layout_and_closes_again() {
     let mut app = app();
     open(&mut app).await;
-    assert_eq!(
-        editor(&app).containers,
-        DetailBarConfig::default().containers
-    );
+    assert_eq!(editor(&app).rows, DetailBarConfig::default().rows);
     assert_eq!(editor(&app).scope_label, "global");
     press(&mut app, KeyCode::Char('b')).await;
     assert!(app.modal.is_none());
@@ -79,13 +81,13 @@ async fn menu_adds_a_module_to_the_focused_container_and_saves_it() {
         &["recent_chat", "agents"],
         &["processes", "recent_files"],
     ]);
-    assert_eq!(editor(&app).containers, want);
+    assert_eq!(editor(&app).rows, want);
     assert_eq!(stored(&app), want);
     // The menu stays open so several modules can be added in a row.
     assert_eq!(editor(&app).menu, Some(4));
     // Enter again toggles it back out.
     press(&mut app, KeyCode::Enter).await;
-    assert_eq!(stored(&app), DetailBarConfig::default().containers);
+    assert_eq!(stored(&app), DetailBarConfig::default().rows);
     press(&mut app, KeyCode::Esc).await;
     assert_eq!(editor(&app).menu, None);
 }
@@ -117,7 +119,7 @@ async fn d_removes_the_highlighted_module() {
         stored(&app),
         ids(&[&["session_summary"], &["recent_chat"], &["processes"]])
     );
-    assert_eq!(editor(&app).cursor, (2, 0));
+    assert_eq!(editor(&app).cursor, (0, 2, 0));
 }
 
 #[tokio::test]
@@ -135,7 +137,7 @@ async fn shift_keys_rearrange_modules() {
             &["processes"]
         ])
     );
-    assert_eq!(editor(&app).cursor, (1, 0));
+    assert_eq!(editor(&app).cursor, (0, 1, 0));
 }
 
 #[tokio::test]
@@ -143,12 +145,12 @@ async fn containers_can_be_added_swapped_and_removed() {
     let mut app = app();
     open(&mut app).await;
     press(&mut app, KeyCode::Char('n')).await;
-    assert_eq!(stored(&app).len(), 4);
-    assert_eq!(editor(&app).cursor, (1, 0));
+    assert_eq!(stored(&app)[0].len(), 4);
+    assert_eq!(editor(&app).cursor, (0, 1, 0));
     press(&mut app, KeyCode::Char('n')).await;
     assert_eq!(
         editor(&app).notice.as_deref(),
-        Some("the bar holds at most 4 containers")
+        Some("a row holds at most 4 containers")
     );
     press(&mut app, KeyCode::Char('>')).await;
     assert_eq!(
@@ -161,7 +163,7 @@ async fn containers_can_be_added_swapped_and_removed() {
         ])
     );
     press(&mut app, KeyCode::Char('X')).await;
-    assert_eq!(stored(&app), DetailBarConfig::default().containers);
+    assert_eq!(stored(&app), DetailBarConfig::default().rows);
 }
 
 #[tokio::test]
@@ -171,18 +173,18 @@ async fn reset_restores_the_default_layout() {
         .set_setting("detail_bar_config", r#"{"containers": [["agents"]]}"#)
         .unwrap();
     open(&mut app).await;
-    assert_eq!(editor(&app).containers, ids(&[&["agents"]]));
+    assert_eq!(editor(&app).rows, ids(&[&["agents"]]));
     press(&mut app, KeyCode::Char('X')).await;
     assert_eq!(
         editor(&app).notice.as_deref(),
-        Some("the bar needs one container")
+        Some("a row needs one container; D deletes the row")
     );
     press(&mut app, KeyCode::Char('r')).await;
-    assert_eq!(stored(&app), DetailBarConfig::default().containers);
+    assert_eq!(stored(&app), DetailBarConfig::default().rows);
 }
 
 #[tokio::test]
-async fn repo_with_containers_override_edits_that_override() {
+async fn repo_with_layout_override_edits_that_override() {
     let mut app = app();
     let rid = app
         .store
@@ -203,7 +205,7 @@ async fn repo_with_containers_override_edits_that_override() {
     press(&mut app, KeyCode::Char('d')).await;
     let repo = app.repos.iter().find(|r| r.id == rid).unwrap();
     let cfg = crate::config::detail_bar_config::resolve(repo, &app.store);
-    assert_eq!(cfg.containers, ids(&[&[]]));
+    assert_eq!(cfg.rows, ids(&[&[]]));
     // The global layout is untouched.
     assert!(
         app.store
@@ -243,7 +245,7 @@ async fn failed_save_shows_the_stored_layout() {
         "{:?}",
         ed.notice
     );
-    assert_eq!(ed.containers, DetailBarConfig::default().containers);
+    assert_eq!(ed.rows, DetailBarConfig::default().rows);
     assert_eq!(
         app.store
             .get_setting("detail_bar_config")
@@ -256,8 +258,87 @@ async fn failed_save_shows_the_stored_layout() {
 #[tokio::test]
 async fn reset_forgets_dragged_widths() {
     let mut app = app();
-    app.dashboard.detail_widths = Some(vec![5, 1, 1]);
+    app.dashboard.detail_widths = Some(vec![vec![5, 1, 1]]);
     open(&mut app).await;
     press(&mut app, KeyCode::Char('r')).await;
     assert_eq!(app.dashboard.detail_widths, None);
+}
+
+#[tokio::test]
+async fn rows_can_be_added_filled_moved_and_deleted() {
+    let mut app = app();
+    open(&mut app).await;
+    // A row below the default one, with the cursor on its container.
+    press(&mut app, KeyCode::Char('o')).await;
+    assert_eq!(editor(&app).cursor, (1, 0, 0));
+    let default_row = DetailBarConfig::default().rows[0].clone();
+    assert_eq!(stored(&app), vec![default_row.clone(), row(&[&[]])]);
+    // A second container in the new row, and AGENTS into it.
+    press(&mut app, KeyCode::Char('n')).await;
+    press(&mut app, KeyCode::Char('a')).await;
+    press_all(&mut app, "jjjj").await;
+    press(&mut app, KeyCode::Enter).await;
+    press(&mut app, KeyCode::Esc).await;
+    assert_eq!(
+        stored(&app),
+        vec![default_row.clone(), row(&[&[], &["agents"]])]
+    );
+    // `[` lifts the row above the default one, `]` puts it back.
+    press(&mut app, KeyCode::Char('[')).await;
+    assert_eq!(
+        stored(&app),
+        vec![row(&[&[], &["agents"]]), default_row.clone()]
+    );
+    assert_eq!(editor(&app).cursor.0, 0);
+    press(&mut app, KeyCode::Char(']')).await;
+    // D deletes it, modules and all; the last row stays.
+    press(&mut app, KeyCode::Char('D')).await;
+    assert_eq!(stored(&app), DetailBarConfig::default().rows);
+    press(&mut app, KeyCode::Char('D')).await;
+    assert_eq!(
+        editor(&app).notice.as_deref(),
+        Some("the bar needs one row")
+    );
+}
+
+#[tokio::test]
+async fn cursor_and_modules_cross_rows_vertically() {
+    let mut app = app();
+    app.store
+        .set_setting(
+            "detail_bar_config",
+            r#"{"rows": [[["session_summary"], ["recent_chat"]], [["processes"]]]}"#,
+        )
+        .unwrap();
+    open(&mut app).await;
+    // Down from container 2's only module steps into row 2.
+    press_all(&mut app, "lj").await;
+    assert_eq!(editor(&app).cursor, (1, 0, 0));
+    press(&mut app, KeyCode::Char('k')).await;
+    assert_eq!(editor(&app).cursor, (0, 0, 0));
+    // J at the bottom of a container carries the module into the row below.
+    press(&mut app, KeyCode::Char('J')).await;
+    assert_eq!(
+        stored(&app),
+        vec![
+            row(&[&[], &["recent_chat"]]),
+            row(&[&["session_summary", "processes"]]),
+        ]
+    );
+    assert_eq!(editor(&app).cursor, (1, 0, 0));
+}
+
+#[tokio::test]
+async fn legacy_containers_open_as_one_row_and_save_as_rows() {
+    let mut app = app();
+    app.store
+        .set_setting("detail_bar_config", r#"{"containers": [["agents"]]}"#)
+        .unwrap();
+    open(&mut app).await;
+    assert_eq!(editor(&app).rows, ids(&[&["agents"]]));
+    press(&mut app, KeyCode::Char('o')).await;
+    let raw = app.store.get_setting("detail_bar_config").unwrap().unwrap();
+    let v: serde_json::Value = serde_json::from_str(&raw).unwrap();
+    assert!(v.get("containers").is_none(), "{raw}");
+    assert_eq!(v["rows"], serde_json::json!([[["agents"]], [[]]]));
 }

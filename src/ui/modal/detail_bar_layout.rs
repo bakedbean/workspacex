@@ -1,20 +1,21 @@
-//! The `b` detail-bar layout editor: the bar's containers side by side,
-//! a cursor on one module, and a menu of every module to add.
+//! The `b` detail-bar layout editor: the bar's rows stacked, each row's
+//! containers side by side, a cursor on one module, and a menu of every
+//! module to add.
 
 use super::*;
 use crate::app::detail_bar_layout::LayoutScope;
-use crate::config::detail_bar_layout::{Containers, Pos};
+use crate::config::detail_bar_layout::{Containers, Pos, Rows};
 use crate::ui::detail_modules::Registry;
 use unicode_width::UnicodeWidthStr;
 
-/// The editor's state. `containers` mirrors what is stored: every edit is
+/// The editor's state. `rows` mirrors what is stored: every edit is
 /// saved as it is made.
 #[derive(Debug, Clone, PartialEq, Eq)]
 pub struct LayoutEditor {
     pub scope: LayoutScope,
     /// Shown in the title: `global`, or the repo whose override this is.
     pub scope_label: String,
-    pub containers: Containers,
+    pub rows: Rows,
     pub cursor: Pos,
     /// `Some(i)` while the module menu is open, highlighting the `i`th
     /// registered module.
@@ -24,27 +25,32 @@ pub struct LayoutEditor {
 }
 
 impl LayoutEditor {
-    pub fn new(scope: LayoutScope, scope_label: String, containers: Containers) -> Self {
+    pub fn new(scope: LayoutScope, scope_label: String, rows: Rows) -> Self {
         Self {
             scope,
             scope_label,
-            containers,
-            cursor: (0, 0),
+            rows,
+            cursor: (0, 0, 0),
             menu: None,
             notice: None,
         }
     }
 }
 
-const COLUMN_HINTS: &[Hint] = &[
+const MODULE_HINTS: &[Hint] = &[
     ("←→↑↓", "move"),
     ("a", "add"),
     ("d", "remove"),
     ("HJKL", "shift"),
-    ("<>", "swap"),
-    ("n/X", "+/- column"),
     ("r", "reset"),
     ("esc", "close"),
+];
+const STRUCTURE_HINTS: &[Hint] = &[
+    ("n/X", "+/- column"),
+    ("<>", "swap column"),
+    ("o/O", "add row"),
+    ("D", "delete row"),
+    ("[]", "move row"),
 ];
 const MENU_HINTS: &[Hint] = &[
     ("↑↓", "move"),
@@ -52,6 +58,12 @@ const MENU_HINTS: &[Hint] = &[
     ("d", "remove"),
     ("esc", "back"),
 ];
+
+/// Lines a row takes in the layout view: its heading, the container
+/// headers, and its tallest container (at least one line).
+fn row_height(row: &Containers) -> usize {
+    2 + row.iter().map(Vec::len).max().unwrap_or(0).max(1)
+}
 
 /// Render the editor in the bottom drawer.
 pub fn render_detail_bar_layout(
@@ -61,15 +73,15 @@ pub fn render_detail_bar_layout(
     registry: &Registry,
     theme: &Theme,
 ) {
-    let tallest = ed.containers.iter().map(Vec::len).max().unwrap_or(0).max(1);
+    let hint_rows: u16 = if ed.menu.is_some() { 1 } else { 2 };
     let content_h = match ed.menu {
         Some(_) => 1 + registry.ids().count(),
-        None => 1 + tallest,
+        None => ed.rows.iter().map(row_height).sum(),
     };
     let inner = panel_frame(
         f,
         area,
-        content_h + 2,
+        content_h + 1 + usize::from(hint_rows) + 2,
         format!(" Detail bar layout — {} ", ed.scope_label),
         theme,
     );
@@ -78,17 +90,20 @@ pub fn render_detail_bar_layout(
         .constraints([
             Constraint::Min(1),
             Constraint::Length(1),
-            Constraint::Length(1),
+            Constraint::Length(hint_rows),
         ])
         .split(inner);
     let lines = match ed.menu {
         Some(sel) => menu_lines(ed, sel, registry, theme, chunks[0].width),
-        None => column_lines(ed, registry, theme, chunks[0].width),
+        None => layout_lines(ed, registry, theme, chunks[0].width),
     };
     // Keep the cursor row on screen when the drawer is capped short.
     let cursor_line = match ed.menu {
         Some(sel) => 1 + sel,
-        None => 1 + ed.cursor.1,
+        None => {
+            let (row, _, slot) = ed.cursor;
+            ed.rows.iter().take(row).map(row_height).sum::<usize>() + 2 + slot
+        }
     };
     let top = cursor_line.saturating_sub(usize::from(chunks[0].height.max(1)) - 1);
     f.render_widget(
@@ -101,15 +116,15 @@ pub fn render_detail_bar_layout(
             chunks[1],
         );
     }
-    let hints = if ed.menu.is_some() {
-        MENU_HINTS
+    let hints: Vec<Line<'static>> = if ed.menu.is_some() {
+        vec![crate::ui::drawer::hint_line(MENU_HINTS, theme)]
     } else {
-        COLUMN_HINTS
+        vec![
+            crate::ui::drawer::hint_line(MODULE_HINTS, theme),
+            crate::ui::drawer::hint_line(STRUCTURE_HINTS, theme),
+        ]
     };
-    f.render_widget(
-        Paragraph::new(crate::ui::drawer::hint_line(hints, theme)),
-        chunks[2],
-    );
+    f.render_widget(Paragraph::new(hints), chunks[2]);
 }
 
 /// The heading the bar draws for `id`, or the raw id for one no module
@@ -121,26 +136,55 @@ fn label(registry: &Registry, id: &str) -> (String, bool) {
     }
 }
 
-/// The containers side by side, a header row over each.
-fn column_lines(
+/// Each row in turn: a heading, then its containers side by side with a
+/// header over each.
+fn layout_lines(
     ed: &LayoutEditor,
     registry: &Registry,
     theme: &Theme,
     width: u16,
 ) -> Vec<Line<'static>> {
-    let n = ed.containers.len().max(1);
+    let mut lines = Vec::new();
+    for (r, row) in ed.rows.iter().enumerate() {
+        let heading_style = if r == ed.cursor.0 {
+            theme.header_style()
+        } else {
+            theme.dim_style()
+        };
+        let heading = format!("ROW {}  ", r + 1);
+        let rule = "─".repeat(usize::from(width).saturating_sub(2 + heading.width()));
+        lines.push(Line::from(vec![
+            Span::raw("  "),
+            Span::styled(heading, heading_style),
+            Span::styled(rule, theme.rule_style()),
+        ]));
+        lines.extend(row_lines(ed, r, row, registry, theme, width));
+    }
+    lines
+}
+
+/// Row `r`'s containers side by side, a header line over each.
+fn row_lines(
+    ed: &LayoutEditor,
+    r: usize,
+    row: &Containers,
+    registry: &Registry,
+    theme: &Theme,
+    width: u16,
+) -> Vec<Line<'static>> {
+    let n = row.len().max(1);
     let sep = " │ ";
     let col_w = (usize::from(width).saturating_sub(2 + sep.len() * (n - 1)) / n).max(4);
-    let tallest = ed.containers.iter().map(Vec::len).max().unwrap_or(0).max(1);
+    let tallest = row.iter().map(Vec::len).max().unwrap_or(0).max(1);
     let mut lines = Vec::with_capacity(tallest + 1);
 
     let mut header = vec![Span::raw("  ")];
-    for (c, mods) in ed.containers.iter().enumerate() {
+    for (c, mods) in row.iter().enumerate() {
         if c > 0 {
             header.push(Span::styled(sep, theme.rule_style()));
         }
         let text = format!("CONTAINER {}  ({})", c + 1, mods.len());
-        let style = if c == ed.cursor.0 {
+        let style = if (r, c) == (ed.cursor.0, ed.cursor.1) {
             theme.selected_style()
         } else {
             theme.dim_style()
@@ -149,14 +193,14 @@ fn column_lines(
     }
     lines.push(Line::from(header));
 
-    for row in 0..tallest {
+    for slot in 0..tallest {
         let mut spans = vec![Span::raw("  ")];
-        for (c, mods) in ed.containers.iter().enumerate() {
+        for (c, mods) in row.iter().enumerate() {
             if c > 0 {
                 spans.push(Span::styled(sep, theme.rule_style()));
             }
-            let at_cursor = (c, row) == ed.cursor;
-            let (text, style) = match mods.get(row) {
+            let at_cursor = (r, c, slot) == ed.cursor;
+            let (text, style) = match mods.get(slot) {
                 Some(id) => {
                     let (text, known) = label(registry, id);
                     let style = if known {
@@ -166,7 +210,7 @@ fn column_lines(
                     };
                     (text, style)
                 }
-                None if row == 0 => ("(empty)".to_string(), theme.dim_style()),
+                None if slot == 0 => ("(empty)".to_string(), theme.dim_style()),
                 None => (String::new(), Style::default()),
             };
             let style = if at_cursor {
@@ -189,21 +233,33 @@ fn menu_lines(
     theme: &Theme,
     width: u16,
 ) -> Vec<Line<'static>> {
-    let col = ed.cursor.0;
-    let mut lines = vec![Line::from(Span::styled(
-        format!("  Modules for container {}", col + 1),
-        theme.header_style(),
-    ))];
+    let (row, col, _) = ed.cursor;
+    let multi = ed.rows.len() > 1;
+    // Where a container is, as the menu names it: `2`, or `1.2` (row 1,
+    // container 2) once there is more than one row.
+    let at = |r: usize, c: usize| {
+        if multi {
+            format!("{}.{}", r + 1, c + 1)
+        } else {
+            (c + 1).to_string()
+        }
+    };
+    let heading = if multi {
+        format!("  Modules for row {}, container {}", row + 1, col + 1)
+    } else {
+        format!("  Modules for container {}", col + 1)
+    };
+    let mut lines = vec![Line::from(Span::styled(heading, theme.header_style()))];
     let title_w = registry
         .modules()
         .map(|m| m.title().width())
         .max()
         .unwrap_or(0);
     for (i, m) in registry.modules().enumerate() {
-        let placed = crate::config::detail_bar_layout::find(&ed.containers, m.id());
+        let placed = crate::config::detail_bar_layout::find(&ed.rows, m.id());
         let (mark, place) = match placed {
-            Some((c, _)) if c == col => ("[x]", String::new()),
-            Some((c, _)) => ("[ ]", format!("in {}", c + 1)),
+            Some((r, c, _)) if (r, c) == (row, col) => ("[x]", String::new()),
+            Some((r, c, _)) => ("[ ]", format!("in {}", at(r, c))),
             None => ("[ ]", String::new()),
         };
         let head = format!("  {mark} {:<title_w$}  ", m.title());
@@ -269,15 +325,16 @@ mod tests {
             .join("\n")
     }
 
+    fn row(containers: &[&[&str]]) -> Containers {
+        containers
+            .iter()
+            .map(|c| c.iter().map(|s| s.to_string()).collect())
+            .collect()
+    }
+
+    /// An editor over a one-row layout.
     fn editor(containers: &[&[&str]]) -> LayoutEditor {
-        LayoutEditor::new(
-            LayoutScope::Global,
-            "global".into(),
-            containers
-                .iter()
-                .map(|c| c.iter().map(|s| s.to_string()).collect())
-                .collect(),
-        )
+        LayoutEditor::new(LayoutScope::Global, "global".into(), vec![row(containers)])
     }
 
     #[test]
@@ -304,7 +361,7 @@ mod tests {
     #[test]
     fn menu_lists_every_module_with_its_place() {
         let mut ed = editor(&[&["session_summary"], &["recent_chat"]]);
-        ed.cursor = (1, 0);
+        ed.cursor = (0, 1, 0);
         ed.menu = Some(0);
         let out = draw(&ed);
         assert!(out.contains("Modules for container 2"), "{out}");
@@ -326,6 +383,37 @@ mod tests {
         assert!(line("SESSION SUMMARY").contains("in 1"));
         assert!(line("RECENT CHAT").contains("[x]"));
         assert!(line("AGENTS").contains("[ ]"));
+    }
+
+    #[test]
+    fn rows_stack_with_a_heading_each() {
+        let mut ed = editor(&[&["session_summary"], &["recent_chat"]]);
+        ed.rows.push(row(&[&["processes"], &[], &["agents"]]));
+        let out = draw(&ed);
+        let at = |needle: &str| {
+            out.lines()
+                .position(|l| l.contains(needle))
+                .unwrap_or_else(|| panic!("{needle} missing:\n{out}"))
+        };
+        assert!(at("ROW 1") < at("SESSION SUMMARY"), "{out}");
+        assert!(at("SESSION SUMMARY") < at("ROW 2"), "{out}");
+        assert!(at("ROW 2") < at("PROCESSES"), "{out}");
+        assert!(out.contains("CONTAINER 3  (1)"), "{out}");
+        assert!(out.contains("+/- column"), "{out}");
+        assert!(out.contains("add row"), "{out}");
+    }
+
+    #[test]
+    fn menu_names_containers_by_row_once_there_are_rows() {
+        let mut ed = editor(&[&["session_summary"]]);
+        ed.rows.push(row(&[&[], &["recent_chat"]]));
+        ed.cursor = (1, 0, 0);
+        ed.menu = Some(0);
+        let out = draw(&ed);
+        assert!(out.contains("Modules for row 2, container 1"), "{out}");
+        let line = |needle: &str| out.lines().find(|l| l.contains(needle)).unwrap();
+        assert!(line("SESSION SUMMARY").contains("in 1.1"), "{out}");
+        assert!(line("RECENT CHAT").contains("in 2.2"), "{out}");
     }
 
     #[test]

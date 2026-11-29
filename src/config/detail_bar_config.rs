@@ -1,7 +1,11 @@
 //! Display config for the workspace detail bar. Resolved from a
 //! global JSON blob in `settings` + a per-repo JSON override on
-//! `repos.detail_bar_config`. Per-repo `containers` whole-replaces;
-//! scalar fields merge per-field.
+//! `repos.detail_bar_config`. Per-repo `rows` whole-replaces; scalar
+//! fields merge per-field.
+//!
+//! The body is a stack of rows, each a list of containers drawn side by
+//! side, each container a list of module ids. JSON stores it as `rows`;
+//! the older single-row `containers` key still reads, as one row.
 //!
 //! See `docs/superpowers/specs/2026-05-25-detail-bar-modules-design.md`.
 
@@ -23,7 +27,17 @@ fn default_min_rows() -> u16 {
 fn default_max_rows() -> u16 {
     18
 }
-fn default_containers() -> Vec<Vec<String>> {
+/// One row of the body: containers drawn side by side, each a list of
+/// module ids stacked top to bottom.
+pub type Containers = Vec<Vec<String>>;
+
+/// The body: rows stacked top to bottom.
+pub type Rows = Vec<Containers>;
+
+/// Containers one row draws at most; `sanitize` truncates past this.
+pub const MAX_CONTAINERS: usize = 4;
+
+fn default_containers() -> Containers {
     vec![
         vec!["session_summary".to_string()],
         vec!["recent_chat".to_string()],
@@ -31,18 +45,54 @@ fn default_containers() -> Vec<Vec<String>> {
     ]
 }
 
+/// The default body: one row of [`default_containers`].
+pub fn default_rows() -> Rows {
+    vec![default_containers()]
+}
+
 #[derive(Debug, Clone, PartialEq, Eq, Serialize, Deserialize)]
+#[serde(from = "RawConfig")]
 pub struct DetailBarConfig {
-    #[serde(default = "default_visible")]
     pub visible: bool,
-    #[serde(default)]
     pub height: Height,
-    #[serde(default = "default_containers")]
-    pub containers: Vec<Vec<String>>,
+    /// The body's rows, top to bottom. Reads the legacy single-row
+    /// `containers` key when `rows` is absent.
+    pub rows: Rows,
     /// Draw a rule under the reply row, separating the bar from the
     /// dashboard footer below it. Costs one row.
-    #[serde(default = "default_bottom_rule")]
     pub bottom_rule: bool,
+}
+
+/// The stored shape of [`DetailBarConfig`]: `rows`, or the legacy
+/// `containers` (one row) when `rows` is absent.
+#[derive(Deserialize)]
+struct RawConfig {
+    #[serde(default = "default_visible")]
+    visible: bool,
+    #[serde(default)]
+    height: Height,
+    #[serde(default)]
+    rows: Option<Rows>,
+    #[serde(default)]
+    containers: Option<Containers>,
+    #[serde(default = "default_bottom_rule")]
+    bottom_rule: bool,
+}
+
+impl From<RawConfig> for DetailBarConfig {
+    fn from(raw: RawConfig) -> Self {
+        Self {
+            visible: raw.visible,
+            height: raw.height,
+            rows: rows_or_legacy(raw.rows, raw.containers).unwrap_or_else(default_rows),
+            bottom_rule: raw.bottom_rule,
+        }
+    }
+}
+
+/// `rows` when set, else the legacy `containers` as a single row.
+fn rows_or_legacy(rows: Option<Rows>, containers: Option<Containers>) -> Option<Rows> {
+    rows.or_else(|| containers.map(|c| vec![c]))
 }
 
 #[derive(Debug, Clone, PartialEq, Eq, Serialize, Deserialize)]
@@ -60,7 +110,7 @@ impl Default for DetailBarConfig {
         Self {
             visible: default_visible(),
             height: Height::default(),
-            containers: default_containers(),
+            rows: default_rows(),
             bottom_rule: default_bottom_rule(),
         }
     }
@@ -85,7 +135,8 @@ impl DetailBarConfig {
 
     /// The setting holding the dragged height.
     pub const HEIGHT_SETTING: &'static str = "detail_bar_height";
-    /// The setting holding the dragged container widths, comma-separated.
+    /// The setting holding the dragged container widths: comma-separated
+    /// within a row, rows separated by `;` (see [`Self::parse_row_widths`]).
     pub const WIDTHS_SETTING: &'static str = "detail_bar_widths";
     /// Columns a dragged container always keeps.
     pub const CONTAINER_MIN_WIDTH: u16 = 12;
@@ -98,7 +149,27 @@ impl DetailBarConfig {
 
     /// True when at least one container is non-empty.
     pub fn has_body(&self) -> bool {
-        self.containers.iter().any(|c| !c.is_empty())
+        self.containers().any(|c| !c.is_empty())
+    }
+
+    /// Every container, row by row and left to right. A container's
+    /// position here is its slot: the index of its scroll offset and
+    /// hit rect.
+    pub fn containers(&self) -> impl Iterator<Item = &Vec<String>> {
+        self.rows.iter().flatten()
+    }
+
+    /// Number of body rows, saturating.
+    fn body_rows(&self) -> u16 {
+        u16::try_from(self.rows.len()).unwrap_or(u16::MAX)
+    }
+
+    /// The height that shows every row with one content line each (and a
+    /// rule between rows): what `preferred_height` grows to for a stack
+    /// of rows.
+    fn rows_floor(&self) -> u16 {
+        let n = self.body_rows().max(1);
+        self.chrome_rows().saturating_add(n).saturating_add(n - 1)
     }
 
     /// Smallest terminal height at which the bar can render usefully. With
@@ -115,7 +186,9 @@ impl DetailBarConfig {
 
     /// Compute the bar's preferred height for the current terminal.
     /// Returns `chrome_rows()` when no container has any modules.
-    /// Defensive against inverted `min_rows`/`max_rows`.
+    /// Defensive against inverted `min_rows`/`max_rows`. A stack of rows
+    /// grows it to give each row a line, while that leaves
+    /// [`Self::LIST_MIN_ROWS`] for the workspace list.
     pub fn preferred_height(&self, total: u16) -> u16 {
         if !self.has_body() {
             return self.chrome_rows();
@@ -124,7 +197,10 @@ impl DetailBarConfig {
         let floor = self.chrome_rows() + 1;
         let lo = self.height.min_rows.min(self.height.max_rows).max(floor);
         let hi = self.height.min_rows.max(self.height.max_rows).max(floor);
-        target.clamp(lo, hi)
+        let rows = self
+            .rows_floor()
+            .min(total.saturating_sub(Self::LIST_MIN_ROWS));
+        target.clamp(lo, hi).max(rows)
     }
 
     /// The rows a dragged bar may take in a `total`-row area: no shorter
@@ -150,8 +226,28 @@ impl DetailBarConfig {
         }
     }
 
-    /// Parse the [`Self::WIDTHS_SETTING`] value: positive widths, one per
-    /// container. `None` when malformed, so the containers share evenly.
+    /// Parse the [`Self::WIDTHS_SETTING`] value: one list of widths per
+    /// row, rows separated by `;`. A row that is empty or malformed reads
+    /// as empty, so its containers share evenly. `None` when no row has
+    /// widths. A value without `;` (the single-row format) is row 0.
+    pub fn parse_row_widths(raw: &str) -> Option<Vec<Vec<u16>>> {
+        let rows: Vec<Vec<u16>> = raw
+            .split(';')
+            .map(|row| Self::parse_widths(row).unwrap_or_default())
+            .collect();
+        rows.iter().any(|r| !r.is_empty()).then_some(rows)
+    }
+
+    /// Format per-row widths for [`Self::WIDTHS_SETTING`].
+    pub fn format_row_widths(rows: &[Vec<u16>]) -> String {
+        rows.iter()
+            .map(|r| Self::format_widths(r))
+            .collect::<Vec<_>>()
+            .join(";")
+    }
+
+    /// Parse one row's widths: positive widths, one per container.
+    /// `None` when malformed, so the containers share evenly.
     pub fn parse_widths(raw: &str) -> Option<Vec<u16>> {
         let widths = raw
             .split(',')
@@ -194,7 +290,7 @@ impl DetailBarConfig {
     }
 
     /// Apply an override on top of self. Repo wins per-field for
-    /// scalars; `containers` is whole-replace.
+    /// scalars; `rows` is whole-replace.
     pub fn with_override(mut self, ovr: &DetailBarOverride) -> Self {
         if let Some(v) = ovr.visible {
             self.visible = v;
@@ -210,8 +306,8 @@ impl DetailBarConfig {
                 self.height.max_rows = m;
             }
         }
-        if let Some(c) = &ovr.containers {
-            self.containers = c.clone();
+        if let Some(r) = &ovr.rows {
+            self.rows = r.clone();
         }
         if let Some(b) = ovr.bottom_rule {
             self.bottom_rule = b;
@@ -219,8 +315,9 @@ impl DetailBarConfig {
         self
     }
 
-    /// Clamp into legal ranges, swap inverted min/max, truncate
-    /// `containers` to 4, reset to default when empty. Idempotent.
+    /// Clamp into legal ranges, swap inverted min/max, drop rows without
+    /// containers, truncate each row to [`MAX_CONTAINERS`], reset to the
+    /// default layout when no row is left. Idempotent.
     pub fn sanitize(&mut self) {
         self.height.percent = self.height.percent.clamp(5, 80);
         self.height.min_rows = self.height.min_rows.clamp(4, 40);
@@ -229,17 +326,21 @@ impl DetailBarConfig {
             std::mem::swap(&mut self.height.min_rows, &mut self.height.max_rows);
         }
 
-        if self.containers.is_empty() {
-            tracing::warn!("detail_bar_config.containers was empty; using default layout");
-            self.containers = default_containers();
+        self.rows.retain(|r| !r.is_empty());
+        if self.rows.is_empty() {
+            tracing::warn!("detail_bar_config.rows was empty; using default layout");
+            self.rows = default_rows();
             return;
         }
-        if self.containers.len() > 4 {
-            tracing::warn!(
-                len = self.containers.len(),
-                "detail_bar_config.containers > 4; truncating to first 4"
-            );
-            self.containers.truncate(4);
+        for (i, row) in self.rows.iter_mut().enumerate() {
+            if row.len() > MAX_CONTAINERS {
+                tracing::warn!(
+                    row = i,
+                    len = row.len(),
+                    "detail_bar_config row has > {MAX_CONTAINERS} containers; truncating"
+                );
+                row.truncate(MAX_CONTAINERS);
+            }
         }
         // Empty inner lists (spacer containers) are kept — the user
         // opted in. Module-ID validity is checked at render time.
@@ -286,15 +387,43 @@ fn proportional(weights: &[u16], pinned: &[bool], free: u16, min: u16) -> Vec<u1
 
 /// Partial override of `DetailBarConfig`. `None` fields inherit from base.
 #[derive(Debug, Clone, Default, PartialEq, Eq, Serialize, Deserialize)]
+#[serde(from = "RawOverride")]
 pub struct DetailBarOverride {
-    #[serde(default, skip_serializing_if = "Option::is_none")]
+    #[serde(skip_serializing_if = "Option::is_none")]
     pub visible: Option<bool>,
-    #[serde(default, skip_serializing_if = "Option::is_none")]
+    #[serde(skip_serializing_if = "Option::is_none")]
     pub height: Option<HeightOverride>,
-    #[serde(default, skip_serializing_if = "Option::is_none")]
-    pub containers: Option<Vec<Vec<String>>>,
-    #[serde(default, skip_serializing_if = "Option::is_none")]
+    /// Reads the legacy single-row `containers` key when `rows` is absent.
+    #[serde(skip_serializing_if = "Option::is_none")]
+    pub rows: Option<Rows>,
+    #[serde(skip_serializing_if = "Option::is_none")]
     pub bottom_rule: Option<bool>,
+}
+
+/// The stored shape of [`DetailBarOverride`]; see [`RawConfig`].
+#[derive(Deserialize)]
+struct RawOverride {
+    #[serde(default)]
+    visible: Option<bool>,
+    #[serde(default)]
+    height: Option<HeightOverride>,
+    #[serde(default)]
+    rows: Option<Rows>,
+    #[serde(default)]
+    containers: Option<Containers>,
+    #[serde(default)]
+    bottom_rule: Option<bool>,
+}
+
+impl From<RawOverride> for DetailBarOverride {
+    fn from(raw: RawOverride) -> Self {
+        Self {
+            visible: raw.visible,
+            height: raw.height,
+            rows: rows_or_legacy(raw.rows, raw.containers),
+            bottom_rule: raw.bottom_rule,
+        }
+    }
 }
 
 #[derive(Debug, Clone, Default, PartialEq, Eq, Serialize, Deserialize)]
@@ -382,12 +511,12 @@ mod tests {
         assert_eq!(cfg.height.min_rows, 8);
         assert_eq!(cfg.height.max_rows, 18);
         assert_eq!(
-            cfg.containers,
-            vec![
+            cfg.rows,
+            vec![vec![
                 vec!["session_summary".to_string()],
                 vec!["recent_chat".to_string()],
                 vec!["processes".to_string(), "recent_files".to_string()],
-            ]
+            ]]
         );
     }
 
@@ -410,7 +539,7 @@ mod tests {
         let parsed: DetailBarConfig = serde_json::from_str(r#"{"visible": false}"#).unwrap();
         assert!(!parsed.visible);
         assert_eq!(parsed.height, Height::default());
-        assert_eq!(parsed.containers, DetailBarConfig::default().containers);
+        assert_eq!(parsed.rows, DetailBarConfig::default().rows);
     }
 
     #[test]
@@ -418,11 +547,11 @@ mod tests {
         let parsed: DetailBarConfig =
             serde_json::from_str(r#"{"containers": [["a", "b"], ["c"]]}"#).unwrap();
         assert_eq!(
-            parsed.containers,
-            vec![
+            parsed.rows,
+            vec![vec![
                 vec!["a".to_string(), "b".to_string()],
                 vec!["c".to_string()]
-            ]
+            ]]
         );
     }
 
@@ -436,7 +565,7 @@ mod tests {
     #[test]
     fn has_body_true_when_any_container_non_empty() {
         let cfg = DetailBarConfig {
-            containers: vec![vec![], vec!["x".into()]],
+            rows: vec![vec![vec![], vec!["x".into()]]],
             ..Default::default()
         };
         assert!(cfg.has_body());
@@ -445,7 +574,7 @@ mod tests {
     #[test]
     fn has_body_false_when_all_containers_empty() {
         let cfg = DetailBarConfig {
-            containers: vec![vec![], vec![]],
+            rows: vec![vec![vec![], vec![]]],
             ..Default::default()
         };
         assert!(!cfg.has_body());
@@ -482,7 +611,7 @@ mod tests {
     #[test]
     fn height_for_ignores_the_dragged_height_without_a_body() {
         let cfg = DetailBarConfig {
-            containers: vec![vec![], vec![]],
+            rows: vec![vec![vec![], vec![]]],
             ..Default::default()
         };
         assert_eq!(cfg.height_for(50, Some(30)), cfg.chrome_rows());
@@ -506,7 +635,7 @@ mod tests {
     #[test]
     fn preferred_height_returns_chrome_when_no_body() {
         let cfg = DetailBarConfig {
-            containers: vec![vec![], vec![]],
+            rows: vec![vec![vec![], vec![]]],
             ..Default::default()
         };
         // The default bottom rule is chrome too: 5 rows.
@@ -517,7 +646,7 @@ mod tests {
     #[test]
     fn minimum_height_chrome_only_when_no_body() {
         let cfg = DetailBarConfig {
-            containers: vec![vec![]],
+            rows: vec![vec![vec![]]],
             bottom_rule: false,
             ..Default::default()
         };
@@ -575,41 +704,41 @@ mod tests {
     #[test]
     fn sanitize_resets_default_when_containers_empty() {
         let mut cfg = DetailBarConfig {
-            containers: vec![],
+            rows: vec![vec![]],
             ..Default::default()
         };
         cfg.sanitize();
-        assert_eq!(cfg.containers, DetailBarConfig::default().containers);
+        assert_eq!(cfg.rows, DetailBarConfig::default().rows);
     }
 
     #[test]
     fn sanitize_truncates_containers_to_four() {
         let mut cfg = DetailBarConfig {
-            containers: vec![
+            rows: vec![vec![
                 vec!["a".into()],
                 vec!["b".into()],
                 vec!["c".into()],
                 vec!["d".into()],
                 vec!["e".into()],
                 vec!["f".into()],
-            ],
+            ]],
             ..Default::default()
         };
         cfg.sanitize();
-        assert_eq!(cfg.containers.len(), 4);
-        assert_eq!(cfg.containers[0], vec!["a".to_string()]);
-        assert_eq!(cfg.containers[3], vec!["d".to_string()]);
+        assert_eq!(cfg.rows[0].len(), 4);
+        assert_eq!(cfg.rows[0][0], vec!["a".to_string()]);
+        assert_eq!(cfg.rows[0][3], vec!["d".to_string()]);
     }
 
     #[test]
     fn sanitize_leaves_empty_inner_lists_alone() {
         let mut cfg = DetailBarConfig {
-            containers: vec![vec!["a".into()], vec![], vec!["b".into()]],
+            rows: vec![vec![vec!["a".into()], vec![], vec!["b".into()]]],
             ..Default::default()
         };
         cfg.sanitize();
-        assert_eq!(cfg.containers.len(), 3);
-        assert!(cfg.containers[1].is_empty());
+        assert_eq!(cfg.rows[0].len(), 3);
+        assert!(cfg.rows[0][1].is_empty());
     }
 
     #[test]
@@ -641,7 +770,7 @@ mod tests {
     #[test]
     fn bottom_rule_adds_a_chrome_row() {
         let cfg = DetailBarConfig {
-            containers: vec![vec![], vec![]],
+            rows: vec![vec![vec![], vec![]]],
             bottom_rule: true,
             ..DetailBarConfig::default()
         };
@@ -670,22 +799,22 @@ mod tests {
     fn with_override_whole_replaces_containers_when_some() {
         let cfg = DetailBarConfig::default();
         let ovr = DetailBarOverride {
-            containers: Some(vec![vec!["recent_chat".into()]]),
+            rows: Some(vec![vec![vec!["recent_chat".into()]]]),
             ..Default::default()
         };
         let merged = cfg.with_override(&ovr);
-        assert_eq!(merged.containers, vec![vec!["recent_chat".to_string()]]);
+        assert_eq!(merged.rows, vec![vec![vec!["recent_chat".to_string()]]]);
     }
 
     #[test]
     fn with_override_leaves_containers_when_none() {
         let cfg = DetailBarConfig::default();
         let ovr = DetailBarOverride {
-            containers: None,
+            rows: None,
             ..Default::default()
         };
         let merged = cfg.clone().with_override(&ovr);
-        assert_eq!(merged.containers, cfg.containers);
+        assert_eq!(merged.rows, cfg.rows);
     }
 
     #[test]
@@ -697,7 +826,7 @@ mod tests {
                 min_rows: None,
                 max_rows: None,
             }),
-            containers: Some(vec![vec!["recent_chat".into()]]),
+            rows: Some(vec![vec![vec!["recent_chat".into()]]]),
             bottom_rule: Some(true),
         };
         let json = serde_json::to_string(&ovr).unwrap();
@@ -706,8 +835,8 @@ mod tests {
         assert_eq!(parsed.bottom_rule, Some(true));
         assert_eq!(parsed.height.unwrap().percent, Some(20));
         assert_eq!(
-            parsed.containers.unwrap(),
-            vec![vec!["recent_chat".to_string()]]
+            parsed.rows.unwrap(),
+            vec![vec![vec!["recent_chat".to_string()]]]
         );
     }
 
@@ -716,7 +845,7 @@ mod tests {
         let parsed: DetailBarOverride = serde_json::from_str("{}").unwrap();
         assert!(parsed.visible.is_none());
         assert!(parsed.height.is_none());
-        assert!(parsed.containers.is_none());
+        assert!(parsed.rows.is_none());
     }
 
     #[test]
@@ -801,8 +930,8 @@ mod tests {
         let store = Store::open_in_memory().unwrap();
         let repo = test_repo(Some(r#"{"containers": [["recent_chat"]]}"#));
         assert_eq!(
-            resolve(&repo, &store).containers,
-            vec![vec!["recent_chat".to_string()]]
+            resolve(&repo, &store).rows,
+            vec![vec![vec!["recent_chat".to_string()]]]
         );
     }
 
@@ -822,7 +951,79 @@ mod tests {
         let cfg = resolve(&repo, &store);
         assert!(!cfg.visible);
         assert_eq!(cfg.height.percent, 25);
-        assert_eq!(cfg.containers, DetailBarConfig::default().containers);
+        assert_eq!(cfg.rows, DetailBarConfig::default().rows);
+    }
+
+    #[test]
+    fn rows_key_wins_over_legacy_containers() {
+        let parsed: DetailBarConfig =
+            serde_json::from_str(r#"{"rows": [[["a"]], [["b"], ["c"]]], "containers": [["z"]]}"#)
+                .unwrap();
+        assert_eq!(
+            parsed.rows,
+            vec![
+                vec![vec!["a".to_string()]],
+                vec![vec!["b".to_string()], vec!["c".to_string()]],
+            ]
+        );
+        let ovr: DetailBarOverride = serde_json::from_str(r#"{"containers": [["z"]]}"#).unwrap();
+        assert_eq!(ovr.rows, Some(vec![vec![vec!["z".to_string()]]]));
+    }
+
+    #[test]
+    fn serializes_rows_not_containers() {
+        let json = serde_json::to_value(DetailBarConfig::default()).unwrap();
+        assert!(json.get("rows").is_some());
+        assert!(json.get("containers").is_none());
+    }
+
+    #[test]
+    fn sanitize_drops_rows_without_containers_and_caps_each_row() {
+        let five: Containers = (0..5).map(|i| vec![i.to_string()]).collect();
+        let mut cfg = DetailBarConfig {
+            rows: vec![vec![], five.clone(), five],
+            ..Default::default()
+        };
+        cfg.sanitize();
+        assert_eq!(cfg.rows.len(), 2);
+        assert!(cfg.rows.iter().all(|r| r.len() == MAX_CONTAINERS));
+    }
+
+    #[test]
+    fn preferred_height_grows_for_a_stack_of_rows() {
+        let row = vec![vec!["a".to_string()]];
+        let cfg = DetailBarConfig {
+            rows: vec![row; 8],
+            ..Default::default()
+        };
+        // Chrome (5) plus 8 content lines and 7 rules between them.
+        assert_eq!(cfg.preferred_height(100), 20);
+        // Never past what leaves the list its minimum...
+        assert_eq!(cfg.preferred_height(25), 15);
+        // ...and a single row is sized as before.
+        assert_eq!(DetailBarConfig::default().preferred_height(25), 8);
+    }
+
+    #[test]
+    fn row_widths_round_trip() {
+        assert_eq!(
+            DetailBarConfig::parse_row_widths("30,50;;20,20"),
+            Some(vec![vec![30, 50], vec![], vec![20, 20]])
+        );
+        // The single-row format is row 0; a malformed row shares evenly.
+        assert_eq!(
+            DetailBarConfig::parse_row_widths("30,50"),
+            Some(vec![vec![30, 50]])
+        );
+        assert_eq!(
+            DetailBarConfig::parse_row_widths("x;1,2"),
+            Some(vec![vec![], vec![1, 2]])
+        );
+        assert_eq!(DetailBarConfig::parse_row_widths(";"), None);
+        assert_eq!(
+            DetailBarConfig::format_row_widths(&[vec![30, 50], vec![], vec![1]]),
+            "30,50;;1"
+        );
     }
 
     #[test]

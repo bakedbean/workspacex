@@ -30,7 +30,7 @@ impl App {
             return Vec::new();
         }
         let mut ids: Vec<String> = Vec::new();
-        for id in cfg.containers.iter().flatten() {
+        for id in cfg.containers().flatten() {
             // A module placed twice is one Tab stop: focus is by id, so a
             // second stop would find the first again and trap Tab.
             if !ids.contains(id)

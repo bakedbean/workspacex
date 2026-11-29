@@ -2349,8 +2349,8 @@ fn detail_bar_config_default_seed_round_trips() {
     let parsed: DetailBarConfig =
         serde_json::from_str(&seed).expect("seed must parse with new schema");
     assert_eq!(parsed, DetailBarConfig::default());
-    // Spot-check: the new shape uses `containers`, not `sections`.
-    assert!(seed.contains("\"containers\""));
+    // Spot-check: the new shape uses `rows`, not `sections`.
+    assert!(seed.contains("\"rows\""));
     assert!(!seed.contains("\"sections\""));
 }
 
@@ -2419,7 +2419,7 @@ fn detail_bar_config_validate_truncates_too_many_containers() {
     // should round-trip to exactly 4 containers.
     let parsed: crate::config::detail_bar_config::DetailBarConfig =
         serde_json::from_str(&normalized).expect("re-parse normalized");
-    assert_eq!(parsed.containers.len(), 4);
+    assert_eq!(parsed.rows[0].len(), 4);
 }
 
 #[test]

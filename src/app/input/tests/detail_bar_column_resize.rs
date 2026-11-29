@@ -41,12 +41,11 @@ fn left(kind: MouseEventKind, column: u16, row: u16) -> MouseEvent {
     }
 }
 
+/// The first body row's columns.
 fn columns(app: &App) -> Vec<Rect> {
-    assert!(
-        app.detail_columns.len() > 1,
-        "containers drawn side by side"
-    );
-    app.detail_columns.clone()
+    let row = app.detail_columns.first().cloned().unwrap_or_default();
+    assert!(row.len() > 1, "containers drawn side by side");
+    row
 }
 
 /// The screen column of the separator right of container `i`, and a row
@@ -106,7 +105,7 @@ async fn dragging_a_separator_resizes_its_neighbours() {
 #[tokio::test]
 async fn saved_widths_scale_with_the_terminal() {
     let mut app = app();
-    app.dashboard.detail_widths = Some(vec![2, 1, 1]);
+    app.dashboard.detail_widths = Some(vec![vec![2, 1, 1]]);
     draw_at(&mut app, 162);
     let wide = widths(&columns(&app));
     assert_eq!(wide, vec![80, 40, 40]);
@@ -120,7 +119,7 @@ async fn saved_widths_scale_with_the_terminal() {
 async fn widths_for_another_layout_share_evenly() {
     let mut app = app();
     let even = widths(&columns(&app));
-    app.dashboard.detail_widths = Some(vec![3, 1]);
+    app.dashboard.detail_widths = Some(vec![vec![3, 1]]);
     draw(&mut app);
     assert_eq!(widths(&columns(&app)), even);
 }
@@ -138,7 +137,7 @@ async fn a_drag_clamps_to_the_minimum_width() {
     ] {
         handle_mouse(&mut app, &shared, left(kind, col, y)).await;
     }
-    let w = app.dashboard.detail_widths.clone().unwrap();
+    let w = app.dashboard.detail_widths.clone().unwrap()[0].clone();
     assert_eq!(w[0], DetailBarConfig::CONTAINER_MIN_WIDTH);
     handle_mouse(
         &mut app,
@@ -146,7 +145,7 @@ async fn a_drag_clamps_to_the_minimum_width() {
         left(MouseEventKind::Drag(MouseButton::Left), 119, y),
     )
     .await;
-    let w = app.dashboard.detail_widths.clone().unwrap();
+    let w = app.dashboard.detail_widths.clone().unwrap()[0].clone();
     assert_eq!(w[1], DetailBarConfig::CONTAINER_MIN_WIDTH);
     assert_eq!(w[0] + w[1], cols[0].width + cols[1].width);
 }
@@ -231,7 +230,7 @@ async fn a_fresh_press_or_a_modal_cancels_the_drag() {
 async fn a_narrow_terminal_offers_no_separator() {
     let mut app = app();
     draw_at(&mut app, 79);
-    assert!(app.detail_columns.is_empty());
+    assert!(app.detail_columns.iter().all(Vec::is_empty));
 }
 
 /// A container dragged to its minimum keeps it when the terminal narrows,
@@ -251,4 +250,40 @@ async fn a_minimum_width_survives_a_narrower_terminal() {
     let narrow = widths(&columns(&app));
     assert_eq!(narrow[0], DetailBarConfig::CONTAINER_MIN_WIDTH);
     assert_eq!(narrow.iter().sum::<u16>(), 78);
+}
+
+/// Each row of a stacked bar drags on its own: a separator in the second
+/// row resizes only that row and saves as the second `;` group.
+#[tokio::test]
+async fn a_second_rows_separator_resizes_only_that_row() {
+    let mut app = app();
+    app.store
+        .set_setting(
+            "detail_bar_config",
+            r#"{"rows": [[["session_summary"], ["recent_chat"]], [["processes"], ["agents"]]]}"#,
+        )
+        .unwrap();
+    draw(&mut app);
+    assert_eq!(app.detail_columns.len(), 2);
+    let top = app.detail_columns[0].clone();
+    let bottom = app.detail_columns[1].clone();
+    let (x, y) = separator(&bottom, 0);
+    let shared = shared_app();
+    for (kind, col) in [
+        (MouseEventKind::Down(MouseButton::Left), x),
+        (MouseEventKind::Drag(MouseButton::Left), x + 6),
+        (MouseEventKind::Up(MouseButton::Left), x + 6),
+    ] {
+        handle_mouse(&mut app, &shared, left(kind, col, y)).await;
+    }
+    draw(&mut app);
+    assert_eq!(app.detail_columns[0], top, "the row above stays put");
+    let after = widths(&app.detail_columns[1]);
+    assert_eq!(after[0], bottom[0].width + 6);
+    assert_eq!(
+        app.store
+            .get_setting(DetailBarConfig::WIDTHS_SETTING)
+            .unwrap(),
+        Some(format!(";{}", DetailBarConfig::format_widths(&after)))
+    );
 }

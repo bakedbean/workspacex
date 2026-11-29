@@ -375,8 +375,9 @@ fn render_body_region(
         return (rects, columns);
     }
 
-    // Narrow-terminal collapse: < 80 cols → each row keeps only its first
-    // non-empty container, and rows without a module drop out.
+    // Rows without a module are slots waiting to be filled in the layout
+    // editor: they take no space. Narrow-terminal collapse: < 80 cols →
+    // each row keeps only its first non-empty container.
     let narrow = area.width < 80;
     // `(row index, [(slot, container)])` for each row drawn. A slot is
     // the container's index in `cfg.containers()`.
@@ -390,6 +391,9 @@ fn render_body_region(
             .map(|(c, ids)| (slot + c, ids))
             .collect();
         slot += row.len();
+        if !crate::config::detail_bar_config::row_has_modules(row) {
+            continue;
+        }
         let cells = if narrow {
             cells
                 .into_iter()
@@ -399,9 +403,7 @@ fn render_body_region(
         } else {
             cells
         };
-        if !cells.is_empty() {
-            shown.push((r, cells));
-        }
+        shown.push((r, cells));
     }
     // Rows that can't get a content line (each but the first also takes
     // a rule above it) drop off the bottom.
@@ -2530,6 +2532,35 @@ mod tests {
         assert!(out.columns.iter().all(|c| c.len() == 2));
         assert_eq!(out.container_rects.iter().flatten().count(), 4);
         assert!(out.columns[0][0].y < out.columns[1][0].y);
+    }
+
+    #[test]
+    fn rows_without_modules_take_no_space() {
+        let (_store, repo, ws) = seed_workspace();
+        let cfg = DetailBarConfig {
+            rows: vec![ids(&[&[], &[]]), ids(&[&[]]), ids(&[&["processes"]])],
+            ..Default::default()
+        };
+        let reg = make_registry();
+        let specs = bar_specs();
+        let mut offsets = Vec::new();
+        let mut inputs = layout_inputs(&repo, &ws, &cfg, &reg, &specs, &mut offsets);
+        let backend = TestBackend::new(120, 10);
+        let mut terminal = Terminal::new(backend).unwrap();
+        let mut out = DetailDrawOutput::default();
+        terminal
+            .draw(|f| out = render(f, Rect::new(0, 0, 120, 10), &mut inputs, &Theme::wsx()))
+            .unwrap();
+        // Only the populated row draws, with the whole body to itself.
+        let drawn: Vec<(usize, Rect)> = out
+            .container_rects
+            .iter()
+            .enumerate()
+            .filter_map(|(i, r)| r.map(|r| (i, r)))
+            .collect();
+        assert_eq!(drawn.len(), 1);
+        assert_eq!(drawn[0].0, 3, "slot counts the empty rows' containers");
+        assert_eq!(drawn[0].1.height, 5);
     }
 
     #[test]

@@ -2349,8 +2349,8 @@ fn detail_bar_config_default_seed_round_trips() {
     let parsed: DetailBarConfig =
         serde_json::from_str(&seed).expect("seed must parse with new schema");
     assert_eq!(parsed, DetailBarConfig::default());
-    // Spot-check: the new shape uses `rows`, not `sections`.
-    assert!(seed.contains("\"rows\""));
+    // Spot-check: a single row uses `containers`, not `sections`.
+    assert!(seed.contains("\"containers\""));
     assert!(!seed.contains("\"sections\""));
 }
 

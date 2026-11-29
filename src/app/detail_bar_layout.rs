@@ -4,9 +4,10 @@
 //! override when it sets one, else the global `detail_bar_config`. Every
 //! edit is saved immediately, so the bar behind the drawer follows along.
 //!
-//! Only the `rows` key is rewritten (and the legacy single-row
-//! `containers` key dropped, since `rows` supersedes it): other fields,
-//! including any this version doesn't know, are kept as stored.
+//! Only the layout is rewritten: a single row under `containers`, the
+//! key versions before rows read, and a stack under `rows`, dropping
+//! whichever of the two the layout doesn't use. Other fields, including
+//! any this version doesn't know, are kept as stored.
 //!
 //! The dragged column widths (`detail_bar_widths`) are one global
 //! setting whichever repo's bar is showing, as with dragging itself, so
@@ -108,14 +109,13 @@ pub(crate) fn save_layout(
     for row in &mut rows {
         row.truncate(crate::config::detail_bar_layout::MAX_CONTAINERS);
     }
-    let value = serde_json::to_value(&rows)
-        .map_err(|e| Error::UserInput(format!("detail_bar_config: {e}")))?;
+    let layout = crate::config::detail_bar_config::LayoutKey::of(&rows);
     match scope {
         LayoutScope::Global => {
             let stored = app.store.get_setting("detail_bar_config")?;
-            let raw = with_rows::<DetailBarConfig>(
+            let raw = with_layout::<DetailBarConfig>(
                 stored.as_deref(),
-                value,
+                &layout,
                 "wsx config edit detail_bar_config",
             )?;
             app.store.set_setting("detail_bar_config", &raw)?;
@@ -126,9 +126,9 @@ pub(crate) fn save_layout(
                 .iter()
                 .find(|r| r.id == id)
                 .and_then(|r| r.detail_bar_config.clone());
-            let raw = with_rows::<DetailBarOverride>(
+            let raw = with_layout::<DetailBarOverride>(
                 stored.as_deref(),
-                value,
+                &layout,
                 "the repo's detail_bar_config (s on the dashboard)",
             )?;
             app.store.set_repo_detail_bar_config(id, Some(&raw))?;
@@ -138,18 +138,24 @@ pub(crate) fn save_layout(
     reshape_widths(app, widths, &rows)
 }
 
-/// `stored` (a JSON object, or nothing) with its `rows` key set to
-/// `rows` and any legacy `containers` key dropped, pretty-printed. `fix`
-/// names where to repair JSON that isn't an object.
+/// `stored` (a JSON object, or nothing) with its layout replaced by
+/// `layout` (under `containers` or `rows`, the other key dropped),
+/// pretty-printed. `fix` names where to repair JSON that isn't an object.
 ///
 /// `T` is the typed config the renderer reads this JSON as; the result
 /// must parse as it, or the bar would ignore the edit (a bad known field
 /// elsewhere in the object).
-fn with_rows<T: serde::de::DeserializeOwned>(
+fn with_layout<T: serde::de::DeserializeOwned>(
     stored: Option<&str>,
-    rows: Value,
+    layout: &crate::config::detail_bar_config::LayoutKey,
     fix: &str,
 ) -> Result<String> {
+    use crate::config::detail_bar_config::LayoutKey;
+    let (key, value) = match layout {
+        LayoutKey::Containers(c) => ("containers", serde_json::to_value(c)),
+        LayoutKey::Rows(r) => ("rows", serde_json::to_value(r)),
+    };
+    let value = value.map_err(|e| Error::UserInput(format!("detail_bar_config: {e}")))?;
     let mut obj = match stored.map(str::trim).filter(|s| !s.is_empty()) {
         None => Map::new(),
         Some(raw) => match serde_json::from_str::<Value>(raw) {
@@ -162,7 +168,8 @@ fn with_rows<T: serde::de::DeserializeOwned>(
         },
     };
     obj.remove("containers");
-    obj.insert("rows".into(), rows);
+    obj.remove("rows");
+    obj.insert(key.into(), value);
     let value = Value::Object(obj);
     if let Err(e) = serde_json::from_value::<T>(value.clone()) {
         return Err(Error::UserInput(format!(
@@ -412,7 +419,7 @@ mod tests {
         let v: Value = serde_json::from_str(&raw).unwrap();
         assert_eq!(v["future_field"]["x"], 1);
         assert_eq!(v["bottom_rule"], false);
-        assert_eq!(v["rows"], serde_json::json!([[["agents"]]]));
+        assert_eq!(v["containers"], serde_json::json!([["agents"]]));
     }
 
     #[test]
@@ -524,8 +531,10 @@ mod tests {
         assert_eq!(app.dashboard.detail_widths, Some(vec![vec![1, 2]]));
     }
 
+    /// A stack saves as `rows`; back to one row, it saves as `containers`
+    /// again, so versions before rows read it.
     #[test]
-    fn save_replaces_legacy_containers_with_rows() {
+    fn save_switches_between_containers_and_rows() {
         let (mut app, _) = app();
         app.store
             .set_setting("detail_bar_config", r#"{"containers": [["agents"]]}"#)
@@ -540,6 +549,12 @@ mod tests {
             crate::config::detail_bar_config::resolve_global_only(&app.store).rows,
             l
         );
+        l.pop();
+        save_layout(&mut app, LayoutScope::Global, &l, WidthsEdit::Keep).unwrap();
+        let raw = app.store.get_setting("detail_bar_config").unwrap().unwrap();
+        let v: Value = serde_json::from_str(&raw).unwrap();
+        assert!(v.get("rows").is_none(), "{raw}");
+        assert_eq!(v["containers"], serde_json::json!([["agents"]]));
     }
 
     #[test]

@@ -186,6 +186,58 @@ async fn tab_focuses_interactive_modules_before_the_reply_input() {
 }
 
 #[tokio::test(flavor = "multi_thread", worker_threads = 2)]
+async fn a_module_placed_twice_is_one_tab_stop() {
+    let mut fx = Fixture::new();
+    fx.app
+        .store
+        .set_setting(
+            "detail_bar_config",
+            r#"{"containers": [["tickets"], ["agents", "tickets"]]}"#,
+        )
+        .unwrap();
+    fx.key(KeyCode::Tab).await;
+    assert_eq!(fx.app.detail_module_focus.as_deref(), Some("tickets"));
+    fx.key(KeyCode::Tab).await;
+    assert!(matches!(fx.app.focus, PaneFocus::DetailBarReply));
+}
+
+#[tokio::test(flavor = "multi_thread", worker_threads = 2)]
+async fn the_selected_line_scrolls_into_view_below_another_module() {
+    let mut fx = Fixture::new();
+    std::fs::write(
+        fx._dir.path().join("long.lua"),
+        r#"return {
+            interval = 3600,
+            render = function()
+                local t = {}
+                for i = 1, 60 do t[i] = { id = "r" .. i, "row " .. i .. " end" } end
+                return t
+            end,
+            actions = { enter = function() end },
+        }"#,
+    )
+    .unwrap();
+    fx.app
+        .store
+        .set_setting(
+            "detail_bar_config",
+            r#"{"containers": [["plain", "long"]]}"#,
+        )
+        .unwrap();
+    let modules = fx.app.user_modules.as_mut().unwrap();
+    modules.sync(&mut fx.app.registry);
+    fx.until(|fx| screen(&fx.term).contains("row 1 end"));
+    fx.key(KeyCode::Tab).await;
+    assert_eq!(fx.app.detail_module_focus.as_deref(), Some("long"));
+    fx.key(KeyCode::Char('G')).await;
+    fx.draw();
+    assert!(fx.highlighted("row 60 end"), "{}", screen(&fx.term));
+    fx.key(KeyCode::Char('g')).await;
+    fx.draw();
+    assert!(fx.highlighted("row 1 end"), "{}", screen(&fx.term));
+}
+
+#[tokio::test(flavor = "multi_thread", worker_threads = 2)]
 async fn j_and_k_move_over_selectable_lines_only() {
     let mut fx = Fixture::new();
     fx.key(KeyCode::Tab).await;

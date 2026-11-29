@@ -29,16 +29,20 @@ impl App {
         if !cfg.visible {
             return Vec::new();
         }
-        cfg.containers
-            .iter()
-            .flatten()
-            .filter(|id| {
-                self.registry
+        let mut ids: Vec<String> = Vec::new();
+        for id in cfg.containers.iter().flatten() {
+            // A module placed twice is one Tab stop: focus is by id, so a
+            // second stop would find the first again and trap Tab.
+            if !ids.contains(id)
+                && self
+                    .registry
                     .get(id)
                     .is_some_and(|m| !m.actions().is_empty())
-            })
-            .cloned()
-            .collect()
+            {
+                ids.push(id.clone());
+            }
+        }
+        ids
     }
 
     /// Focus the first interactive module after `after` (or the first

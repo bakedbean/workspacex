@@ -133,6 +133,7 @@ impl Default for Registry {
 
 pub mod agents;
 pub mod git;
+pub mod lua;
 pub mod markdown;
 pub mod processes;
 pub mod recent_chat;

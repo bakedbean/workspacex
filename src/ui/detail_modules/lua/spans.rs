@@ -1,0 +1,372 @@
+//! What a Lua module's `render` returns, turned into styled text.
+//!
+//! The worker parses the return value into [`Body`] (plain data, no
+//! theme), and `lines` resolves it against the current theme at draw
+//! time, so a theme switch recolours user modules without re-running
+//! them.
+
+use crate::ui::theme::Theme;
+use mlua::Value;
+use ratatui::style::{Color, Modifier, Style};
+use ratatui::text::{Line, Span};
+
+/// Most lines a module may return; the rest are dropped with a note.
+pub const MAX_LINES: usize = 500;
+/// Most characters kept per span.
+const MAX_SPAN_CHARS: usize = 2_000;
+
+#[derive(Debug, Clone, Copy, PartialEq, Eq)]
+pub enum ThemeColor {
+    Header,
+    Dim,
+    Path,
+    Code,
+    Ok,
+    Warn,
+    Err,
+    Attention,
+    Merged,
+    Question,
+    Stalled,
+    Waiting,
+    Thinking,
+    Complete,
+    Idle,
+}
+
+impl ThemeColor {
+    fn parse(word: &str) -> Option<Self> {
+        Some(match word {
+            "header" => Self::Header,
+            "dim" => Self::Dim,
+            "path" => Self::Path,
+            "code" => Self::Code,
+            "ok" => Self::Ok,
+            "warn" => Self::Warn,
+            "err" | "error" => Self::Err,
+            "attention" => Self::Attention,
+            "merged" => Self::Merged,
+            "question" => Self::Question,
+            "stalled" => Self::Stalled,
+            "waiting" => Self::Waiting,
+            "thinking" => Self::Thinking,
+            "complete" => Self::Complete,
+            "idle" => Self::Idle,
+            _ => return None,
+        })
+    }
+
+    fn resolve(self, t: &Theme) -> Color {
+        match self {
+            Self::Header => t.header_fg,
+            Self::Dim => t.dim,
+            Self::Path => t.path,
+            Self::Code => t.code,
+            Self::Ok => t.ok,
+            Self::Warn => t.warn,
+            Self::Err => t.err,
+            Self::Attention => t.attention,
+            Self::Merged => t.merged,
+            Self::Question => t.question,
+            Self::Stalled => t.stalled,
+            Self::Waiting => t.waiting,
+            Self::Thinking => t.thinking,
+            Self::Complete => t.complete,
+            Self::Idle => t.idle,
+        }
+    }
+}
+
+#[derive(Debug, Clone, Copy, Default, PartialEq, Eq)]
+pub struct StyleSpec {
+    pub color: Option<ThemeColor>,
+    pub modifiers: Modifier,
+}
+
+impl StyleSpec {
+    /// Parse a space-separated style string such as `"warn bold"`.
+    /// Unknown words are ignored; the last colour wins.
+    pub fn parse(s: &str) -> Self {
+        let mut spec = Self::default();
+        for word in s.split_whitespace() {
+            match word {
+                "bold" => spec.modifiers |= Modifier::BOLD,
+                "italic" => spec.modifiers |= Modifier::ITALIC,
+                "underline" => spec.modifiers |= Modifier::UNDERLINED,
+                w => {
+                    if let Some(c) = ThemeColor::parse(w) {
+                        spec.color = Some(c);
+                    }
+                }
+            }
+        }
+        spec
+    }
+
+    pub fn resolve(self, t: &Theme) -> Style {
+        let mut style = Style::default().add_modifier(self.modifiers);
+        if let Some(c) = self.color {
+            style = style.fg(c.resolve(t));
+        }
+        style
+    }
+}
+
+#[derive(Debug, Clone, PartialEq, Eq)]
+pub struct StyledSpan {
+    pub text: String,
+    pub style: StyleSpec,
+}
+
+pub type Body = Vec<Vec<StyledSpan>>;
+
+/// Drop escape sequences and control characters, which would corrupt
+/// the TUI, and expand tabs. Keeps at most `MAX_SPAN_CHARS`.
+pub fn clean(text: &str) -> String {
+    // Expand tabs first: the escape stripper drops them.
+    let stripped = strip_ansi_escapes::strip_str(text.replace('\t', " "));
+    stripped
+        .chars()
+        .filter(|c| !c.is_control())
+        .take(MAX_SPAN_CHARS)
+        .collect()
+}
+
+fn type_name(v: &Value) -> &'static str {
+    v.type_name()
+}
+
+fn parse_span(v: Value, line: usize) -> Result<StyledSpan, String> {
+    match v {
+        Value::String(s) => Ok(StyledSpan {
+            text: clean(&s.to_string_lossy()),
+            style: StyleSpec::default(),
+        }),
+        Value::Integer(_) | Value::Number(_) => Ok(StyledSpan {
+            text: clean(&v.to_string().unwrap_or_default()),
+            style: StyleSpec::default(),
+        }),
+        Value::Table(t) => {
+            let text: Value = match t.get::<Value>("text") {
+                Ok(Value::Nil) | Err(_) => t.get(1).map_err(|e| e.to_string())?,
+                Ok(v) => v,
+            };
+            let style: Value = match t.get::<Value>("style") {
+                Ok(Value::Nil) | Err(_) => t.get(2).map_err(|e| e.to_string())?,
+                Ok(v) => v,
+            };
+            let text = match &text {
+                Value::String(s) => s.to_string_lossy(),
+                Value::Integer(_) | Value::Number(_) => text.to_string().unwrap_or_default(),
+                other => {
+                    return Err(format!(
+                        "line {line}: span text must be a string, got {}",
+                        type_name(other)
+                    ));
+                }
+            };
+            let style = match &style {
+                Value::Nil => StyleSpec::default(),
+                Value::String(s) => StyleSpec::parse(&s.to_string_lossy()),
+                other => {
+                    return Err(format!(
+                        "line {line}: span style must be a string, got {}",
+                        type_name(other)
+                    ));
+                }
+            };
+            Ok(StyledSpan {
+                text: clean(&text),
+                style,
+            })
+        }
+        other => Err(format!(
+            "line {line}: a span must be a string or table, got {}",
+            type_name(&other)
+        )),
+    }
+}
+
+/// Is `t` a single span (`{ text, style }` / `{ text = .. }`) rather
+/// than a list of spans?
+fn is_single_span(t: &mlua::Table) -> bool {
+    if t.contains_key("text").unwrap_or(false) {
+        return true;
+    }
+    t.raw_len() == 2 && matches!(t.get::<Value>(1), Ok(Value::String(_))) && style_like(t)
+}
+
+/// `{ "a", "b" }` is ambiguous: two plain spans, or text + style? Treat
+/// it as a span only when the second string parses as a known style.
+fn style_like(t: &mlua::Table) -> bool {
+    match t.get::<Value>(2) {
+        Ok(Value::String(s)) => {
+            let s = s.to_string_lossy();
+            !s.trim().is_empty() && StyleSpec::parse(&s) != StyleSpec::default()
+        }
+        _ => false,
+    }
+}
+
+fn parse_line(v: Value, line: usize) -> Result<Vec<StyledSpan>, String> {
+    match v {
+        Value::Table(t) if !is_single_span(&t) => {
+            let mut spans = Vec::new();
+            for item in t.sequence_values::<Value>() {
+                spans.push(parse_span(item.map_err(|e| e.to_string())?, line)?);
+            }
+            Ok(spans)
+        }
+        other => Ok(vec![parse_span(other, line)?]),
+    }
+}
+
+/// Parse `render`'s return value: a list of lines. A string return is
+/// accepted as one or more lines split on `\n`, and `nil` as no lines.
+pub fn parse_body(v: Value) -> Result<Body, String> {
+    let plain = |s: &str| StyledSpan {
+        text: clean(s),
+        style: StyleSpec::default(),
+    };
+    match v {
+        Value::Nil => Ok(Vec::new()),
+        Value::String(s) => Ok(s
+            .to_string_lossy()
+            .lines()
+            .take(MAX_LINES)
+            .map(|l| vec![plain(l)])
+            .collect()),
+        Value::Table(t) => {
+            let mut body = Vec::new();
+            for (i, item) in t.sequence_values::<Value>().enumerate() {
+                if i == MAX_LINES {
+                    body.push(vec![StyledSpan {
+                        text: format!("… truncated at {MAX_LINES} lines"),
+                        style: StyleSpec::parse("dim"),
+                    }]);
+                    break;
+                }
+                let item = item.map_err(|e| e.to_string())?;
+                // A string line may itself hold newlines; split them.
+                if let Value::String(s) = &item {
+                    let s = s.to_string_lossy();
+                    if s.contains('\n') {
+                        body.extend(s.lines().map(|l| vec![plain(l)]));
+                        continue;
+                    }
+                }
+                body.push(parse_line(item, i + 1)?);
+            }
+            Ok(body)
+        }
+        other => Err(format!(
+            "render must return a list of lines, got {}",
+            type_name(&other)
+        )),
+    }
+}
+
+/// Resolve `body` against `theme` into drawable lines.
+pub fn to_lines(body: &Body, theme: &Theme) -> Vec<Line<'static>> {
+    body.iter()
+        .map(|spans| {
+            Line::from(
+                spans
+                    .iter()
+                    .map(|s| Span::styled(s.text.clone(), s.style.resolve(theme)))
+                    .collect::<Vec<_>>(),
+            )
+        })
+        .collect()
+}
+
+#[cfg(test)]
+mod tests {
+    use super::*;
+    use mlua::Lua;
+
+    fn eval(src: &str) -> Result<Body, String> {
+        let lua = Lua::new();
+        let v: Value = lua.load(src).eval().unwrap();
+        parse_body(v)
+    }
+
+    fn texts(body: &Body) -> Vec<Vec<&str>> {
+        body.iter()
+            .map(|l| l.iter().map(|s| s.text.as_str()).collect())
+            .collect()
+    }
+
+    #[test]
+    fn style_words_parse_colour_and_modifiers() {
+        let s = StyleSpec::parse("warn  bold nonsense");
+        assert_eq!(s.color, Some(ThemeColor::Warn));
+        assert!(s.modifiers.contains(Modifier::BOLD));
+        assert_eq!(StyleSpec::parse(""), StyleSpec::default());
+    }
+
+    #[test]
+    fn plain_strings_become_lines() {
+        let b = eval(r#"return { "one", "two" }"#).unwrap();
+        assert_eq!(texts(&b), vec![vec!["one"], vec!["two"]]);
+    }
+
+    #[test]
+    fn a_string_return_splits_on_newlines() {
+        let b = eval(r#"return "a\nb""#).unwrap();
+        assert_eq!(texts(&b), vec![vec!["a"], vec!["b"]]);
+    }
+
+    #[test]
+    fn span_forms_all_parse() {
+        let b = eval(
+            r#"return {
+                { { "x", "ok" }, " ", { text = "y", style = "err bold" } },
+                { "solo", "warn" },
+                { text = "named" },
+            }"#,
+        )
+        .unwrap();
+        assert_eq!(
+            texts(&b),
+            vec![vec!["x", " ", "y"], vec!["solo"], vec!["named"]]
+        );
+        assert_eq!(b[0][0].style.color, Some(ThemeColor::Ok));
+        assert_eq!(b[0][2].style.color, Some(ThemeColor::Err));
+        assert_eq!(b[1][0].style.color, Some(ThemeColor::Warn));
+    }
+
+    #[test]
+    fn two_plain_strings_stay_two_spans() {
+        let b = eval(r#"return { { "left ", "right" } }"#).unwrap();
+        assert_eq!(texts(&b), vec![vec!["left ", "right"]]);
+    }
+
+    #[test]
+    fn escapes_and_control_chars_are_stripped() {
+        let b = eval("return { \"\\27[31mred\\27[0m\\tx\\a\" }").unwrap();
+        assert_eq!(texts(&b), vec![vec!["red x"]]);
+    }
+
+    #[test]
+    fn bad_values_report_the_line() {
+        let e = eval("return { 'ok', { { true } } }").unwrap_err();
+        assert!(e.contains("line 2"), "{e}");
+        let e = eval("return 5").unwrap_err();
+        assert!(e.contains("list of lines"), "{e}");
+    }
+
+    #[test]
+    fn long_output_is_truncated() {
+        let b = eval("local t = {} for i = 1, 600 do t[i] = 'x' end return t").unwrap();
+        assert_eq!(b.len(), MAX_LINES + 1);
+    }
+
+    #[test]
+    fn styles_resolve_against_the_theme() {
+        let theme = Theme::default();
+        let b = eval(r#"return { { { "x", "ok" } } }"#).unwrap();
+        let lines = to_lines(&b, &theme);
+        assert_eq!(lines[0].spans[0].style.fg, Some(theme.ok));
+    }
+}

@@ -18,7 +18,7 @@ use crate::error::Result;
 
 /// The `user_version` the last step of `migrate()` sets. Bump it with each
 /// new step.
-pub(crate) const SCHEMA_VERSION: i64 = 32;
+pub(crate) const SCHEMA_VERSION: i64 = 33;
 
 impl Store {
     pub(crate) fn migrate(&self) -> Result<()> {
@@ -268,6 +268,13 @@ impl Store {
             // fetched / couldn't fetch, distinct from 0.
             self.add_column_if_missing("scm_cache", "pr_comments", "pr_comments INTEGER")?;
             self.conn().execute("PRAGMA user_version = 32", [])?;
+        }
+        if v < 33 {
+            // Dragged detail-bar sizes for a repo with its own layout.
+            // NULL means not dragged: the bar sizes itself automatically.
+            self.add_column_if_missing("repos", "detail_bar_height", "detail_bar_height INTEGER")?;
+            self.add_column_if_missing("repos", "detail_bar_widths", "detail_bar_widths TEXT")?;
+            self.conn().execute("PRAGMA user_version = 33", [])?;
         }
         debug_assert_eq!(
             self.conn()

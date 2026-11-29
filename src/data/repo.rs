@@ -125,7 +125,8 @@ impl Store {
             "SELECT id, name, path, branch_prefix, custom_instructions, \
                     setup_script, archive_script, pinned_commands, \
                     related_repos, base_branch, detail_bar_config, \
-                    created_at, sort_order, hide_rules \
+                    created_at, sort_order, hide_rules, \
+                    detail_bar_height, detail_bar_widths \
              FROM repos ORDER BY sort_order, id",
         )?;
         let rows = stmt.query_map([], |r| {
@@ -141,6 +142,10 @@ impl Store {
                 related_repos: r.get(8)?,
                 base_branch: r.get(9)?,
                 detail_bar_config: r.get(10)?,
+                detail_bar_height: r
+                    .get::<_, Option<i64>>(14)?
+                    .and_then(|h| u16::try_from(h).ok()),
+                detail_bar_widths: r.get(15)?,
                 created_at: r.get(11)?,
                 sort_order: r.get(12)?,
                 hide_rules: crate::data::hide_rules::HideRules::parse(
@@ -332,6 +337,20 @@ impl Store {
         Ok(())
     }
 
+    /// Store the repo's dragged detail-bar sizes; `None` clears each.
+    pub fn set_repo_detail_bar_sizes(
+        &self,
+        id: RepoId,
+        height: Option<u16>,
+        widths: Option<&str>,
+    ) -> Result<()> {
+        self.conn().execute(
+            "UPDATE repos SET detail_bar_height = ?1, detail_bar_widths = ?2 WHERE id = ?3",
+            rusqlite::params![height, widths, id.0],
+        )?;
+        Ok(())
+    }
+
     pub fn set_repo_hide_rules(
         &self,
         id: RepoId,
@@ -411,6 +430,8 @@ mod settings_tests {
             related_repos: None,
             base_branch: None,
             detail_bar_config: None,
+            detail_bar_height: None,
+            detail_bar_widths: None,
             hide_rules: Default::default(),
             created_at: 0,
             sort_order: 0,

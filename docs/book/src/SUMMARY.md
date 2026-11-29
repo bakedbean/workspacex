@@ -11,6 +11,7 @@
   - [Side panel](dashboard/side-panel.md)
   - [Status indicators](dashboard/status-indicators.md)
   - [Detail bar](dashboard/detail-bar.md)
+    - [Custom modules](dashboard/custom-modules.md)
   - [Project manager digest](dashboard/project-manager-digest.md)
   - [Tags and hiding](dashboard/tags-and-hiding.md)
   - [Process tracking](dashboard/process-tracking.md)

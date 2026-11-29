@@ -15,6 +15,8 @@ The bar holds 1–4 equal-width columns, called containers. Each container stack
 | `agents`          | Claude subagents running in the workspace, and what each is doing |
 | `git`             | Commits ahead of the base branch, unpushed and uncommitted counts, a bar per recent commit, and the commit list |
 
+You can also write your own modules in Lua: see [Custom modules](custom-modules.md).
+
 `session_summary` falls back to the session's first prompt when the agent hasn't written a recap. Scroll a container with the mouse wheel.
 
 `agents` isn't in the default layout; add it to a container to show it. It counts the subagents (from Claude's Agent tool) running across the workspace's Claude sessions, the primary's and any peers', and lists each with its task, how long it has run, its type and its latest tool call, named the way Claude Code's footer names it:

@@ -6,13 +6,13 @@ use crate::ui::detail_modules::{DetailContext, DetailModule};
 pub struct RecentChat;
 
 impl DetailModule for RecentChat {
-    fn id(&self) -> &'static str {
+    fn id(&self) -> &str {
         "recent_chat"
     }
-    fn title(&self) -> &'static str {
+    fn title(&self) -> &str {
         "RECENT CHAT"
     }
-    fn description(&self) -> &'static str {
+    fn description(&self) -> &str {
         "The agent's latest turns"
     }
     fn lines(&self, ctx: &DetailContext<'_>, width: u16) -> Vec<ratatui::text::Line<'static>> {

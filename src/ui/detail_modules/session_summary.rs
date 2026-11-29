@@ -13,13 +13,13 @@ use crate::ui::text::abbreviate_tokens;
 pub struct SessionSummary;
 
 impl DetailModule for SessionSummary {
-    fn id(&self) -> &'static str {
+    fn id(&self) -> &str {
         "session_summary"
     }
-    fn title(&self) -> &'static str {
+    fn title(&self) -> &str {
         "SESSION SUMMARY"
     }
-    fn description(&self) -> &'static str {
+    fn description(&self) -> &str {
         "Recap, status, last activity, and tool trace"
     }
 

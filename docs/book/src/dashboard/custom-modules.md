@@ -1,0 +1,114 @@
+# Custom detail bar modules
+
+You can add your own modules to the [detail bar](detail-bar.md) by writing them in [Lua](https://www.lua.org/manual/5.4/). Each `.lua` file in `~/.config/wsx/modules/` (or `$XDG_CONFIG_HOME/wsx/modules/`) is one module. wsx loads them when it starts and checks the directory once a second, so a new, edited or deleted file takes effect without a restart. Custom modules appear in the layout editor's module menu (`b`, then `a`) next to the built-in ones.
+
+## A first module
+
+Save this as `~/.config/wsx/modules/branch_age.lua`:
+
+```lua
+return {
+  title = "BRANCH AGE",
+  description = "When the branch's first commit was made",
+  interval = 60,
+
+  render = function(ctx, width)
+    local first = ctx.commits[#ctx.commits]
+    if not first then
+      return { { { "no commits yet", "dim" } } }
+    end
+    local r = wsx.exec({ "git", "log", "-1", "--format=%cr", first.hash })
+    return {
+      { "started ", { r.stdout:gsub("\n", ""), "ok bold" } },
+      { { first.subject, "dim" } },
+    }
+  end,
+}
+```
+
+Then press `b`, then `a`, pick **BRANCH AGE**, and press `Enter`.
+
+The module's id is its file name without `.lua`, lowercased, with characters other than letters, digits and `_` turned into `_`. So `ci-status.lua` has the id `ci_status`. That's the name the `containers` setting uses. A file whose id matches a built-in module, such as `git.lua`, is skipped. So is a file whose id matches another custom file's: if `ci-status.lua` and `ci_status.lua` both exist, the one that sorts first by name (`ci-status.lua`) wins. The skipped file is picked up as soon as the id frees up. Skipped files are noted in the wsx log.
+
+More examples are in [`docs/examples/modules`](https://github.com/bakedbean/workspacex/tree/main/docs/examples/modules): TODO counts per file, and GitHub Actions runs for the branch.
+
+## The module table
+
+The file returns a table:
+
+| Field         | Meaning                                                                       |
+| ------------- | ----------------------------------------------------------------------------- |
+| `render`      | Required. `function(ctx, width)` returning the module's lines                 |
+| `title`       | The heading drawn above the module. Defaults to the id in upper case          |
+| `description` | One line for the layout editor's module menu                                  |
+| `interval`    | Seconds between refreshes when the dashboard's data hasn't changed. Default 5, minimum 1, maximum 86400 (a day) |
+
+Code at the top level of the file runs once, when the file is loaded, so it can hold state that persists between renders, such as a counter or a cache. It must finish within half a second, and it can't call `wsx.exec`.
+
+## What `render` returns
+
+A list of lines. Each line is a string, or a list of spans. Each span is a string, `{ text, style }`, or `{ text = ..., style = ... }`:
+
+```lua
+return {
+  "a plain line",
+  { { "✓", "ok" }, " tests pass" },
+  { { text = "3 warnings", style = "warn bold" } },
+}
+```
+
+A line that's a two-item list with a style word as its second item, like `{ "solo", "warn" }`, is read as one styled span. Nest it (`{ { "solo", "warn" } }`) if you meant two plain spans.
+
+A style is a list of words separated by spaces. Colours come from your theme, so modules match it and change with it: `ok`, `warn`, `err`, `dim`, `path`, `code`, `header`, `attention`, `merged`, `question`, `stalled`, `waiting`, `thinking`, `complete` and `idle`. The modifiers are `bold`, `italic` and `underline`. Unknown words are ignored.
+
+Lines aren't wrapped for you: use `width`, the column's width in characters, to fit them. Escape sequences and control characters are removed. Output is capped at 500 lines, 100 spans per line, 2,000 characters per span and 100,000 characters in all; past a cap, the rest is dropped and the module ends with `… output truncated`.
+
+## The `ctx` table
+
+`render` gets a snapshot of the selected workspace. Fields with nothing to show are `nil`.
+
+| Field               | Contents                                                                                          |
+| ------------------- | ------------------------------------------------------------------------------------------------- |
+| `ctx.repo`          | `{ name, path }`                                                                                  |
+| `ctx.workspace`     | `{ name, branch, path }`, `path` being the worktree                                               |
+| `ctx.status`        | `"question"`, `"stalled"`, `"waiting"`, `"thinking"`, `"complete"` or `"idle"`                    |
+| `ctx.diff`          | `{ added, removed }`, lines changed against the base branch                                       |
+| `ctx.git`           | `{ modified, untracked, ahead, behind, upstream }`, the working tree against the upstream         |
+| `ctx.ahead_of_base` | Commits the base branch lacks                                                                     |
+| `ctx.commits`       | `{ { hash, subject }, ... }`, the branch's commits, newest first                                  |
+| `ctx.pr`            | `{ number, title, state }`; `state` is `none`, `draft`, `open`, `conflicted`, `merged` or `closed` |
+| `ctx.recap`         | `{ goal, state, next }` from `wsx recap set`                                                      |
+| `ctx.procs`         | `{ { pid, command }, ... }`, [tracked processes](process-tracking.md)                             |
+| `ctx.ago_secs`      | Seconds since the workspace's last activity                                                       |
+
+Fields may be added in later versions, but none will be renamed or removed without changing `wsx.api_version`.
+
+## The `wsx` API
+
+| Function                  | Does                                                                                              |
+| ------------------------- | ------------------------------------------------------------------------------------------------- |
+| `wsx.exec(argv, opts)`    | Runs a program (not through a shell) and waits for it. Returns `{ code, stdout, stderr, timed_out }` |
+| `wsx.read_file(path)`     | Returns a file's contents, or `nil` and an error message                                          |
+| `wsx.log(msg)`            | Writes `msg` to the wsx log. `print` does the same                                                |
+| `wsx.api_version`         | `1`                                                                                               |
+
+`wsx.exec` takes the program and its arguments as a list, such as `{ "git", "status", "--short" }`. It runs in the workspace's worktree; `opts.cwd` names another directory, relative to the worktree. `opts.timeout` is in seconds (default 5, at most 30). wsx never waits past the timeout: a program that runs over is killed along with everything it started, and the result has `timed_out = true` and `code = nil`. A program that exits in time but leaves background processes holding its output also gets `timed_out = true`; those processes are killed, and `code` is the program's own exit code. `stdout` and `stderr` each keep the first 1 MiB. A program that can't be started, for example because it isn't installed, raises an error, which you can catch with `pcall`.
+
+`wsx.read_file` reads a relative path from the worktree, or an absolute path as given. It reads regular files only (not directories, pipes or devices) and returns at most the first 4 MiB.
+
+Modules get Lua's `string`, `table`, `math`, `utf8` and `coroutine` libraries, and `os.time`, `os.date`, `os.clock`, `os.difftime` and `os.getenv`. `io`, `require`, `load`, `dofile` and the rest of `os` aren't available, because they could write over the dashboard or exit wsx. Run a program with `wsx.exec` instead.
+
+## How modules run
+
+Each module loads and runs on its own thread, never in the middle of drawing the screen, so a slow module can't slow the dashboard down. While a file loads, and while the module renders for the first time, the bar shows `…`. When you edit a file, the previous version keeps showing until the new one has loaded. After that it shows the last result until a new one arrives. wsx renders a module again:
+
+- once `interval` has passed,
+- when the workspace's dashboard data changes: its status, diff or git counts, commits, PR, recap or processes. This happens at most once a second, so a module showing that data keeps pace with the built-in modules whatever its `interval`,
+- when you select another workspace, and
+- when the column's width changes.
+
+`ctx.ago_secs` changing doesn't count as a data change, or every module would re-render every second. A module that only fetches outside data, such as CI status, still runs on data changes; if its command is costly, cache the result in a variable at the top of the file and only refetch when your own timer says so.
+
+A render that spends more than 2 seconds running Lua is stopped, and so is a file whose top level takes more than half a second. Time spent waiting for `wsx.exec` doesn't count. Each module's Lua may use at most 64 MiB of memory, and a module file may be at most 1 MiB. When a module fails, whether from a Lua error, a timeout or a return value wsx can't read, its body shows the error in the error colour, and wsx tries again at the next refresh. A file that fails to load shows its error too, under the module's id, until you fix the file. Errors are also written to the wsx log.
+
+Modules are trusted like your shell configuration: they can run any program you can. The limits above keep a buggy module from freezing or crashing wsx; they aren't a security boundary. A program a module starts that moves itself into a new process group, as some daemons do, isn't killed at the timeout, although wsx still stops waiting for it.

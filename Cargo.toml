@@ -63,6 +63,7 @@ strip-ansi-escapes = "0.2.1"
 toml = "1.1"
 unicode-width = "0.2"
 unicode-segmentation = "1"
+mlua = { version = "0.12.3", features = ["lua54", "vendored"] }
 
 [target.'cfg(unix)'.dependencies]
 libc = "0.2"

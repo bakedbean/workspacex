@@ -47,15 +47,15 @@ pub struct DetailContext<'a> {
 
 pub trait DetailModule: Send + Sync {
     /// Stable identifier used in config JSON. Lowercase snake_case.
-    fn id(&self) -> &'static str;
+    fn id(&self) -> &str;
 
     /// Heading drawn above the module's body by the host. Modules do
     /// not render their own title.
-    fn title(&self) -> &'static str;
+    fn title(&self) -> &str;
 
     /// One line saying what the module shows, for the layout editor's
     /// module menu.
-    fn description(&self) -> &'static str {
+    fn description(&self) -> &str {
         ""
     }
 
@@ -67,15 +67,16 @@ pub trait DetailModule: Send + Sync {
 }
 
 pub struct Registry {
-    modules: HashMap<&'static str, Box<dyn DetailModule>>,
+    modules: HashMap<String, Box<dyn DetailModule>>,
     /// Ids in registration order, so menus list modules stably.
-    order: Vec<&'static str>,
+    order: Vec<String>,
 }
 
 impl std::fmt::Debug for Registry {
     fn fmt(&self, f: &mut std::fmt::Formatter<'_>) -> std::fmt::Result {
-        let ids: Vec<&str> = self.modules.keys().copied().collect();
-        f.debug_struct("Registry").field("modules", &ids).finish()
+        f.debug_struct("Registry")
+            .field("modules", &self.order)
+            .finish()
     }
 }
 
@@ -87,11 +88,26 @@ impl Registry {
         }
     }
 
+    /// Add `m`, replacing any module with the same id in place (it
+    /// keeps its menu slot).
     pub fn register(&mut self, m: Box<dyn DetailModule>) {
-        let id = m.id();
-        if self.modules.insert(id, m).is_none() {
+        let id = m.id().to_string();
+        if self.modules.insert(id.clone(), m).is_none() {
             self.order.push(id);
         }
+    }
+
+    /// Remove module `id`. Returns whether it was registered.
+    pub fn unregister(&mut self, id: &str) -> bool {
+        if self.modules.remove(id).is_none() {
+            return false;
+        }
+        self.order.retain(|o| o != id);
+        true
+    }
+
+    pub fn contains(&self, id: &str) -> bool {
+        self.modules.contains_key(id)
     }
 
     pub fn get(&self, id: &str) -> Option<&dyn DetailModule> {
@@ -99,8 +115,8 @@ impl Registry {
     }
 
     /// Registered ids, in registration order.
-    pub fn ids(&self) -> impl Iterator<Item = &'static str> + '_ {
-        self.order.iter().copied()
+    pub fn ids(&self) -> impl Iterator<Item = &str> + '_ {
+        self.order.iter().map(String::as_str)
     }
 
     /// Registered modules, in registration order.
@@ -117,6 +133,7 @@ impl Default for Registry {
 
 pub mod agents;
 pub mod git;
+pub mod lua;
 pub mod markdown;
 pub mod processes;
 pub mod recent_chat;
@@ -209,10 +226,10 @@ mod tests {
         title: &'static str,
     }
     impl DetailModule for MockModule {
-        fn id(&self) -> &'static str {
+        fn id(&self) -> &str {
             self.id
         }
-        fn title(&self) -> &'static str {
+        fn title(&self) -> &str {
             self.title
         }
         fn lines(
@@ -278,6 +295,19 @@ mod tests {
         assert_eq!(reg.ids().collect::<Vec<_>>(), vec!["b", "a", "c"]);
         // Re-registering replaces the module but keeps its slot.
         assert_eq!(reg.get("a").unwrap().title(), "A2");
+    }
+
+    #[test]
+    fn unregister_drops_module_and_menu_slot() {
+        let mut reg = Registry::new();
+        for (id, title) in [("a", "A"), ("b", "B")] {
+            reg.register(Box::new(MockModule { id, title }));
+        }
+        assert!(reg.unregister("a"));
+        assert!(!reg.unregister("a"));
+        assert!(reg.get("a").is_none());
+        assert!(!reg.contains("a"));
+        assert_eq!(reg.ids().collect::<Vec<_>>(), vec!["b"]);
     }
 
     #[test]

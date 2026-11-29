@@ -23,13 +23,13 @@ use ratatui::text::{Line, Span};
 pub struct Agents;
 
 impl DetailModule for Agents {
-    fn id(&self) -> &'static str {
+    fn id(&self) -> &str {
         "agents"
     }
-    fn title(&self) -> &'static str {
+    fn title(&self) -> &str {
         "AGENTS"
     }
-    fn description(&self) -> &'static str {
+    fn description(&self) -> &str {
         "Claude subagents running in the workspace"
     }
     fn lines(&self, ctx: &DetailContext<'_>, width: u16) -> Vec<Line<'static>> {

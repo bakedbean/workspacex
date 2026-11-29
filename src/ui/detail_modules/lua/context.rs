@@ -53,6 +53,35 @@ fn lifecycle_name(l: BranchLifecycle) -> &'static str {
     }
 }
 
+/// A cheap fingerprint of the dashboard data a [`Snapshot`] would carry,
+/// computed every frame without allocating so a module can re-render
+/// when that data changes. It leaves out `ago_secs`, which changes every
+/// second and would otherwise re-render modules continuously, and covers
+/// the commit list by its length and newest hash, process list by pid.
+pub fn fingerprint(ctx: &DetailContext<'_>) -> u64 {
+    use std::hash::{Hash, Hasher};
+    let mut h = std::collections::hash_map::DefaultHasher::new();
+    ctx.workspace.name.hash(&mut h);
+    ctx.workspace.branch.hash(&mut h);
+    ctx.status.hash(&mut h);
+    ctx.diff.map(|d| (d.added, d.removed)).hash(&mut h);
+    ctx.git_status
+        .map(|g| (g.modified, g.untracked, g.ahead, g.behind, g.upstream))
+        .hash(&mut h);
+    ctx.ahead_of_base.hash(&mut h);
+    ctx.commits.len().hash(&mut h);
+    ctx.commits.first().map(|c| c.hash.as_str()).hash(&mut h);
+    ctx.pr_number.hash(&mut h);
+    ctx.pr_title.hash(&mut h);
+    ctx.lifecycle.map(lifecycle_name).hash(&mut h);
+    ctx.recap.map(|r| r.updated_at).hash(&mut h);
+    ctx.procs.len().hash(&mut h);
+    for p in ctx.procs {
+        p.pid.hash(&mut h);
+    }
+    h.finish()
+}
+
 impl Snapshot {
     pub fn from_ctx(ctx: &DetailContext<'_>) -> Self {
         Self {
@@ -166,6 +195,22 @@ impl Snapshot {
 mod tests {
     use super::*;
     use crate::ui::detail_modules::tests_helpers::stub_context;
+
+    #[test]
+    fn fingerprint_tracks_data_but_not_the_clock() {
+        let mut ctx = stub_context();
+        let base = fingerprint(&ctx);
+        ctx.ago_secs = Some(99);
+        assert_eq!(fingerprint(&ctx), base, "ago_secs must not count");
+        ctx.status = Status::Question;
+        let q = fingerprint(&ctx);
+        assert_ne!(q, base);
+        ctx.diff = Some(crate::git::DiffStats {
+            added: 1,
+            removed: 0,
+        });
+        assert_ne!(fingerprint(&ctx), q);
+    }
 
     #[test]
     fn snapshot_exposes_workspace_and_status() {

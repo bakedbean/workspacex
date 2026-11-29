@@ -17,12 +17,18 @@ use std::time::{Duration, Instant};
 
 /// Workspaces whose last render is kept; the oldest is evicted past it.
 const MAX_ENTRIES: usize = 32;
+/// Least time between renders triggered by a change in the dashboard's
+/// data (rather than by `interval`), so data that changes every poll
+/// can't keep a module rendering back to back.
+pub const MIN_DATA_REFRESH: Duration = Duration::from_secs(1);
 
 pub type Outcome = Result<Arc<Body>, String>;
 
 #[derive(Debug)]
 struct Entry {
     width: u16,
+    /// Fingerprint of the data the render was given.
+    fingerprint: u64,
     at: Instant,
     outcome: Outcome,
 }
@@ -37,6 +43,7 @@ pub struct Cached {
 struct Request {
     key: WorkspaceId,
     width: u16,
+    fingerprint: u64,
     snap: Snapshot,
 }
 
@@ -140,27 +147,37 @@ impl Worker {
     }
 
     /// The cached render for workspace `key`, first asking the thread
-    /// for a new one when there is none at this `width` or it is older
-    /// than `interval`. The returned entry may be at another width while
-    /// the new one renders. `snap` is only called when a request is made,
-    /// and outside the lock.
+    /// for a new one when there is none at this `width`, when it is older
+    /// than `interval`, or when the dashboard data it was rendered from
+    /// has changed (`fingerprint` differs) and it is at least
+    /// [`MIN_DATA_REFRESH`] old. The returned entry may be stale while the
+    /// new one renders. `snap` is only called when a request is made, and
+    /// outside the lock.
     pub fn view(
         &self,
         key: WorkspaceId,
         width: u16,
+        fingerprint: u64,
         interval: Duration,
         snap: impl FnOnce() -> Snapshot,
     ) -> Option<Cached> {
         let needed = |st: &State| {
-            let fresh = st
-                .entries
-                .get(&key)
-                .is_some_and(|e| e.width == width && e.at.elapsed() < interval);
+            let fresh = st.entries.get(&key).is_some_and(|e| {
+                let age = e.at.elapsed();
+                e.width == width
+                    && if e.fingerprint == fingerprint {
+                        age < interval
+                    } else {
+                        age < MIN_DATA_REFRESH.min(interval)
+                    }
+            });
+            // Any render in flight for this slot counts: once it lands,
+            // the checks above decide whether another is due, which keeps
+            // data-triggered renders at least MIN_DATA_REFRESH apart.
             let asked = st.in_flight == Some((key, width))
-                || st
-                    .pending
-                    .as_ref()
-                    .is_some_and(|p| p.key == key && p.width == width);
+                || st.pending.as_ref().is_some_and(|p| {
+                    p.key == key && p.width == width && p.fingerprint == fingerprint
+                });
             !fresh && !asked
         };
         let cached = |st: &State| {
@@ -178,7 +195,12 @@ impl Worker {
         let mut st = lock(&self.shared);
         // The worker may have moved on while the lock was released.
         if needed(&st) {
-            st.pending = Some(Request { key, width, snap });
+            st.pending = Some(Request {
+                key,
+                width,
+                fingerprint,
+                snap,
+            });
             self.shared.1.notify_one();
         }
         cached(&st)
@@ -224,6 +246,7 @@ fn run(name: &str, rt: &Runtime, shared: &Shared) {
                 req.key,
                 Entry {
                     width: req.width,
+                    fingerprint: req.fingerprint,
                     at: Instant::now(),
                     outcome,
                 },
@@ -267,7 +290,7 @@ mod tests {
     fn wait_for(w: &Worker, key: i64, width: u16, done: impl Fn(&Cached) -> bool) -> String {
         let deadline = Instant::now() + Duration::from_secs(10);
         loop {
-            let got = w.view(WorkspaceId(key), width, Duration::from_secs(3600), snap);
+            let got = w.view(WorkspaceId(key), width, 0, Duration::from_secs(3600), snap);
             if let Some(c) = got.filter(|c| done(c)) {
                 return text(&c.outcome);
             }
@@ -342,13 +365,49 @@ mod tests {
         // Zero interval: every view asks again.
         let deadline = Instant::now() + Duration::from_secs(10);
         loop {
-            let got = w.view(WorkspaceId(1), 20, Duration::ZERO, snap);
+            let got = w.view(WorkspaceId(1), 20, 0, Duration::ZERO, snap);
             if got.is_some_and(|c| text(&c.outcome) != "1") {
                 break;
             }
             assert!(Instant::now() < deadline);
             std::thread::sleep(Duration::from_millis(10));
         }
+    }
+
+    #[test]
+    fn changed_data_re_renders_but_not_back_to_back() {
+        let (_, w) = spawn(
+            "fp",
+            r#"local n = 0
+            return { render = function() n = n + 1 return { tostring(n) } end }"#,
+        )
+        .unwrap();
+        let hour = Duration::from_secs(3600);
+        let view = |fp: u64| {
+            w.view(WorkspaceId(1), 20, fp, hour, snap)
+                .map(|c| text(&c.outcome))
+        };
+        let deadline = Instant::now() + Duration::from_secs(10);
+        while view(1).as_deref() != Some("1") {
+            assert!(Instant::now() < deadline);
+            std::thread::sleep(Duration::from_millis(10));
+        }
+        let first = Instant::now();
+        // The data changed, but the last render is under MIN_DATA_REFRESH
+        // old: keep showing it.
+        assert_eq!(view(2).as_deref(), Some("1"));
+        std::thread::sleep(Duration::from_millis(100));
+        assert_eq!(view(2).as_deref(), Some("1"));
+        // Once it's old enough, the change triggers a render, well
+        // before the hour-long interval.
+        while view(2).as_deref() != Some("2") {
+            assert!(Instant::now() < deadline);
+            std::thread::sleep(Duration::from_millis(10));
+        }
+        assert!(first.elapsed() >= MIN_DATA_REFRESH - Duration::from_millis(150));
+        // Same data again: no further renders.
+        std::thread::sleep(MIN_DATA_REFRESH + Duration::from_millis(100));
+        assert_eq!(view(2).as_deref(), Some("2"));
     }
 
     #[test]

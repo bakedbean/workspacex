@@ -43,10 +43,13 @@ impl DetailModule for LuaModule {
     }
     fn lines(&self, ctx: &DetailContext<'_>, width: u16) -> Vec<Line<'static>> {
         // `view` holds its lock only to copy the entry out; styling
-        // happens here, unlocked.
+        // happens here, unlocked. The fingerprint is cheap (no
+        // allocation) and lets a change in the dashboard's data trigger a
+        // render before `interval` is up.
+        let fingerprint = context::fingerprint(ctx);
         let cached = self
             .worker
-            .view(ctx.workspace.id, width, self.interval, || {
+            .view(ctx.workspace.id, width, fingerprint, self.interval, || {
                 Snapshot::from_ctx(ctx)
             });
         match cached.map(|c| c.outcome) {

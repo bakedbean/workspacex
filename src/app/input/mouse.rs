@@ -251,6 +251,7 @@ pub(in crate::app::input) async fn handle_mouse(app: &mut App, shared: &SharedAp
                     grab: m.row - d.rect.y,
                     from_row: m.row,
                     moved: false,
+                    scope: crate::app::detail_bar_layout::bar_scope(app),
                 });
                 return;
             }
@@ -264,6 +265,7 @@ pub(in crate::app::input) async fn handle_mouse(app: &mut App, shared: &SharedAp
                         right,
                         from_column: m.column,
                         moved: false,
+                        scope: crate::app::detail_bar_layout::bar_scope(app),
                     });
                 return;
             }
@@ -546,7 +548,11 @@ fn detail_bar_resize(app: &mut App, m: &MouseEvent) -> bool {
     let Some(mut press) = app.dashboard.detail_resize else {
         return false;
     };
-    let (Some(d), true) = (app.detail_bar_drag, app.modal.is_none()) else {
+    // The selection moving to a bar of another scope also cancels it.
+    let (Some(d), true) = (
+        app.detail_bar_drag,
+        app.modal.is_none() && crate::app::detail_bar_layout::bar_scope(app) == press.scope,
+    ) else {
         app.dashboard.detail_resize = None;
         return false;
     };
@@ -566,7 +572,7 @@ fn detail_bar_resize(app: &mut App, m: &MouseEvent) -> bool {
     }
     let height = d.height_at(m.row, press.grab);
     // A repo with its own layout keeps its own height.
-    let scope = crate::app::detail_bar_layout::bar_scope(app);
+    let scope = press.scope;
     if let Err(e) = crate::app::detail_bar_layout::set_dragged_height(app, scope, height, release) {
         tracing::warn!(error = %e, "failed to persist the detail bar height");
     }
@@ -624,6 +630,7 @@ fn detail_column_resize(app: &mut App, m: &MouseEvent) -> bool {
         return false;
     };
     if app.modal.is_some()
+        || crate::app::detail_bar_layout::bar_scope(app) != press.scope
         || app
             .detail_columns
             .get(press.row)
@@ -652,7 +659,7 @@ fn detail_column_resize(app: &mut App, m: &MouseEvent) -> bool {
     };
     // Only the dragged row changes; other rows keep what they had. A repo
     // with its own layout keeps its own widths.
-    let scope = crate::app::detail_bar_layout::bar_scope(app);
+    let scope = press.scope;
     let mut widths = crate::app::detail_bar_layout::dragged_widths(app, scope).unwrap_or_default();
     if widths.len() <= press.row {
         widths.resize(press.row + 1, Vec::new());

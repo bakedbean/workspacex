@@ -88,19 +88,30 @@ pub(crate) fn apply_repo_setting(
         RepoSettingField::PinnedCommands => app.store.set_repo_pinned_commands(repo_id, opt),
         RepoSettingField::RelatedRepos => app.store.set_repo_related_repos(repo_id, opt),
         RepoSettingField::DetailBarConfig => {
-            if trimmed.is_empty() {
-                app.store.set_repo_detail_bar_config(repo_id, None)
+            // Validate. Use DetailBarOverride (not DetailBarConfig)
+            // because per-repo entries are partial overrides.
+            let has_layout = if trimmed.is_empty() {
+                false
             } else {
-                // Validate. Use DetailBarOverride (not DetailBarConfig)
-                // because per-repo entries are partial overrides.
                 match serde_json::from_str::<crate::config::detail_bar_config::DetailBarOverride>(
                     trimmed,
                 ) {
-                    Ok(_) => app.store.set_repo_detail_bar_config(repo_id, Some(trimmed)),
-                    Err(e) => Err(crate::error::Error::UserInput(format!(
-                        "detail_bar_config is not valid JSON: {e}"
-                    ))),
+                    Ok(ovr) => ovr.rows.is_some(),
+                    Err(e) => {
+                        return Err(crate::error::Error::UserInput(format!(
+                            "detail_bar_config is not valid JSON: {e}"
+                        )));
+                    }
                 }
+            };
+            let value = (!trimmed.is_empty()).then_some(trimmed);
+            if has_layout {
+                app.store.set_repo_detail_bar_config(repo_id, value)
+            } else {
+                // Without its own layout the repo shows the global bar:
+                // forget the sizes dragged for the layout it had, so a
+                // layout written later starts with automatic sizes.
+                app.store.set_repo_detail_bar(repo_id, value, None, None)
             }
         }
     }

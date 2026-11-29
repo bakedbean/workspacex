@@ -847,13 +847,17 @@ mod tests {
         assert_eq!(repo(&store).detail_bar_height, None);
         assert_eq!(repo(&store).detail_bar_widths, None);
 
+        store.set_repo_detail_bar_height(id, Some(14)).unwrap();
         store
-            .set_repo_detail_bar_sizes(id, Some(14), Some("2,1;1,1,1"))
+            .set_repo_detail_bar_widths(id, Some("2,1;1,1,1"))
             .unwrap();
         assert_eq!(repo(&store).detail_bar_height, Some(14));
         assert_eq!(repo(&store).detail_bar_widths.as_deref(), Some("2,1;1,1,1"));
 
-        store.set_repo_detail_bar_sizes(id, None, None).unwrap();
+        store
+            .set_repo_detail_bar(id, Some("{}"), None, None)
+            .unwrap();
+        assert_eq!(repo(&store).detail_bar_config.as_deref(), Some("{}"));
         assert_eq!(repo(&store).detail_bar_height, None);
         assert_eq!(repo(&store).detail_bar_widths, None);
     }

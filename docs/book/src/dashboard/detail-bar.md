@@ -88,6 +88,8 @@ A repo with its own layout also keeps its own dragged sizes: the bar height you 
 
 To go back, press `R` in the repo's editor, then `R` again to confirm (any other key cancels). The repo drops its layout and its dragged sizes and shows the global layout again. Other fields of its override, such as `visible`, stay.
 
+A repo that had a layout in its override before this version starts with automatic sizes (it used the global ones before); drag its bar once to set them. Versions of wsx before per-repo sizes ignore them: they show and drag the global sizes for every repo, and pick the repo's own sizes back up after you upgrade again.
+
 ## Replying
 
 Press `Tab` to focus the reply input (after any [interactive modules](custom-modules.md#interactive-modules)), type, and press `enter` to send it to the agent. wsx starts the agent first if it isn't running. `esc` discards the draft.
@@ -157,4 +159,4 @@ wsx config set detail_bar_config '{"visible": false}'
 
 To change the bar for one repo, press `s` on the dashboard, select `detail_bar_config`, and press `enter`. `$EDITOR` opens on the repo's override. Write only the fields you want to change, for example `{ "visible": false }`. Press `d` on the row to clear the override.
 
-`visible`, `height`, and `bottom_rule` override field by field. `rows` (or `containers`) replaces the global layout; it's what `R` in the editor writes, and a repo whose override sets it has [its own layout](#per-repo-layouts) and dragged sizes. Setting it by hand starts the repo with automatic sizes. Clearing the override with `d` returns the repo to the global layout and sizes.
+`visible`, `height`, and `bottom_rule` override field by field. `rows` (or `containers`) replaces the global layout; it's what `R` in the editor writes, and a repo whose override sets it has [its own layout](#per-repo-layouts) and dragged sizes. Setting it by hand starts the repo with automatic sizes. Removing it, or clearing the override with `d`, returns the repo to the global layout and sizes and forgets the sizes dragged for its own layout.

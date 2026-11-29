@@ -266,3 +266,39 @@ async fn a_repo_with_its_own_layout_keeps_its_own_height() {
         None
     );
 }
+
+/// Moving the selection to a bar of another scope mid-drag cancels the
+/// drag instead of storing the height there.
+#[tokio::test]
+async fn a_scope_change_cancels_the_drag() {
+    let mut app = app();
+    let before = bar(&app);
+    let shared = shared_app();
+    handle_mouse(
+        &mut app,
+        &shared,
+        left(MouseEventKind::Down(MouseButton::Left), before.y),
+    )
+    .await;
+    assert!(app.dashboard.detail_resize.is_some());
+    // The selected workspace's repo gains its own layout mid-drag.
+    let rid = app.selected_repo().expect("a repo is selected");
+    crate::app::detail_bar_layout::fork_layout(&mut app, rid).unwrap();
+    handle_mouse(
+        &mut app,
+        &shared,
+        left(MouseEventKind::Drag(MouseButton::Left), before.y - 3),
+    )
+    .await;
+    assert!(app.dashboard.detail_resize.is_none());
+    let repos = app.store.repos().unwrap();
+    assert_eq!(
+        repos
+            .iter()
+            .find(|r| r.id == rid)
+            .unwrap()
+            .detail_bar_height,
+        None
+    );
+    assert_eq!(app.dashboard.detail_height, None);
+}

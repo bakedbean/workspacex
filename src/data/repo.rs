@@ -337,16 +337,38 @@ impl Store {
         Ok(())
     }
 
-    /// Store the repo's dragged detail-bar sizes; `None` clears each.
-    pub fn set_repo_detail_bar_sizes(
+    /// Store the repo's dragged detail-bar height; `None` clears it.
+    pub fn set_repo_detail_bar_height(&self, id: RepoId, height: Option<u16>) -> Result<()> {
+        self.conn().execute(
+            "UPDATE repos SET detail_bar_height = ?1 WHERE id = ?2",
+            rusqlite::params![height, id.0],
+        )?;
+        Ok(())
+    }
+
+    /// Store the repo's dragged detail-bar column widths; `None` clears
+    /// them.
+    pub fn set_repo_detail_bar_widths(&self, id: RepoId, widths: Option<&str>) -> Result<()> {
+        self.conn().execute(
+            "UPDATE repos SET detail_bar_widths = ?1 WHERE id = ?2",
+            rusqlite::params![widths, id.0],
+        )?;
+        Ok(())
+    }
+
+    /// Store the repo's detail-bar override and dragged sizes in one
+    /// write, so a layout never pairs with another layout's sizes.
+    pub fn set_repo_detail_bar(
         &self,
         id: RepoId,
+        config: Option<&str>,
         height: Option<u16>,
         widths: Option<&str>,
     ) -> Result<()> {
         self.conn().execute(
-            "UPDATE repos SET detail_bar_height = ?1, detail_bar_widths = ?2 WHERE id = ?3",
-            rusqlite::params![height, widths, id.0],
+            "UPDATE repos SET detail_bar_config = ?1, detail_bar_height = ?2, \
+                              detail_bar_widths = ?3 WHERE id = ?4",
+            rusqlite::params![config, height, widths, id.0],
         )?;
         Ok(())
     }

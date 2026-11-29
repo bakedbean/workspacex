@@ -53,6 +53,7 @@ pub(super) fn draw_dashboard(f: &mut ratatui::Frame, app: &mut App, area: ratatu
         app.focus = crate::ui::PaneFocus::Dashboard;
         app.dashboard.reply_draft.clear();
     }
+    app.settle_module_focus(detail_visible);
     // Carve a 1-row footer off the bottom of the full area so the
     // spec order (list / detail / pm / footer) is respected. The
     // detail and PM regions are placed ABOVE the footer row.
@@ -270,6 +271,15 @@ pub(super) fn draw_dashboard(f: &mut ratatui::Frame, app: &mut App, area: ratatu
                     fleet: &fleet,
                     scroll_offsets: &mut app.detail_scroll_offsets,
                     column_weights: app.dashboard.detail_widths.as_deref(),
+                    // Field accesses, not a method: `scroll_offsets`
+                    // borrows `app` mutably alongside.
+                    module_focus: matches!(app.focus, crate::ui::PaneFocus::DetailModule)
+                        .then_some(app.detail_module_focus.as_deref())
+                        .flatten()
+                        .map(|id| crate::ui::dashboard::detail::ModuleFocus {
+                            id,
+                            cursor: app.module_cursor.get(id).map(String::as_str),
+                        }),
                 };
                 let out = if reply_only {
                     crate::ui::dashboard::detail::render_reply_only(
@@ -322,8 +332,10 @@ pub(super) fn draw_dashboard(f: &mut ratatui::Frame, app: &mut App, area: ratatu
     }
     // Render footer below detail/PM so the spec order
     // list / detail / pm / footer is respected.
+    let now_ms = crate::util::time::now_ms_u64();
     let notice = app
-        .theme_notice(crate::util::time::now_ms_u64())
+        .theme_notice(now_ms)
+        .or_else(|| app.module_notice(now_ms))
         .map(str::to_string);
     // Read each frame, like the pinned commands above, so an edit to
     // `shared_hosts` shows without a restart — but only when the theme

@@ -1,0 +1,232 @@
+//! Keyboard focus on interactive Lua detail bar modules.
+
+use super::*;
+use crate::data::store::{NewWorkspace, Store, WorkspaceState};
+use crate::ui::PaneFocus;
+use crossterm::event::{KeyCode, KeyEvent, KeyModifiers};
+use ratatui::{Terminal, backend::TestBackend};
+use std::path::PathBuf;
+use std::time::{Duration, Instant};
+
+const TICKETS: &str = r#"
+return {
+  title = "TICKETS",
+  interval = 3600,
+  render = function(ctx)
+    return {
+      "open tickets",
+      { id = "t1", "first ticket" },
+      { id = "t2", "second ticket" },
+      { id = "t3", "third ticket" },
+    }
+  end,
+  actions = {
+    enter = { label = "start", run = function(ctx, id) error("ran " .. id) end },
+  },
+}
+"#;
+
+const PLAIN: &str = r#"return { render = function() return { { id = "x", "plain" } } end }"#;
+
+fn press(code: KeyCode) -> KeyEvent {
+    KeyEvent::new(code, KeyModifiers::NONE)
+}
+
+fn screen(term: &Terminal<TestBackend>) -> String {
+    let buf = term.backend().buffer();
+    (0..buf.area.height)
+        .map(|y| {
+            (0..buf.area.width)
+                .map(|x| buf[(x, y)].symbol())
+                .collect::<String>()
+        })
+        .collect::<Vec<_>>()
+        .join("\n")
+}
+
+/// An app with one selected workspace, the modules `tickets` (with an
+/// action) and `plain` (without) loaded, and a bar laid out as
+/// `[plain, tickets] [agents]`.
+struct Fixture {
+    app: App,
+    term: Terminal<TestBackend>,
+    _dir: tempfile::TempDir,
+}
+
+impl Fixture {
+    fn new() -> Self {
+        let store = Store::open_in_memory().unwrap();
+        let repo_id = store
+            .add_repo(std::path::Path::new("/tmp/r"), "repo", "")
+            .unwrap();
+        let id = store
+            .insert_workspace(&NewWorkspace {
+                repo_id,
+                name: "alpha",
+                branch: "repo/alpha",
+                worktree_path: std::path::Path::new("/tmp/wsx-test/alpha"),
+                yolo: false,
+                agent: crate::pty::session::AgentKind::Claude,
+                shared: false,
+            })
+            .unwrap();
+        store
+            .set_workspace_state(id, WorkspaceState::Ready)
+            .unwrap();
+        store
+            .set_setting(
+                "detail_bar_config",
+                r#"{"containers": [["plain", "tickets"], ["agents"]]}"#,
+            )
+            .unwrap();
+        let mut app = App::new(store, PathBuf::from("/tmp/wsx-test")).unwrap();
+        app.dashboard.folded.insert(repo_id.0 as u64, false);
+        let idx = app
+            .selectable
+            .iter()
+            .position(|t| matches!(t, SelectionTarget::Workspace(_)))
+            .unwrap();
+        app.select_index(idx);
+
+        let dir = tempfile::tempdir().unwrap();
+        std::fs::write(dir.path().join("tickets.lua"), TICKETS).unwrap();
+        std::fs::write(dir.path().join("plain.lua"), PLAIN).unwrap();
+        app.set_modules_dir(dir.path().to_path_buf());
+        let term = Terminal::new(TestBackend::new(120, 50)).unwrap();
+        let mut fx = Self {
+            app,
+            term,
+            _dir: dir,
+        };
+        // Wait for both loads, then for `tickets` to render once.
+        fx.until(|fx| {
+            fx.app
+                .registry
+                .get("tickets")
+                .is_some_and(|m| !m.actions().is_empty())
+                && fx.app.registry.get("plain").is_some()
+        });
+        fx.until(|fx| screen(&fx.term).contains("third ticket"));
+        fx
+    }
+
+    fn draw(&mut self) {
+        let app = &mut self.app;
+        self.term
+            .draw(|f| crate::app::render::draw_for_test(f, app))
+            .unwrap();
+    }
+
+    /// Poll loads and draw until `done`.
+    fn until(&mut self, done: impl Fn(&Self) -> bool) {
+        let deadline = Instant::now() + Duration::from_secs(10);
+        loop {
+            self.app
+                .user_modules
+                .as_mut()
+                .unwrap()
+                .poll(&mut self.app.registry);
+            self.draw();
+            if done(self) {
+                return;
+            }
+            assert!(
+                Instant::now() < deadline,
+                "timed out:\n{}",
+                screen(&self.term)
+            );
+            std::thread::sleep(Duration::from_millis(10));
+        }
+    }
+
+    async fn key(&mut self, code: KeyCode) {
+        handle_key_dashboard(&mut self.app, press(code))
+            .await
+            .unwrap();
+    }
+
+    /// Whether `text` is drawn in the selected-line style.
+    fn highlighted(&self, text: &str) -> bool {
+        let sel = self.app.theme.selected_style();
+        let buf = self.term.backend().buffer();
+        let s = screen(&self.term);
+        let (y, line) = s
+            .lines()
+            .enumerate()
+            .find(|(_, l)| l.contains(text))
+            .unwrap_or_else(|| panic!("{text:?} not on screen:\n{s}"));
+        let x = line[..line.find(text).unwrap()].chars().count() as u16;
+        let cell = &buf[(x, y as u16)];
+        sel.bg.is_some_and(|bg| cell.bg == bg)
+    }
+}
+
+#[tokio::test(flavor = "multi_thread", worker_threads = 2)]
+async fn tab_focuses_interactive_modules_before_the_reply_input() {
+    let mut fx = Fixture::new();
+    fx.key(KeyCode::Tab).await;
+    assert!(matches!(fx.app.focus, PaneFocus::DetailModule));
+    // `plain` has no actions, so it's skipped.
+    assert_eq!(fx.app.detail_module_focus.as_deref(), Some("tickets"));
+    fx.draw();
+    let s = screen(&fx.term);
+    assert!(s.contains("TICKETS  ⏎ start · esc"), "{s}");
+
+    fx.key(KeyCode::Tab).await;
+    assert!(matches!(fx.app.focus, PaneFocus::DetailBarReply));
+    assert_eq!(fx.app.detail_module_focus, None);
+}
+
+#[tokio::test(flavor = "multi_thread", worker_threads = 2)]
+async fn j_and_k_move_over_selectable_lines_only() {
+    let mut fx = Fixture::new();
+    fx.key(KeyCode::Tab).await;
+    fx.draw();
+    assert!(fx.highlighted("first ticket"));
+    assert!(!fx.highlighted("open tickets"));
+    fx.key(KeyCode::Char('j')).await;
+    fx.key(KeyCode::Down).await;
+    fx.key(KeyCode::Char('j')).await;
+    assert_eq!(
+        fx.app.module_cursor.get("tickets").map(String::as_str),
+        Some("t3")
+    );
+    fx.draw();
+    assert!(fx.highlighted("third ticket"));
+    assert!(!fx.highlighted("first ticket"));
+    fx.key(KeyCode::Char('k')).await;
+    fx.key(KeyCode::Char('g')).await;
+    assert_eq!(
+        fx.app.module_cursor.get("tickets").map(String::as_str),
+        Some("t1")
+    );
+    fx.key(KeyCode::Char('G')).await;
+    assert_eq!(
+        fx.app.module_cursor.get("tickets").map(String::as_str),
+        Some("t3")
+    );
+}
+
+#[tokio::test(flavor = "multi_thread", worker_threads = 2)]
+async fn other_keys_are_swallowed_and_esc_returns_focus() {
+    let mut fx = Fixture::new();
+    fx.key(KeyCode::Tab).await;
+    // `n` would open the new-workspace form on the dashboard.
+    fx.key(KeyCode::Char('n')).await;
+    assert!(fx.app.modal.is_none());
+    assert!(matches!(fx.app.focus, PaneFocus::DetailModule));
+    fx.key(KeyCode::Esc).await;
+    assert!(matches!(fx.app.focus, PaneFocus::Dashboard));
+}
+
+#[tokio::test(flavor = "multi_thread", worker_threads = 2)]
+async fn focus_returns_to_the_list_when_the_module_leaves_the_layout() {
+    let mut fx = Fixture::new();
+    fx.key(KeyCode::Tab).await;
+    fx.app
+        .store
+        .set_setting("detail_bar_config", r#"{"containers": [["agents"]]}"#)
+        .unwrap();
+    fx.draw();
+    assert!(matches!(fx.app.focus, PaneFocus::Dashboard));
+}

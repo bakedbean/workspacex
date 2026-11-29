@@ -74,6 +74,16 @@ pub struct DetailInputs<'a> {
     /// as proportions so they scale with the terminal. `None`, or a count
     /// that doesn't match the containers drawn, shares the width evenly.
     pub column_weights: Option<&'a [u16]>,
+    /// The interactive module that has keyboard focus, and its selected
+    /// line id. The module's selected line is highlighted and kept in
+    /// view, and its title row lists its action keys.
+    pub module_focus: Option<ModuleFocus<'a>>,
+}
+
+#[derive(Debug, Clone, Copy)]
+pub struct ModuleFocus<'a> {
+    pub id: &'a str,
+    pub cursor: Option<&'a str>,
 }
 
 #[derive(Debug, Default)]
@@ -414,6 +424,7 @@ fn render_body_region(
         theme,
     };
     let registry = inputs.registry;
+    let module_focus = inputs.module_focus;
     let scroll_offsets: &mut [u16; 4] = inputs.scroll_offsets;
 
     // Container content sits between the two rule rows. Column i sits
@@ -447,6 +458,7 @@ fn render_body_region(
                 registry,
                 theme,
                 &mut scroll_offsets[slot_idx],
+                module_focus,
             );
             rects[slot_idx] = Some(content);
         }
@@ -482,6 +494,7 @@ fn render_body_region(
     (rects, columns)
 }
 
+#[allow(clippy::too_many_arguments)]
 fn render_container(
     f: &mut Frame,
     area: Rect,
@@ -490,6 +503,7 @@ fn render_container(
     reg: &crate::ui::detail_modules::Registry,
     theme: &Theme,
     offset: &mut u16,
+    focus: Option<ModuleFocus<'_>>,
 ) {
     use ratatui::widgets::Paragraph;
 
@@ -507,12 +521,36 @@ fn render_container(
     // Build virtual line list: title row + body lines + 1-row gap between
     // modules. Last module has no trailing gap.
     let mut virtual_lines: Vec<Line<'static>> = Vec::new();
+    // The focused module's selected line, as an index into
+    // `virtual_lines`.
+    let mut selected: Option<usize> = None;
     let last_idx = module_ids.len().saturating_sub(1);
     for (i, id) in module_ids.iter().enumerate() {
         match reg.get(id) {
             Some(m) => {
-                virtual_lines.push(Line::from(Span::styled(m.title().to_string(), label_style)));
-                virtual_lines.extend(m.lines(ctx, content_width));
+                let focused = focus.filter(|fc| fc.id == id.as_str());
+                let mut title = Line::from(Span::styled(m.title().to_string(), label_style));
+                if focused.is_some() {
+                    title.spans.extend(action_hints(m.actions(), theme));
+                }
+                virtual_lines.push(title);
+                let body_start = virtual_lines.len();
+                let body = m.lines(ctx, content_width);
+                let body_len = body.len();
+                virtual_lines.extend(body);
+                if let Some(fc) = focused {
+                    let lines = m.selectable(ctx.workspace.id);
+                    selected = crate::ui::detail_modules::cursor_index(&lines, fc.cursor)
+                        .map(|c| lines[c].0)
+                        // The cache can be newer than the body just drawn
+                        // only by a render; guard anyway.
+                        .filter(|l| *l < body_len)
+                        .map(|l| body_start + l);
+                    if let Some(row) = selected {
+                        let line = &mut virtual_lines[row];
+                        *line = std::mem::take(line).patch_style(theme.selected_style());
+                    }
+                }
             }
             None => {
                 tracing::warn!(id = %id, "detail_bar: unknown module id in container");
@@ -529,6 +567,15 @@ fn render_container(
 
     let content_height: u16 = virtual_lines.len().min(u16::MAX as usize) as u16;
     let max_offset = content_height.saturating_sub(area.height);
+    // Keep the selected line in view.
+    if let Some(row) = selected {
+        let row = row.min(u16::MAX as usize) as u16;
+        if row < *offset {
+            *offset = row;
+        } else if row >= offset.saturating_add(area.height) {
+            *offset = row + 1 - area.height;
+        }
+    }
     if *offset > max_offset {
         *offset = max_offset;
     }
@@ -541,6 +588,20 @@ fn render_container(
 
 use ratatui::style::{Modifier, Style};
 use ratatui::text::{Line, Span};
+
+/// `  ⏎ start · o open · esc` after a focused module's title.
+fn action_hints(
+    actions: &[crate::ui::detail_modules::lua::ActionDef],
+    theme: &Theme,
+) -> Vec<Span<'static>> {
+    let mut out = vec![Span::raw("  ")];
+    for a in actions {
+        out.push(Span::styled(a.key.label(), Style::default().fg(theme.code)));
+        out.push(Span::styled(format!(" {} · ", a.label), theme.dim_style()));
+    }
+    out.push(Span::styled("esc", Style::default().fg(theme.code)));
+    out
+}
 
 /// Render the PROCESSES module body. Returns one row per process
 /// (capped at 5, with a "+N more" suffix when over the cap), or a
@@ -822,6 +883,7 @@ mod tests {
                 fleet: crate::ui::bar::fleet::empty(),
                 scroll_offsets: &mut offsets,
                 column_weights: None,
+                module_focus: None,
             };
             render(f, Rect::new(0, 0, 80, 0), &mut inputs, &theme);
         });
@@ -1291,6 +1353,7 @@ mod tests {
             fleet: crate::ui::bar::fleet::empty(),
             scroll_offsets: &mut offsets,
             column_weights: None,
+            module_focus: None,
         };
         let text = render_to_text(&mut inputs, 120, 10);
         assert!(
@@ -1344,6 +1407,7 @@ mod tests {
             fleet: crate::ui::bar::fleet::empty(),
             scroll_offsets: &mut offsets,
             column_weights: None,
+            module_focus: None,
         };
         let text = render_to_text(&mut inputs, 60, 10);
         let lines: Vec<&str> = text.lines().collect();
@@ -1399,6 +1463,7 @@ mod tests {
             fleet: crate::ui::bar::fleet::empty(),
             scroll_offsets: &mut offsets,
             column_weights: None,
+            module_focus: None,
         };
         let text = render_to_text(&mut inputs, 60, h);
         assert!(text.contains("Reply to agent"), "h={h}: {text}");
@@ -1456,6 +1521,7 @@ mod tests {
             fleet: crate::ui::bar::fleet::empty(),
             scroll_offsets: &mut offsets,
             column_weights: None,
+            module_focus: None,
         };
         // Width 100, height exactly the chrome: 4 rows plus the default
         // bottom rule.
@@ -1514,6 +1580,7 @@ mod tests {
             fleet: crate::ui::bar::fleet::empty(),
             scroll_offsets: &mut offsets,
             column_weights: None,
+            module_focus: None,
         };
         let text = render_to_text(&mut inputs, 70, 10);
         assert!(text.contains("SESSION SUMMARY"), "summary kept: {text:?}");
@@ -1577,6 +1644,7 @@ mod tests {
             fleet: crate::ui::bar::fleet::empty(),
             scroll_offsets: &mut offsets,
             column_weights: None,
+            module_focus: None,
         };
         let text = render_to_text(&mut inputs, 120, 10);
         assert!(
@@ -1628,6 +1696,7 @@ mod tests {
             fleet: crate::ui::bar::fleet::empty(),
             scroll_offsets: &mut offsets,
             column_weights: None,
+            module_focus: None,
         };
         let text = render_to_text(&mut inputs, 120, 10);
         assert!(text.contains("RECENT CHAT"), "chat title: {text:?}");
@@ -1697,6 +1766,7 @@ mod tests {
             fleet: crate::ui::bar::fleet::empty(),
             scroll_offsets: &mut offsets,
             column_weights: None,
+            module_focus: None,
         };
         let text = render_to_text(&mut inputs, 120, 12);
         // Chip labels must appear, and "Reply to agent" must still appear
@@ -1759,6 +1829,7 @@ mod tests {
             fleet: crate::ui::bar::fleet::empty(),
             scroll_offsets: &mut offsets,
             column_weights: None,
+            module_focus: None,
         };
         // Capture render's returned rects via a closure-bound outer mut
         // (Terminal::draw can't propagate values out of its closure).
@@ -1822,6 +1893,7 @@ mod tests {
             fleet: crate::ui::bar::fleet::empty(),
             scroll_offsets: &mut offsets,
             column_weights: None,
+            module_focus: None,
         };
         let text = render_to_text(&mut inputs, 120, 12);
         let module_line = text
@@ -1882,6 +1954,7 @@ mod tests {
             fleet: crate::ui::bar::fleet::empty(),
             scroll_offsets: &mut offsets,
             column_weights: None,
+            module_focus: None,
         };
         let with_disabled = render_to_text(&mut inputs, 120, 12);
         let stock = bar_specs();
@@ -1940,6 +2013,7 @@ mod tests {
             fleet: crate::ui::bar::fleet::empty(),
             scroll_offsets: &mut offsets,
             column_weights: None,
+            module_focus: None,
         };
         let (w, h) = (100u16, 12u16);
         let mut terminal =
@@ -2021,6 +2095,7 @@ mod tests {
             fleet: crate::ui::bar::fleet::empty(),
             scroll_offsets: &mut offsets,
             column_weights: None,
+            module_focus: None,
         };
         // Area height exactly CHROME_ROWS (4). With chips present we need 5.
         let mut terminal =
@@ -2232,6 +2307,7 @@ mod tests {
             fleet: crate::ui::bar::fleet::empty(),
             scroll_offsets: &mut offsets,
             column_weights: None,
+            module_focus: None,
         };
         let text = render_to_text(&mut inputs, 120, 10);
         let lines: Vec<&str> = text.lines().collect();
@@ -2317,7 +2393,7 @@ mod tests {
                     width: 40,
                     height: 10,
                 };
-                render_container(f, area, &ids, &ctx, &reg, &theme, &mut offset);
+                render_container(f, area, &ids, &ctx, &reg, &theme, &mut offset, None);
             })
             .unwrap();
         let buf = terminal.backend().buffer();
@@ -2373,7 +2449,7 @@ mod tests {
                     width: 40,
                     height: 4,
                 };
-                render_container(f, area, &ids, &ctx, &reg, &theme, &mut offset);
+                render_container(f, area, &ids, &ctx, &reg, &theme, &mut offset, None);
             })
             .unwrap();
         let buf = terminal.backend().buffer();
@@ -2427,7 +2503,7 @@ mod tests {
                     width: 40,
                     height: 10,
                 };
-                render_container(f, area, &ids, &ctx, &reg, &theme, &mut offset);
+                render_container(f, area, &ids, &ctx, &reg, &theme, &mut offset, None);
             })
             .unwrap();
         // Title + 1 dash line = 2 rows total. Area is 10 rows. max_offset = 0.

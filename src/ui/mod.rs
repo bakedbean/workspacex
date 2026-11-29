@@ -35,4 +35,8 @@ pub enum PaneFocus {
     /// Reply input in the dashboard's detail bar. Active only while a
     /// workspace is selected. See `src/ui/dashboard/detail.rs`.
     DetailBarReply,
+    /// An interactive Lua module in the detail bar; which one is
+    /// `App::detail_module_focus`. Keys move its cursor and run its
+    /// actions. See `src/app/module_focus.rs`.
+    DetailModule,
 }

@@ -197,7 +197,7 @@ fn render_title(f: &mut Frame, area: Rect, focus: PaneFocus, filter: Option<&str
         (PaneFocus::ProjectManager, None) => {
             "Project Manager [j/k select · / filter · Enter attach · Esc/Tab back]".to_string()
         }
-        (PaneFocus::Dashboard | PaneFocus::DetailBarReply, _) => {
+        (PaneFocus::Dashboard | PaneFocus::DetailBarReply | PaneFocus::DetailModule, _) => {
             "Project Manager [Tab to focus · r refresh · p close]".to_string()
         }
     };

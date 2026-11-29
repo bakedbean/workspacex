@@ -136,6 +136,9 @@ impl App {
             theme_fingerprint: None,
             theme_notice: None,
             user_modules: None,
+            detail_module_focus: None,
+            module_cursor: Default::default(),
+            module_notice: None,
             prewarmed_claude: Default::default(),
             pm_visible: false,
             focus: crate::ui::PaneFocus::Dashboard,
@@ -877,6 +880,14 @@ pub struct App {
     /// User Lua detail bar modules from `~/.config/wsx/modules`, set by
     /// `main` after construction. `None` in tests and headless apps.
     pub user_modules: Option<crate::ui::detail_modules::lua::UserModules>,
+    /// The module `PaneFocus::DetailModule` points at.
+    pub detail_module_focus: Option<String>,
+    /// Each interactive module's selected line id. A module whose id
+    /// isn't in its current body shows its first selectable line.
+    pub module_cursor: std::collections::HashMap<String, String>,
+    /// `(message, expires_at_ms)` for the footer after a module action
+    /// fails or its request can't be carried out.
+    pub module_notice: Option<(String, u64)>,
     /// Warm-up state for `maybe_prewarm_claude`, shared with its worker.
     pub prewarmed_claude: std::sync::Arc<crate::app::binary_prewarm::ClaudePrewarm>,
     pub pm_visible: bool,

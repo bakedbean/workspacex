@@ -90,6 +90,20 @@ pub trait DetailModule: Send + Sync {
     }
 }
 
+/// The index into `lines` (a module's selectable `(line, id)` pairs) of
+/// the line the cursor is on: the one with id `cursor`, or the first when
+/// that id isn't there. `None` when there are no selectable lines.
+pub fn cursor_index(lines: &[(usize, String)], cursor: Option<&str>) -> Option<usize> {
+    if lines.is_empty() {
+        return None;
+    }
+    Some(
+        cursor
+            .and_then(|c| lines.iter().position(|(_, id)| id == c))
+            .unwrap_or(0),
+    )
+}
+
 pub struct Registry {
     modules: HashMap<String, Box<dyn DetailModule>>,
     /// Ids in registration order, so menus list modules stably.

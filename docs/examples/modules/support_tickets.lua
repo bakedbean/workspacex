@@ -46,6 +46,7 @@ local MESSAGES = [[
 local TRANSCRIPT_MAX = 8000 -- bytes kept from the end of a transcript
 
 local convos, by_id, fetched_at, err = {}, {}, 0, nil
+local workspace -- the ElloCharlie workspace's address, from /me
 
 -- GET `path` and run `filter` over it; returns jq's output or nil and an
 -- error. Not `curl | jq`: without pipefail a failed curl would look like
@@ -61,9 +62,16 @@ local function get(path, filter, timeout)
   return r.stdout
 end
 
--- Where a conversation opens in the browser, as the ElloCharlie app links it.
+-- Where a conversation opens in the browser, as the ElloCharlie app links
+-- it. The path needs the workspace's address: the app redirects a bare
+-- /helpdesk there and drops the query on the way.
 local function link(id)
-  return APP .. "/helpdesk?conversation=" .. id
+  if not workspace then
+    local out = get("/me", ".data.workspace.slug // empty")
+    workspace = out and out:match("[^\n]+")
+  end
+  if not workspace then return nil end
+  return APP .. "/" .. workspace .. "/helpdesk?conversation=" .. id
 end
 
 local function fetch()
@@ -140,16 +148,19 @@ return {
         else
           if c.subject ~= "" then prompt = prompt .. ": " .. c.subject end
           prompt = prompt .. "\n\n(The transcript couldn't be fetched"
-            .. (terr and ": " .. terr or "") .. "; read the conversation at the link below.)"
+            .. (terr and ": " .. terr or "") .. "; open the conversation in ElloCharlie.)"
         end
-        prompt = prompt .. "\n\nConversation: " .. link(id)
+        local url = link(id)
+        if url then prompt = prompt .. "\n\nConversation: " .. url end
         wsx.create_workspace({ name = slug, tags = { "support" }, prompt = prompt })
       end,
     },
     o = {
       label = "open",
       run = function(ctx, id)
-        wsx.exec({ "xdg-open", link(id) })
+        local url = link(id)
+        if not url then error("couldn't look up the ElloCharlie workspace address") end
+        wsx.exec({ "xdg-open", url })
       end,
     },
   },

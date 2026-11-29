@@ -124,6 +124,41 @@ pub struct StyledSpan {
 
 pub type Body = Vec<Vec<StyledSpan>>;
 
+/// A parsed `render` result: the lines, plus the selectable ones as
+/// `(line index, id)` in line order.
+#[derive(Debug, Clone, Default, PartialEq, Eq)]
+pub struct Rendered {
+    pub body: Body,
+    pub ids: Vec<(usize, String)>,
+}
+
+/// Longest line id accepted. Ids are never drawn, so they're kept as
+/// given rather than cleaned like text; this only bounds memory.
+pub const MAX_ID_BYTES: usize = 1024;
+
+/// The `id` a line table carries, if any: a string or a number, kept
+/// as given so the action gets back exactly what render returned. An
+/// empty id counts as none.
+fn line_id(t: &mlua::Table, line: usize) -> Result<Option<String>, String> {
+    let id = match t.get::<Value>("id").map_err(|e| e.to_string())? {
+        Value::Nil => return Ok(None),
+        Value::String(s) => s.to_string_lossy(),
+        v @ (Value::Integer(_) | Value::Number(_)) => v.to_string().unwrap_or_default(),
+        other => {
+            return Err(format!(
+                "line {line}: id must be a string or number, got {}",
+                type_name(&other)
+            ));
+        }
+    };
+    if id.len() > MAX_ID_BYTES {
+        return Err(format!(
+            "line {line}: id is longer than {MAX_ID_BYTES} bytes"
+        ));
+    }
+    Ok((!id.is_empty()).then_some(id))
+}
+
 /// Drop escape sequences and control characters, which would corrupt
 /// the TUI, and expand tabs. Keeps at most `MAX_SPAN_CHARS`.
 pub fn clean(text: &str) -> String {
@@ -257,7 +292,13 @@ impl Collector {
 
 /// Parse `render`'s return value: a list of lines. A string return is
 /// accepted as one or more lines split on `\n`, and `nil` as no lines.
+#[cfg(test)]
 pub fn parse_body(v: Value) -> Result<Body, String> {
+    parse_rendered(v).map(|r| r.body)
+}
+
+/// [`parse_body`], also collecting the ids of selectable lines.
+pub fn parse_rendered(v: Value) -> Result<Rendered, String> {
     let plain = |s: &str| {
         vec![StyledSpan {
             text: clean(s),
@@ -269,6 +310,7 @@ pub fn parse_body(v: Value) -> Result<Body, String> {
         chars: 0,
         full: false,
     };
+    let mut ids = Vec::new();
     match v {
         Value::Nil => {}
         Value::String(s) => {
@@ -296,7 +338,15 @@ pub fn parse_body(v: Value) -> Result<Body, String> {
                         continue;
                     }
                 }
-                out.push(parse_line(item, i + 1)?);
+                let id = match &item {
+                    Value::Table(t) => line_id(t, i + 1)?,
+                    _ => None,
+                };
+                if out.push(parse_line(item, i + 1)?)
+                    && let Some(id) = id
+                {
+                    ids.push((out.body.len() - 1, id));
+                }
             }
         }
         other => {
@@ -306,7 +356,10 @@ pub fn parse_body(v: Value) -> Result<Body, String> {
             ));
         }
     }
-    Ok(out.body)
+    Ok(Rendered {
+        body: out.body,
+        ids,
+    })
 }
 
 /// Resolve `body` against `theme` into drawable lines.
@@ -412,6 +465,59 @@ mod tests {
         assert_eq!(b.last().unwrap()[0].text, "… output truncated");
         let b = eval("local l = {} for i = 1, 500 do l[i] = 'z' end return { l }").unwrap();
         assert_eq!(b[0].len(), MAX_SPANS);
+    }
+
+    #[test]
+    fn lines_with_ids_are_selectable() {
+        let lua = Lua::new();
+        let v: Value = lua
+            .load(
+                r##"return {
+                    "heading",
+                    { id = "a", { "#1", "code" }, " first" },
+                    { id = 2, "solo", "warn" },
+                    { id = "", "no id" },
+                    { "plain" },
+                }"##,
+            )
+            .eval()
+            .unwrap();
+        let r = parse_rendered(v).unwrap();
+        assert_eq!(r.ids, vec![(1, "a".to_string()), (2, "2".to_string())]);
+        assert_eq!(texts(&r.body)[1], vec!["#1", " first"]);
+        assert_eq!(texts(&r.body)[2], vec!["solo"]);
+    }
+
+    #[test]
+    fn a_bad_id_reports_the_line() {
+        let e = eval("return { 'x', { id = {}, 'y' } }").unwrap_err();
+        assert!(e.contains("line 2") && e.contains("id"), "{e}");
+        let e = eval("return { { id = ('x'):rep(2000), 'y' } }").unwrap_err();
+        assert!(e.contains("longer than"), "{e}");
+    }
+
+    #[test]
+    fn ids_are_kept_as_given() {
+        let lua = Lua::new();
+        let v: Value = lua
+            .load("return { { id = 'a\\tb\\27[0m', 'x' }, { id = 'a b', 'y' } }")
+            .eval()
+            .unwrap();
+        let r = parse_rendered(v).unwrap();
+        assert_eq!(r.ids[0].1, "a\tb\u{1b}[0m");
+        assert_ne!(r.ids[0].1, r.ids[1].1);
+    }
+
+    #[test]
+    fn ids_past_the_line_cap_are_dropped() {
+        let lua = Lua::new();
+        let v: Value = lua
+            .load("local t = {} for i = 1, 600 do t[i] = { id = i, 'x' } end return t")
+            .eval()
+            .unwrap();
+        let r = parse_rendered(v).unwrap();
+        assert_eq!(r.ids.len(), MAX_LINES);
+        assert!(r.ids.iter().all(|(i, _)| *i < MAX_LINES));
     }
 
     #[test]

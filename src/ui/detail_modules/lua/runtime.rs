@@ -5,7 +5,7 @@
 //! on the module's worker thread only.
 
 use super::context::Snapshot;
-use super::spans::{Body, parse_body};
+use super::spans::{Rendered, parse_rendered};
 use mlua::{Function, HookTriggers, Lua, LuaOptions, StdLib, Table, Value, VmState};
 use std::cell::{Cell, RefCell};
 use std::io::Read;
@@ -17,8 +17,13 @@ use std::time::{Duration, Instant};
 /// Lua time the file's top-level chunk may take. It should only build
 /// and return a table.
 const LOAD_BUDGET: Duration = Duration::from_millis(500);
-/// Lua time one `render` may take, not counting `wsx.exec` waits.
+/// Lua time one `render` or action may take, not counting `wsx.exec`
+/// waits.
 pub const RENDER_BUDGET: Duration = Duration::from_secs(2);
+/// Most `wsx.create_workspace` calls one action may make.
+pub const MAX_CREATES: usize = 10;
+/// Keys a module can't bind: they move the cursor.
+const RESERVED_KEYS: [char; 4] = ['j', 'k', 'g', 'G'];
 /// How often (in VM instructions) the budget is checked.
 const HOOK_EVERY: u32 = 10_000;
 
@@ -45,11 +50,68 @@ pub struct ModuleDef {
     pub title: Option<String>,
     pub description: String,
     pub interval: Duration,
+    /// The module's actions: Enter first, then by key.
+    pub actions: Vec<ActionDef>,
+}
+
+/// The key that triggers a module action.
+#[derive(Debug, Clone, Copy, PartialEq, Eq, PartialOrd, Ord, Hash)]
+pub enum ActionKey {
+    Enter,
+    Char(char),
+}
+
+impl ActionKey {
+    /// Parse an `actions` table key: `enter`, or one character that
+    /// isn't reserved for navigation.
+    fn parse(s: &str) -> Result<Self, String> {
+        if s == "enter" {
+            return Ok(Self::Enter);
+        }
+        let mut chars = s.chars();
+        match (chars.next(), chars.next()) {
+            (Some(c), None) if RESERVED_KEYS.contains(&c) => Err(format!(
+                "action key `{s}` is reserved for moving through the list"
+            )),
+            (Some(c), None) if !c.is_control() && !c.is_whitespace() => Ok(Self::Char(c)),
+            _ => Err(format!(
+                "action key `{s}` must be `enter` or a single character"
+            )),
+        }
+    }
+
+    /// How the key is shown in the module's title row.
+    pub fn label(self) -> String {
+        match self {
+            Self::Enter => "⏎".to_string(),
+            Self::Char(c) => c.to_string(),
+        }
+    }
+}
+
+#[derive(Debug, Clone, PartialEq, Eq)]
+pub struct ActionDef {
+    pub key: ActionKey,
+    pub label: String,
+}
+
+/// A `wsx.create_workspace` call, for the dashboard to carry out.
+#[derive(Debug, Clone, Default, PartialEq, Eq)]
+pub struct CreateRequest {
+    /// Repo name; `None` means the repo the module rendered for.
+    pub repo: Option<String>,
+    pub name: Option<String>,
+    pub tags: Vec<String>,
+    pub prompt: Option<String>,
 }
 
 pub struct Runtime {
     lua: Lua,
     render: Function,
+    actions: Vec<(ActionKey, Function)>,
+    /// `wsx.create_workspace` calls made by the running action; `None`
+    /// outside actions, which is what keeps the call out of `render`.
+    outbox: Rc<RefCell<Option<Vec<CreateRequest>>>>,
     /// The worktree of the workspace being rendered; `None` while the
     /// file loads, which is what keeps `wsx.exec` out of load time.
     cwd: Rc<RefCell<Option<PathBuf>>>,
@@ -87,27 +149,56 @@ impl Runtime {
     pub fn load(name: &str, source: &str) -> Result<(ModuleDef, Runtime), String> {
         let cwd = Rc::new(RefCell::new(None));
         let deadline = Rc::new(Cell::new(None));
-        let lua = sandbox(cwd.clone(), deadline.clone()).map_err(|e| describe(&e))?;
+        let outbox = Rc::new(RefCell::new(None));
+        let lua =
+            sandbox(cwd.clone(), deadline.clone(), outbox.clone()).map_err(|e| describe(&e))?;
 
         // The budget covers reading the returned table too: a metatable
         // `__index` can run arbitrary Lua.
         deadline.set(Some(Instant::now() + LOAD_BUDGET));
         let read = read_module(&lua, name, source);
         deadline.set(None);
-        let (def, render) = read?;
+        let (def, render, actions) = read?;
         Ok((
             def,
             Runtime {
                 lua,
                 render,
+                actions,
+                outbox,
                 cwd,
                 deadline,
             },
         ))
     }
 
+    /// Run the action bound to `key` on the line with id `id`, with the
+    /// `ctx` of `snap`. Returns the `wsx.create_workspace` requests it
+    /// made; an action that fails returns none of them.
+    pub fn run_action(
+        &self,
+        snap: &Snapshot,
+        key: ActionKey,
+        id: &str,
+    ) -> Result<Vec<CreateRequest>, String> {
+        let Some((_, f)) = self.actions.iter().find(|(k, _)| *k == key) else {
+            return Err(format!("the module has no `{}` action", key.label()));
+        };
+        let ctx = snap.to_lua(&self.lua).map_err(|e| describe(&e))?;
+        *self.cwd.borrow_mut() = Some(snap.worktree.clone());
+        *self.outbox.borrow_mut() = Some(Vec::new());
+        self.deadline.set(Some(Instant::now() + RENDER_BUDGET));
+        let ret = f.call::<Value>((ctx, id));
+        self.deadline.set(None);
+        *self.cwd.borrow_mut() = None;
+        let requests = self.outbox.borrow_mut().take().unwrap_or_default();
+        let _ = self.lua.gc_collect();
+        ret.map_err(|e| describe(&e))?;
+        Ok(requests)
+    }
+
     /// Call `render(ctx, width)` and parse what it returns.
-    pub fn render(&self, snap: &Snapshot, width: u16) -> Result<Body, String> {
+    pub fn render(&self, snap: &Snapshot, width: u16) -> Result<Rendered, String> {
         let ctx = snap.to_lua(&self.lua).map_err(|e| describe(&e))?;
         *self.cwd.borrow_mut() = Some(snap.worktree.clone());
         self.deadline.set(Some(Instant::now() + RENDER_BUDGET));
@@ -116,7 +207,7 @@ impl Runtime {
         // metamethods.
         let body = ret
             .map_err(|e| describe(&e))
-            .and_then(|v| parse_body(v).map_err(|e| describe_parse(&e)));
+            .and_then(|v| parse_rendered(v).map_err(|e| describe_parse(&e)));
         self.deadline.set(None);
         *self.cwd.borrow_mut() = None;
         // Free the snapshot tables now rather than whenever the GC gets
@@ -126,7 +217,7 @@ impl Runtime {
     }
 }
 
-/// `parse_body` errors may wrap a Lua error (the budget hook firing in
+/// `parse_rendered` errors may wrap a Lua error (the budget hook firing in
 /// a metamethod); show those the way other Lua errors are shown.
 fn describe_parse(e: &str) -> String {
     e.lines()
@@ -137,7 +228,13 @@ fn describe_parse(e: &str) -> String {
         .to_string()
 }
 
-fn read_module(lua: &Lua, name: &str, source: &str) -> Result<(ModuleDef, Function), String> {
+type Actions = Vec<(ActionKey, Function)>;
+
+fn read_module(
+    lua: &Lua,
+    name: &str,
+    source: &str,
+) -> Result<(ModuleDef, Function, Actions), String> {
     let ret = lua
         .load(source)
         .set_name(format!("@{name}.lua"))
@@ -161,7 +258,15 @@ fn read_module(lua: &Lua, name: &str, source: &str) -> Result<(ModuleDef, Functi
             ));
         }
     };
+    let actions = read_actions(&module)?;
     let def = ModuleDef {
+        actions: actions
+            .iter()
+            .map(|(key, label, _)| ActionDef {
+                key: *key,
+                label: label.clone(),
+            })
+            .collect(),
         title: opt_string(&module, "title")?,
         description: opt_string(&module, "description")?.unwrap_or_default(),
         interval: match module.get::<Value>("interval").map_err(|e| describe(&e))? {
@@ -176,7 +281,97 @@ fn read_module(lua: &Lua, name: &str, source: &str) -> Result<(ModuleDef, Functi
             }
         },
     };
-    Ok((def, render))
+    let actions = actions.into_iter().map(|(k, _, f)| (k, f)).collect();
+    Ok((def, render, actions))
+}
+
+/// Read the optional `actions` table: key → function, or key →
+/// `{ label = ..., run = function }`. Sorted Enter first, then by key.
+fn read_actions(module: &Table) -> Result<Vec<(ActionKey, String, Function)>, String> {
+    let table = match module.get::<Value>("actions").map_err(|e| describe(&e))? {
+        Value::Nil => return Ok(Vec::new()),
+        Value::Table(t) => t,
+        other => {
+            return Err(format!(
+                "`actions` must be a table, got {}",
+                other.type_name()
+            ));
+        }
+    };
+    let mut out = Vec::new();
+    for pair in table.pairs::<Value, Value>() {
+        let (k, v) = pair.map_err(|e| describe(&e))?;
+        let name = match &k {
+            Value::String(s) => s.to_string_lossy(),
+            other => {
+                return Err(format!(
+                    "`actions` keys must be key names, got {}",
+                    other.type_name()
+                ));
+            }
+        };
+        let key = ActionKey::parse(&name)?;
+        let (label, run) = match v {
+            Value::Function(f) => (name.clone(), f),
+            Value::Table(t) => {
+                let run = match t.get::<Value>("run").map_err(|e| describe(&e))? {
+                    Value::Function(f) => f,
+                    other => {
+                        return Err(format!(
+                            "action `{name}` needs a `run` function, got {}",
+                            other.type_name()
+                        ));
+                    }
+                };
+                let label = opt_string(&t, "label")
+                    .map_err(|e| format!("action `{name}`: {e}"))?
+                    .unwrap_or_else(|| name.clone());
+                (super::spans::clean(&label), run)
+            }
+            other => {
+                return Err(format!(
+                    "action `{name}` must be a function or a table, got {}",
+                    other.type_name()
+                ));
+            }
+        };
+        out.push((key, label, run));
+    }
+    out.sort_by_key(|(k, _, _)| *k);
+    Ok(out)
+}
+
+/// Read `wsx.create_workspace`'s options table.
+fn create_request(opts: &Table) -> mlua::Result<CreateRequest> {
+    let string = |key: &str| -> mlua::Result<Option<String>> {
+        match opts.get::<Value>(key)? {
+            Value::Nil => Ok(None),
+            Value::String(s) => Ok(Some(s.to_string_lossy())),
+            other => Err(lua_err(format!(
+                "wsx.create_workspace: `{key}` must be a string, got {}",
+                other.type_name()
+            ))),
+        }
+    };
+    let tags = match opts.get::<Value>("tags")? {
+        Value::Nil => Vec::new(),
+        Value::Table(t) => t
+            .sequence_values::<String>()
+            .collect::<mlua::Result<_>>()
+            .map_err(|_| lua_err("wsx.create_workspace: `tags` must be a list of strings"))?,
+        other => {
+            return Err(lua_err(format!(
+                "wsx.create_workspace: `tags` must be a list, got {}",
+                other.type_name()
+            )));
+        }
+    };
+    Ok(CreateRequest {
+        repo: string("repo")?,
+        name: string("name")?,
+        tags,
+        prompt: string("prompt")?,
+    })
 }
 
 /// Clamp a module's `interval` into `[MIN_INTERVAL, MAX_INTERVAL]`.
@@ -201,6 +396,7 @@ fn opt_string(t: &Table, key: &str) -> Result<Option<String>, String> {
 fn sandbox(
     cwd: Rc<RefCell<Option<PathBuf>>>,
     deadline: Rc<Cell<Option<Instant>>>,
+    outbox: Rc<RefCell<Option<Vec<CreateRequest>>>>,
 ) -> mlua::Result<Lua> {
     let libs = StdLib::STRING
         | StdLib::TABLE
@@ -241,7 +437,9 @@ fn sandbox(
         "exec",
         lua.create_function(move |lua, (argv, opts): (Table, Option<Table>)| {
             let Some(worktree) = exec_cwd.borrow().clone() else {
-                return Err(lua_err("wsx.exec is only available inside render"));
+                return Err(lua_err(
+                    "wsx.exec is only available inside render or an action",
+                ));
             };
             let argv: Vec<String> = argv
                 .sequence_values::<String>()
@@ -280,6 +478,26 @@ fn sandbox(
         })?,
     )?;
 
+    wsx.set(
+        "create_workspace",
+        lua.create_function(move |_, opts: Table| {
+            let req = create_request(&opts)?;
+            let mut outbox = outbox.borrow_mut();
+            let Some(queued) = outbox.as_mut() else {
+                return Err(lua_err(
+                    "wsx.create_workspace is only available inside an action",
+                ));
+            };
+            if queued.len() >= MAX_CREATES {
+                return Err(lua_err(format!(
+                    "wsx.create_workspace: at most {MAX_CREATES} workspaces per action"
+                )));
+            }
+            queued.push(req);
+            Ok(())
+        })?,
+    )?;
+
     let read_cwd = cwd;
     wsx.set(
         "read_file",
@@ -291,7 +509,7 @@ fn sandbox(
                 wt.join(path)
             } else {
                 return Err(lua_err(
-                    "wsx.read_file: a relative path needs a workspace (call it inside render)",
+                    "wsx.read_file: a relative path needs a workspace (call it inside render or an action)",
                 ));
             };
             // Only regular files: a FIFO or device could block forever,
@@ -470,8 +688,9 @@ mod tests {
         s
     }
 
-    fn texts(body: &Body) -> Vec<String> {
-        body.iter()
+    fn texts(r: &Rendered) -> Vec<String> {
+        r.body
+            .iter()
             .map(|l| l.iter().map(|s| s.text.as_str()).collect())
             .collect()
     }
@@ -600,6 +819,158 @@ mod tests {
         );
     }
 
+    const ACTIONS: &str = r#"
+        local seen = {}
+        return {
+            render = function(ctx) return { { id = "t1", "one" }, "note" } end,
+            actions = {
+                enter = { label = "start", run = function(ctx, id)
+                    wsx.create_workspace({
+                        name = "cs-" .. id, tags = { "support" },
+                        prompt = "look at " .. id .. " in " .. ctx.repo.name,
+                    })
+                end },
+                o = function(ctx, id) seen[#seen + 1] = id end,
+                x = function() wsx.create_workspace({ name = "half" }) error("boom") end,
+            },
+        }"#;
+
+    #[test]
+    fn actions_load_sorted_with_labels() {
+        let (def, _) = Runtime::load("acts", ACTIONS).unwrap();
+        let keys: Vec<_> = def
+            .actions
+            .iter()
+            .map(|a| (a.key, a.label.as_str()))
+            .collect();
+        assert_eq!(
+            keys,
+            vec![
+                (ActionKey::Enter, "start"),
+                (ActionKey::Char('o'), "o"),
+                (ActionKey::Char('x'), "x"),
+            ]
+        );
+    }
+
+    #[test]
+    fn an_action_queues_create_requests() {
+        let (_, rt) = Runtime::load("acts", ACTIONS).unwrap();
+        let dir = tempfile::tempdir().unwrap();
+        let reqs = rt
+            .run_action(&snap_in(dir.path()), ActionKey::Enter, "t1")
+            .unwrap();
+        assert_eq!(
+            reqs,
+            vec![CreateRequest {
+                repo: None,
+                name: Some("cs-t1".into()),
+                tags: vec!["support".into()],
+                prompt: Some("look at t1 in demo".into()),
+            }]
+        );
+        assert!(
+            rt.run_action(&snap_in(dir.path()), ActionKey::Char('o'), "t1")
+                .unwrap()
+                .is_empty()
+        );
+    }
+
+    #[test]
+    fn a_failed_action_drops_its_requests() {
+        let (_, rt) = Runtime::load("acts", ACTIONS).unwrap();
+        let dir = tempfile::tempdir().unwrap();
+        let e = rt
+            .run_action(&snap_in(dir.path()), ActionKey::Char('x'), "t1")
+            .unwrap_err();
+        assert!(e.contains("boom"), "{e}");
+        // The next action starts with an empty outbox.
+        assert_eq!(
+            rt.run_action(&snap_in(dir.path()), ActionKey::Enter, "t1")
+                .unwrap()
+                .len(),
+            1
+        );
+    }
+
+    #[test]
+    fn create_workspace_is_refused_outside_actions() {
+        let (_, rt) = Runtime::load(
+            "r",
+            r#"return { render = function()
+                local ok, e = pcall(wsx.create_workspace, { name = "x" })
+                return { tostring(ok), tostring(e) }
+            end }"#,
+        )
+        .unwrap();
+        let dir = tempfile::tempdir().unwrap();
+        let out = texts(&rt.render(&snap_in(dir.path()), 80).unwrap());
+        assert_eq!(out[0], "false");
+        assert!(
+            out[1].contains("only available inside an action"),
+            "{}",
+            out[1]
+        );
+        let e = Runtime::load(
+            "top",
+            "wsx.create_workspace({}) return { render = function() end }",
+        )
+        .unwrap_err();
+        assert!(e.contains("only available inside an action"), "{e}");
+    }
+
+    #[test]
+    fn creates_per_action_are_capped() {
+        let (_, rt) = Runtime::load(
+            "many",
+            r#"return { render = function() end, actions = { enter = function()
+                for i = 1, 20 do wsx.create_workspace({ name = "w" .. i }) end
+            end } }"#,
+        )
+        .unwrap();
+        let dir = tempfile::tempdir().unwrap();
+        let e = rt
+            .run_action(&snap_in(dir.path()), ActionKey::Enter, "x")
+            .unwrap_err();
+        assert!(e.contains("at most"), "{e}");
+    }
+
+    #[test]
+    fn bad_action_tables_fail_to_load() {
+        for (src, want) in [
+            ("actions = 3", "`actions` must be a table"),
+            ("actions = { j = function() end }", "reserved"),
+            ("actions = { space = function() end }", "single character"),
+            ("actions = { [1] = function() end }", "key names"),
+            (
+                "actions = { enter = { label = 'x' } }",
+                "needs a `run` function",
+            ),
+            ("actions = { enter = 'nope' }", "function or a table"),
+        ] {
+            let e = Runtime::load(
+                "bad",
+                &format!("return {{ render = function() end, {src} }}"),
+            )
+            .unwrap_err();
+            assert!(e.contains(want), "{src}: {e}");
+        }
+    }
+
+    #[test]
+    fn a_runaway_action_is_stopped() {
+        let (_, rt) = Runtime::load(
+            "spin",
+            "return { render = function() end, actions = { enter = function() while true do end end } }",
+        )
+        .unwrap();
+        let dir = tempfile::tempdir().unwrap();
+        let e = rt
+            .run_action(&snap_in(dir.path()), ActionKey::Enter, "x")
+            .unwrap_err();
+        assert!(e.contains("ran too long"), "{e}");
+    }
+
     #[test]
     fn the_shipped_examples_load() {
         let dir = Path::new(env!("CARGO_MANIFEST_DIR")).join("docs/examples/modules");
@@ -623,7 +994,7 @@ mod tests {
         let body = rt
             .render(&snap_in(Path::new(env!("CARGO_MANIFEST_DIR"))), 40)
             .unwrap();
-        assert!(!body.is_empty());
+        assert!(!body.body.is_empty());
         assert!(
             texts(&body).iter().all(|l| l.chars().count() <= 40),
             "{body:?}"

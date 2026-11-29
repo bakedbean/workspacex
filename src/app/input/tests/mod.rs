@@ -23,6 +23,7 @@ mod detail_bar_column_resize;
 mod detail_bar_focus;
 mod detail_bar_layout;
 mod detail_bar_resize;
+mod detail_module_focus;
 mod detail_scroll;
 mod global_settings;
 mod hide_rules;

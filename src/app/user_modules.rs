@@ -3,8 +3,8 @@
 //! once a second on the housekeeping tick, as `theme_reload` does for
 //! `theme.toml`.
 
-use super::App;
-use crate::ui::detail_modules::lua::UserModules;
+use super::{App, SharedApp};
+use crate::ui::detail_modules::lua::{CreateRequest, ModuleEvent, UserModules};
 use std::path::PathBuf;
 
 /// Ticks between directory checks: 8 × 125 ms = 1 s.
@@ -34,10 +34,316 @@ impl App {
     }
 }
 
+impl App {
+    /// What modules' actions asked for since the last call.
+    fn take_module_events(&mut self) -> Vec<ModuleEvent> {
+        self.user_modules
+            .as_ref()
+            .map(UserModules::take_events)
+            .unwrap_or_default()
+    }
+
+    /// Called every tick: carry out what modules' actions asked for.
+    /// Failed actions show in the footer; workspace creates start in the
+    /// background, as from the new-workspace form.
+    pub fn handle_module_events(&mut self, shared: &SharedApp) {
+        for ev in self.take_module_events() {
+            match ev {
+                ModuleEvent::ActionFailed { module, error } => {
+                    self.set_module_notice(format!("{module}: {error}"));
+                }
+                ModuleEvent::Create {
+                    module,
+                    repo,
+                    request,
+                } => {
+                    if let Err(e) = start_module_create(self, shared, &repo, request) {
+                        self.set_module_notice(format!("{module}: {e}"));
+                    }
+                }
+            }
+        }
+    }
+}
+
+fn user_message(e: crate::error::Error) -> String {
+    match e {
+        crate::error::Error::UserInput(msg) => msg,
+        other => other.to_string(),
+    }
+}
+
+/// Start creating the workspace a module's `wsx.create_workspace` asked
+/// for. Checks what it can at once and returns those errors; the git
+/// check of the name, the create itself and queueing the prompt run in a
+/// task, which reports its own errors in the footer. On success the new
+/// workspace is selected and, when there's a prompt, its primary agent
+/// is started and given it.
+fn start_module_create(
+    app: &mut App,
+    shared: &SharedApp,
+    repo_name: &str,
+    req: CreateRequest,
+) -> Result<(), String> {
+    let repo = app
+        .repos
+        .iter()
+        .find(|r| r.name == repo_name)
+        .cloned()
+        .ok_or_else(|| format!("wsx.create_workspace: no repo named '{repo_name}'"))?;
+    let tags = crate::data::tags::normalize_all(&req.tags).map_err(user_message)?;
+    let name = req
+        .name
+        .map(|n| n.trim().to_string())
+        .filter(|n| !n.is_empty());
+    if let Some(n) = &name {
+        let taken = app
+            .store
+            .workspaces(repo.id)
+            .map(|rows| rows.iter().any(|w| &w.name == n))
+            .unwrap_or(false);
+        if taken {
+            return Err(format!("a workspace named '{n}' already exists"));
+        }
+    }
+    // Settle the name now (rather than in the task) so a duplicate
+    // request can be refused before either create starts.
+    let final_name = name.clone().unwrap_or_else(crate::util::names::generate);
+    let pending = (repo.id, final_name.clone());
+    if !app.module_creates.insert(pending.clone()) {
+        return Err(format!("workspace '{final_name}' is already being created"));
+    }
+    let prefix =
+        crate::data::repo::resolve_branch_prefix(&repo, &app.store).map_err(user_message)?;
+    let agent = crate::pty::session::AgentKind::from_store(&app.store);
+    let base = app.worktree_base.clone();
+    let shared = shared.clone();
+    let prompt = req.prompt;
+    tokio::spawn(async move {
+        // A name the user (module) chose may not be one git accepts, or
+        // its branch may exist; say why rather than leave a failed row.
+        if name.is_some() {
+            let checked =
+                crate::data::workspace::validate_name_with_prefix(&repo.path, &prefix, &final_name)
+                    .await;
+            if let Err(e) = checked {
+                let mut g = shared.lock().await;
+                g.module_creates.remove(&pending);
+                g.set_module_notice(user_message(e));
+                return;
+            }
+        }
+        let create_gen = shared.lock().await.alloc_create_gen();
+        let repo_id = repo.id;
+        let result = crate::data::workspace::create_with_app(
+            shared.clone(),
+            repo,
+            Some(final_name.clone()),
+            &tags,
+            base,
+            false,
+            false,
+            agent,
+            crate::data::progress::SetupProgress::shared(),
+            tokio_util::sync::CancellationToken::new(),
+        )
+        .await;
+        {
+            let mut g = shared.lock().await;
+            g.module_creates.remove(&pending);
+            // Say why every failed create failed. Reconcile only reports
+            // one with no row, and judges that by name, so it can't tell
+            // this attempt from another with the same name.
+            match &result {
+                Ok(_) | Err(crate::error::Error::Cancelled) => {}
+                Err(e) => g.set_module_notice(format!(
+                    "couldn't create workspace '{final_name}': {}",
+                    match e {
+                        crate::error::Error::UserInput(msg) => msg.clone(),
+                        other => other.to_string(),
+                    }
+                )),
+            }
+        }
+        if let (Ok(created), Some(prompt)) = (&result, prompt.as_deref()) {
+            let mut g = shared.lock().await;
+            let ws = created.workspace.id;
+            let queued = g.store.primary_instance_id(ws).and_then(|target| {
+                let target = target.ok_or_else(|| {
+                    crate::error::Error::UserInput("the new workspace has no primary agent".into())
+                })?;
+                g.store.enqueue_message(ws, target, None, prompt)
+            });
+            match queued {
+                // Have the next tick deliver it: an in-process write
+                // isn't an external DB change, so it wouldn't notice.
+                Ok(_) => g.next_mail_drain_ms = Some(crate::util::time::now_ms_u64()),
+                Err(e) => g.set_module_notice(format!(
+                    "workspace {} was created, but its prompt wasn't queued: {}",
+                    created.workspace.name,
+                    user_message(e)
+                )),
+            }
+        }
+        crate::app::reconcile_create_result(shared, create_gen, repo_id, final_name, result).await;
+    });
+    Ok(())
+}
+
 #[cfg(test)]
 mod tests {
-    use crate::app::App;
+    use super::start_module_create;
+    use crate::app::{App, SelectionTarget};
     use crate::data::store::Store;
+    use crate::ui::detail_modules::lua::CreateRequest;
+    use std::sync::Arc;
+    use std::time::{Duration, Instant};
+    use tokio::sync::Mutex;
+
+    fn git_repo() -> tempfile::TempDir {
+        let dir = tempfile::tempdir().unwrap();
+        for args in [
+            &["init", "-q", "-b", "main"][..],
+            &["config", "user.email", "t@e"],
+            &["config", "user.name", "t"],
+            &["commit", "--allow-empty", "-q", "-m", "init"],
+        ] {
+            assert!(
+                std::process::Command::new("git")
+                    .current_dir(dir.path())
+                    .args(args)
+                    .status()
+                    .unwrap()
+                    .success()
+            );
+        }
+        dir
+    }
+
+    /// A shared app with the git repo `demo`.
+    async fn shared_app(repo: &std::path::Path, base: &std::path::Path) -> crate::app::SharedApp {
+        let store = Store::open_in_memory().unwrap();
+        crate::data::repo::add(&store, repo, "demo", "wsx")
+            .await
+            .unwrap();
+        Arc::new(Mutex::new(App::new(store, base.to_path_buf()).unwrap()))
+    }
+
+    async fn wait_until(app: &crate::app::SharedApp, done: impl Fn(&App) -> bool) {
+        let deadline = Instant::now() + Duration::from_secs(20);
+        loop {
+            if done(&*app.lock().await) {
+                return;
+            }
+            assert!(Instant::now() < deadline, "timed out");
+            tokio::time::sleep(Duration::from_millis(20)).await;
+        }
+    }
+
+    #[tokio::test(flavor = "multi_thread", worker_threads = 2)]
+    async fn a_module_create_tags_selects_and_queues_the_prompt() {
+        let repo = git_repo();
+        let base = tempfile::tempdir().unwrap();
+        let app = shared_app(repo.path(), base.path()).await;
+        {
+            let mut g = app.lock().await;
+            start_module_create(
+                &mut g,
+                &app,
+                "demo",
+                CreateRequest {
+                    name: Some("cs-42".into()),
+                    tags: vec!["Support".into()],
+                    prompt: Some("look at ticket 42".into()),
+                    ..Default::default()
+                },
+            )
+            .unwrap();
+        }
+        wait_until(&app, |g| {
+            g.store
+                .undelivered_messages()
+                .unwrap()
+                .iter()
+                .any(|m| m.body == "look at ticket 42")
+        })
+        .await;
+        let g = app.lock().await;
+        let ws = g
+            .store
+            .workspaces(g.repos[0].id)
+            .unwrap()
+            .into_iter()
+            .find(|w| w.name == "cs-42")
+            .expect("workspace created");
+        assert_eq!(
+            ws.tags.iter().map(|t| &**t).collect::<Vec<_>>(),
+            ["support"]
+        );
+        assert!(g.next_mail_drain_ms.is_some(), "delivery is scheduled");
+        // Selected once reconciled.
+        drop(g);
+        wait_until(&app, |g| {
+            g.selected_target() == Some(SelectionTarget::Workspace(ws.id))
+        })
+        .await;
+    }
+
+    #[tokio::test(flavor = "multi_thread", worker_threads = 2)]
+    async fn a_second_create_for_the_same_name_is_refused_while_the_first_runs() {
+        let repo = git_repo();
+        let base = tempfile::tempdir().unwrap();
+        let app = shared_app(repo.path(), base.path()).await;
+        let req = || CreateRequest {
+            name: Some("cs-7".into()),
+            ..Default::default()
+        };
+        {
+            let mut g = app.lock().await;
+            start_module_create(&mut g, &app, "demo", req()).unwrap();
+            let e = start_module_create(&mut g, &app, "demo", req()).unwrap_err();
+            assert!(e.contains("already being created"), "{e}");
+        }
+        wait_until(&app, |g| g.module_creates.is_empty()).await;
+        let g = app.lock().await;
+        let n = g
+            .store
+            .workspaces(g.repos[0].id)
+            .unwrap()
+            .iter()
+            .filter(|w| w.name == "cs-7")
+            .count();
+        assert_eq!(n, 1);
+        assert!(g.module_notice(0).is_none(), "{:?}", g.module_notice);
+    }
+
+    #[tokio::test(flavor = "multi_thread", worker_threads = 2)]
+    async fn bad_module_creates_are_refused_with_a_reason() {
+        let repo = git_repo();
+        let base = tempfile::tempdir().unwrap();
+        let app = shared_app(repo.path(), base.path()).await;
+        let mut g = app.lock().await;
+        let req = |name: &str, tag: &str| CreateRequest {
+            name: Some(name.into()),
+            tags: vec![tag.into()],
+            ..Default::default()
+        };
+        let e = start_module_create(&mut g, &app, "nope", req("a", "x")).unwrap_err();
+        assert!(e.contains("no repo named 'nope'"), "{e}");
+        let e = start_module_create(&mut g, &app, "demo", req("a", "not a tag!")).unwrap_err();
+        assert!(e.contains("invalid tag"), "{e}");
+
+        // A name git refuses is caught by the background check.
+        start_module_create(&mut g, &app, "demo", req("bad..name", "x")).unwrap();
+        drop(g);
+        wait_until(&app, |g| {
+            g.module_notice(0)
+                .is_some_and(|n| n.contains("not a valid git branch name"))
+        })
+        .await;
+        let g = app.lock().await;
+        assert!(g.store.workspaces(g.repos[0].id).unwrap().is_empty());
+    }
 
     #[test]
     fn modules_load_at_start_and_reload_on_the_tick() {

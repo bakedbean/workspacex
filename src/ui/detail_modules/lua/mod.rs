@@ -16,6 +16,9 @@ use std::path::{Path, PathBuf};
 use std::time::{Duration, SystemTime};
 use worker::{Loading, Worker};
 
+pub use runtime::{ActionDef, ActionKey, CreateRequest};
+pub use worker::ModuleEvent;
+
 /// How long a file may take to load before it is shown as failed. The
 /// Lua part is cut off by the runtime's load budget well before this;
 /// this catches a load stuck outside Lua.
@@ -28,10 +31,25 @@ pub struct LuaModule {
     title: String,
     description: String,
     interval: Duration,
+    actions: Vec<ActionDef>,
     worker: Worker,
 }
 
 impl DetailModule for LuaModule {
+    fn actions(&self) -> &[ActionDef] {
+        &self.actions
+    }
+    fn selectable(&self, ws: crate::data::store::WorkspaceId) -> Vec<(usize, String)> {
+        self.worker.selectable(ws)
+    }
+    fn invoke(
+        &self,
+        ws: crate::data::store::WorkspaceId,
+        key: ActionKey,
+        id: &str,
+    ) -> Result<(), String> {
+        self.worker.invoke(ws, key, id)
+    }
     fn id(&self) -> &str {
         &self.id
     }
@@ -42,6 +60,13 @@ impl DetailModule for LuaModule {
         &self.description
     }
     fn lines(&self, ctx: &DetailContext<'_>, width: u16) -> Vec<Line<'static>> {
+        self.lines_and_ids(ctx, width).0
+    }
+    fn lines_and_ids(
+        &self,
+        ctx: &DetailContext<'_>,
+        width: u16,
+    ) -> (Vec<Line<'static>>, Vec<(usize, String)>) {
         // `view` holds its lock only to copy the entry out; styling
         // happens here, unlocked. The fingerprint is cheap (no
         // allocation) and lets a change in the dashboard's data trigger a
@@ -53,9 +78,9 @@ impl DetailModule for LuaModule {
                 Snapshot::from_ctx(ctx)
             });
         match cached.map(|c| c.outcome) {
-            None => loading_lines(ctx.theme),
-            Some(Ok(body)) => spans::to_lines(&body, ctx.theme),
-            Some(Err(msg)) => error_lines(&msg, width, ctx.theme),
+            None => (loading_lines(ctx.theme), Vec::new()),
+            Some(Ok(r)) => (spans::to_lines(&r.body, ctx.theme), r.ids.clone()),
+            Some(Err(msg)) => (error_lines(&msg, width, ctx.theme), Vec::new()),
         }
     }
 }
@@ -193,14 +218,25 @@ struct Tracked {
 pub struct UserModules {
     dir: PathBuf,
     files: HashMap<PathBuf, Tracked>,
+    /// Every module's thread sends its actions' requests here.
+    events_tx: std::sync::mpsc::Sender<ModuleEvent>,
+    events_rx: std::sync::mpsc::Receiver<ModuleEvent>,
 }
 
 impl UserModules {
     pub fn new(dir: PathBuf) -> Self {
+        let (events_tx, events_rx) = std::sync::mpsc::channel();
         Self {
             dir,
             files: HashMap::new(),
+            events_tx,
+            events_rx,
         }
+    }
+
+    /// What modules' actions asked for since the last call. Never blocks.
+    pub fn take_events(&self) -> Vec<ModuleEvent> {
+        self.events_rx.try_iter().collect()
     }
 
     pub fn dir(&self) -> &Path {
@@ -284,7 +320,8 @@ impl UserModules {
                 changed = true;
             }
             let read_path = path.clone();
-            let loading = Worker::start(&id, move || read_source(&read_path));
+            let loading =
+                Worker::start(&id, move || read_source(&read_path), self.events_tx.clone());
             self.files.insert(
                 path,
                 Tracked {
@@ -314,6 +351,7 @@ impl UserModules {
                         title: def.title.unwrap_or_else(|| id.to_uppercase()),
                         description: def.description,
                         interval: def.interval,
+                        actions: def.actions,
                         worker,
                     })
                 }

@@ -30,7 +30,7 @@ Then press `b`, then `a`, pick **BRANCH AGE**, and press `Enter`.
 
 The module's id is its file name without `.lua`, lowercased, with characters other than letters, digits and `_` turned into `_`. So `ci-status.lua` has the id `ci_status`. That's the name the `containers` setting uses. A file whose id matches a built-in module, such as `git.lua`, is skipped. So is a file whose id matches another custom file's: if `ci-status.lua` and `ci_status.lua` both exist, the one that sorts first by name (`ci-status.lua`) wins. The skipped file is picked up as soon as the id frees up. Skipped files are noted in the wsx log.
 
-More examples are in [`docs/examples/modules`](https://github.com/bakedbean/workspacex/tree/main/docs/examples/modules): TODO counts per file, and GitHub Actions runs for the branch.
+More examples are in [`docs/examples/modules`](https://github.com/bakedbean/workspacex/tree/main/docs/examples/modules): TODO counts per file, GitHub Actions runs for the branch, and helpdesk tickets you can start workspaces from.
 
 ## The module table
 
@@ -42,6 +42,7 @@ The file returns a table:
 | `title`       | The heading drawn above the module. Defaults to the id in upper case          |
 | `description` | One line for the layout editor's module menu                                  |
 | `interval`    | Seconds between refreshes when the dashboard's data hasn't changed. Default 5, minimum 1, maximum 86400 (a day) |
+| `actions`     | Keys that act on the selected line. See [Interactive modules](#interactive-modules) |
 
 Code at the top level of the file runs once, when the file is loaded, so it can hold state that persists between renders, such as a counter or a cache. It must finish within half a second, and it can't call `wsx.exec`.
 
@@ -62,6 +63,47 @@ A line that's a two-item list with a style word as its second item, like `{ "sol
 A style is a list of words separated by spaces. Colours come from your theme, so modules match it and change with it: `ok`, `warn`, `err`, `dim`, `path`, `code`, `header`, `attention`, `merged`, `question`, `stalled`, `waiting`, `thinking`, `complete` and `idle`. The modifiers are `bold`, `italic` and `underline`. Unknown words are ignored.
 
 Lines aren't wrapped for you: use `width`, the column's width in characters, to fit them. Escape sequences and control characters are removed. Output is capped at 500 lines, 100 spans per line, 2,000 characters per span and 100,000 characters in all; past a cap, the rest is dropped and the module ends with `… output truncated`.
+
+A line given as a table can carry an `id`, a string or number, which makes it selectable in an [interactive module](#interactive-modules): `{ id = ticket.id, { "#12", "code" }, " Login fails" }`.
+
+## Interactive modules
+
+A module with an `actions` table can take the keyboard. Press `Tab` on the dashboard to focus it (`Tab` visits each interactive module in the bar, then the reply input). While it has focus, its selected line is highlighted, its title lists its keys, `j`/`k` move between lines that have an `id`, and `esc` returns to the workspace list. Other keys do nothing, so a stray letter can't start a dashboard command.
+
+```lua
+actions = {
+  enter = {
+    label = "start workspace",
+    run = function(ctx, id)
+      wsx.create_workspace({
+        name = "cs-" .. id,
+        tags = { "support" },
+        prompt = "Investigate support ticket " .. id,
+      })
+    end,
+  },
+  o = function(ctx, id) wsx.exec({ "xdg-open", "https://example.com/tickets/" .. id }) end,
+}
+```
+
+Each key is `enter` or a single character other than `j`, `k`, `g` and `G`, which move the cursor. The value is a function, or a table with `run` and a `label` to show next to the title (the key itself by default). `run(ctx, id)` gets the selected line's `id` and the `ctx` of the workspace the module last rendered for. It runs on the module's thread with the same limits as `render`, and can use `wsx.exec` and `wsx.read_file`. When it fails, the error shows in the footer for a few seconds. When it finishes, the module renders again.
+
+The cursor follows the `id`, not the line number, so keep ids unique and stable across renders: a refresh that reorders the list keeps the same item selected. If the selected id disappears, the cursor goes back to the first selectable line, and a key pressed in that moment does nothing and says the list changed. The action gets the id exactly as `render` returned it (a number arrives as a string). An id may be at most 1,024 bytes.
+
+When you edit or delete a module file, actions still waiting to run are dropped, and the footer says so. One already running finishes.
+
+### `wsx.create_workspace`
+
+Inside an action, `wsx.create_workspace(opts)` creates a workspace the way `n` does:
+
+| Field    | Meaning                                                                    |
+| -------- | -------------------------------------------------------------------------- |
+| `name`   | The workspace's name. A generated one when left out                         |
+| `tags`   | A list of [tags](tags-and-hiding.md)                                      |
+| `prompt` | The first message for the new workspace's agent                             |
+| `repo`   | A repo name. Defaults to the repo of the workspace the module rendered for |
+
+The workspace is created after the action finishes, and is then selected. When there's a `prompt`, wsx starts the workspace's agent and sends it the prompt, as `wsx workspace create --prompt` does. A name that's taken, already being created, or that git can't use, an unknown repo, a bad tag, or a create that fails shows an error in the footer instead. If the action fails after calling `wsx.create_workspace`, nothing is created. An action can create at most 10 workspaces.
 
 ## The `ctx` table
 
@@ -90,6 +132,7 @@ Fields may be added in later versions, but none will be renamed or removed witho
 | `wsx.exec(argv, opts)`    | Runs a program (not through a shell) and waits for it. Returns `{ code, stdout, stderr, timed_out }` |
 | `wsx.read_file(path)`     | Returns a file's contents, or `nil` and an error message                                          |
 | `wsx.log(msg)`            | Writes `msg` to the wsx log. `print` does the same                                                |
+| `wsx.create_workspace(opts)` | Creates a workspace. Only in an action; see [`wsx.create_workspace`](#wsxcreate_workspace)     |
 | `wsx.api_version`         | `1`                                                                                               |
 
 `wsx.exec` takes the program and its arguments as a list, such as `{ "git", "status", "--short" }`. It runs in the workspace's worktree; `opts.cwd` names another directory, relative to the worktree. `opts.timeout` is in seconds (default 5, at most 30). wsx never waits past the timeout: a program that runs over is killed along with everything it started, and the result has `timed_out = true` and `code = nil`. A program that exits in time but leaves background processes holding its output also gets `timed_out = true`; those processes are killed, and `code` is the program's own exit code. `stdout` and `stderr` each keep the first 1 MiB. A program that can't be started, for example because it isn't installed, raises an error, which you can catch with `pcall`.

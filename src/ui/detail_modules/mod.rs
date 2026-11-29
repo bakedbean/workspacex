@@ -64,6 +64,56 @@ pub trait DetailModule: Send + Sync {
     /// is the column width the content will be drawn into (use for
     /// wrapping/truncation decisions).
     fn lines(&self, ctx: &DetailContext<'_>, width: u16) -> Vec<ratatui::text::Line<'static>>;
+
+    /// [`lines`](Self::lines), plus the selectable `(line index, id)`
+    /// pairs of that same body, so a highlight can't land on a row from
+    /// a different render than the one drawn.
+    fn lines_and_ids(
+        &self,
+        ctx: &DetailContext<'_>,
+        width: u16,
+    ) -> (Vec<ratatui::text::Line<'static>>, Vec<(usize, String)>) {
+        (self.lines(ctx, width), Vec::new())
+    }
+
+    /// Keys the module acts on while it has focus. A module with any is
+    /// interactive: Tab can focus it. See
+    /// `docs/superpowers/specs/2026-11-29-lua-module-actions-design.md`.
+    fn actions(&self) -> &[lua::ActionDef] {
+        &[]
+    }
+
+    /// The selectable lines of the module's current body for workspace
+    /// `ws`, as `(line index, id)` in line order. Must not block.
+    fn selectable(&self, _ws: crate::data::store::WorkspaceId) -> Vec<(usize, String)> {
+        Vec::new()
+    }
+
+    /// Run the action bound to `key` on the line with id `id`. Must not
+    /// block: the action runs later, off the UI thread. Refused when `id`
+    /// isn't in the module's current body for `ws`.
+    fn invoke(
+        &self,
+        _ws: crate::data::store::WorkspaceId,
+        _key: lua::ActionKey,
+        _id: &str,
+    ) -> Result<(), String> {
+        Err("this module has no actions".into())
+    }
+}
+
+/// The index into `lines` (a module's selectable `(line, id)` pairs) of
+/// the line the cursor is on: the one with id `cursor`, or the first when
+/// that id isn't there. `None` when there are no selectable lines.
+pub fn cursor_index(lines: &[(usize, String)], cursor: Option<&str>) -> Option<usize> {
+    if lines.is_empty() {
+        return None;
+    }
+    Some(
+        cursor
+            .and_then(|c| lines.iter().position(|(_, id)| id == c))
+            .unwrap_or(0),
+    )
 }
 
 pub struct Registry {

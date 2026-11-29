@@ -7,11 +7,11 @@
 //! through workspaces) costs one render.
 
 use super::context::Snapshot;
-use super::runtime::{ModuleDef, Runtime};
-use super::spans::Body;
+use super::runtime::{ActionKey, CreateRequest, ModuleDef, Runtime};
+use super::spans::Rendered;
 use crate::data::store::WorkspaceId;
 use std::collections::{HashMap, VecDeque};
-use std::sync::mpsc::{Receiver, TryRecvError};
+use std::sync::mpsc::{Receiver, Sender, TryRecvError};
 use std::sync::{Arc, Condvar, Mutex, MutexGuard};
 use std::time::{Duration, Instant};
 
@@ -22,7 +22,26 @@ const MAX_ENTRIES: usize = 32;
 /// can't keep a module rendering back to back.
 pub const MIN_DATA_REFRESH: Duration = Duration::from_secs(1);
 
-pub type Outcome = Result<Arc<Body>, String>;
+/// Actions waiting for the thread; a key held down can't queue more.
+const MAX_QUEUED_ACTIONS: usize = 4;
+
+pub type Outcome = Result<Arc<Rendered>, String>;
+
+/// Something a module's action asks of the dashboard, or reports to it.
+#[derive(Debug, Clone, PartialEq, Eq)]
+pub enum ModuleEvent {
+    /// `wsx.create_workspace`, with `repo` already defaulted to the repo
+    /// the module rendered for.
+    Create {
+        module: String,
+        repo: String,
+        request: CreateRequest,
+    },
+    ActionFailed {
+        module: String,
+        error: String,
+    },
+}
 
 #[derive(Debug)]
 struct Entry {
@@ -30,6 +49,10 @@ struct Entry {
     /// Fingerprint of the data the render was given.
     fingerprint: u64,
     at: Instant,
+    /// Set after an action, so the next view renders again.
+    stale: bool,
+    /// What the render was given; actions on this workspace get it too.
+    snap: Arc<Snapshot>,
     outcome: Outcome,
 }
 
@@ -47,9 +70,17 @@ struct Request {
     snap: Snapshot,
 }
 
+struct ActionRequest {
+    key: WorkspaceId,
+    action: ActionKey,
+    id: String,
+    snap: Arc<Snapshot>,
+}
+
 #[derive(Default)]
 struct State {
     pending: Option<Request>,
+    actions: VecDeque<ActionRequest>,
     in_flight: Option<(WorkspaceId, u16)>,
     entries: HashMap<WorkspaceId, Entry>,
     /// Entry keys, oldest render first.
@@ -114,6 +145,7 @@ impl Worker {
     pub fn start(
         name: &str,
         source: impl FnOnce() -> Result<String, String> + Send + 'static,
+        events: Sender<ModuleEvent>,
     ) -> Loading {
         let (tx, rx) = std::sync::mpsc::sync_channel(1);
         let started = Instant::now();
@@ -136,7 +168,7 @@ impl Worker {
                 // If nobody is waiting any more, `worker` is dropped with
                 // the failed send, which closes `shared`, and `run` returns.
                 let _ = tx.send(Ok((def, worker)));
-                run(&thread_name, &rt, &shared);
+                run(&thread_name, &rt, &shared, &events);
             });
         if let Err(e) = spawned {
             let (tx, rx) = std::sync::mpsc::sync_channel(1);
@@ -165,6 +197,7 @@ impl Worker {
             let fresh = st.entries.get(&key).is_some_and(|e| {
                 let age = e.at.elapsed();
                 e.width == width
+                    && !e.stale
                     && if e.fingerprint == fingerprint {
                         age < interval
                     } else {
@@ -205,6 +238,43 @@ impl Worker {
         }
         cached(&st)
     }
+
+    /// The selectable `(line, id)` pairs of the cached render for
+    /// workspace `key`. Never asks for a render.
+    pub fn selectable(&self, key: WorkspaceId) -> Vec<(usize, String)> {
+        let st = lock(&self.shared);
+        match st.entries.get(&key).map(|e| &e.outcome) {
+            Some(Ok(r)) => r.ids.clone(),
+            _ => Vec::new(),
+        }
+    }
+
+    /// Queue `action` on the line with id `id` for workspace `key`,
+    /// with the snapshot that workspace last rendered from. The id must be
+    /// in that same render: the caller read it under an earlier lock, and
+    /// a render may have replaced the entry since.
+    pub fn invoke(&self, key: WorkspaceId, action: ActionKey, id: &str) -> Result<(), String> {
+        let mut st = lock(&self.shared);
+        let Some(entry) = st.entries.get(&key) else {
+            return Err("the module hasn't rendered yet".into());
+        };
+        let listed = matches!(&entry.outcome, Ok(r) if r.ids.iter().any(|(_, i)| i == id));
+        if !listed {
+            return Err("the list changed under the cursor; try again".into());
+        }
+        let snap = entry.snap.clone();
+        if st.actions.len() >= MAX_QUEUED_ACTIONS {
+            return Err("the module is still busy with earlier actions".into());
+        }
+        st.actions.push_back(ActionRequest {
+            key,
+            action,
+            id: id.to_string(),
+            snap,
+        });
+        self.shared.1.notify_one();
+        Ok(())
+    }
 }
 
 impl Drop for Worker {
@@ -214,20 +284,80 @@ impl Drop for Worker {
     }
 }
 
-fn run(name: &str, rt: &Runtime, shared: &Shared) {
+enum Job {
+    Render(Box<Request>),
+    Action(ActionRequest),
+}
+
+/// Run one action and pass what it asked for to the dashboard.
+fn act(name: &str, rt: &Runtime, shared: &Shared, events: &Sender<ModuleEvent>, a: ActionRequest) {
+    let result = std::panic::catch_unwind(std::panic::AssertUnwindSafe(|| {
+        rt.run_action(&a.snap, a.action, &a.id)
+    }))
+    .unwrap_or_else(|_| Err("the module crashed wsx's Lua host".into()));
+    match result {
+        Ok(requests) => {
+            for request in requests {
+                let repo = request
+                    .repo
+                    .clone()
+                    .unwrap_or_else(|| a.snap.repo_name.clone());
+                let _ = events.send(ModuleEvent::Create {
+                    module: name.to_string(),
+                    repo,
+                    request,
+                });
+            }
+        }
+        Err(error) => {
+            tracing::warn!(module = name, error = %error, "lua detail module action failed");
+            let _ = events.send(ModuleEvent::ActionFailed {
+                module: name.to_string(),
+                error,
+            });
+        }
+    }
+    // Show what the action changed.
+    if let Some(e) = lock(shared).entries.get_mut(&a.key) {
+        e.stale = true;
+    }
+    crate::pty::wake::output_wake().notify();
+}
+
+fn run(name: &str, rt: &Runtime, shared: &Shared, events: &Sender<ModuleEvent>) {
     loop {
-        let req = {
+        let job = {
             let mut st = lock(shared);
             loop {
                 if st.closed {
+                    // Reloaded or removed: say so for each action the user
+                    // asked for that won't run now. One already running
+                    // finishes, and its requests still go out.
+                    for _ in st.actions.drain(..) {
+                        let _ = events.send(ModuleEvent::ActionFailed {
+                            module: name.to_string(),
+                            error: "the module was reloaded before the action ran".into(),
+                        });
+                    }
                     return;
+                }
+                // Actions first: the user is waiting on them.
+                if let Some(a) = st.actions.pop_front() {
+                    break Job::Action(a);
                 }
                 if let Some(r) = st.pending.take() {
                     st.in_flight = Some((r.key, r.width));
-                    break r;
+                    break Job::Render(Box::new(r));
                 }
                 st = shared.1.wait(st).unwrap_or_else(|p| p.into_inner());
             }
+        };
+        let req = match job {
+            Job::Action(a) => {
+                act(name, rt, shared, events, a);
+                continue;
+            }
+            Job::Render(r) => *r,
         };
         let outcome: Outcome = std::panic::catch_unwind(std::panic::AssertUnwindSafe(|| {
             rt.render(&req.snap, req.width)
@@ -248,6 +378,8 @@ fn run(name: &str, rt: &Runtime, shared: &Shared) {
                     width: req.width,
                     fingerprint: req.fingerprint,
                     at: Instant::now(),
+                    stale: false,
+                    snap: Arc::new(req.snap),
                     outcome,
                 },
             );
@@ -272,12 +404,18 @@ mod tests {
     }
 
     fn spawn(name: &str, src: &'static str) -> Result<(ModuleDef, Worker), String> {
-        Worker::start(name, move || Ok(src.to_string())).wait()
+        Worker::start(
+            name,
+            move || Ok(src.to_string()),
+            std::sync::mpsc::channel().0,
+        )
+        .wait()
     }
 
     fn text(o: &Outcome) -> String {
         match o {
             Ok(b) => b
+                .body
                 .iter()
                 .map(|l| l.iter().map(|s| s.text.as_str()).collect::<String>())
                 .collect::<Vec<_>>()
@@ -335,22 +473,129 @@ mod tests {
     fn load_errors_come_back_from_the_thread() {
         let e = spawn("bad", "return 1").unwrap_err();
         assert!(e.contains("must return a table"), "{e}");
-        let e = Worker::start("unreadable", || Err("can't read it".into()))
-            .wait()
-            .unwrap_err();
+        let e = Worker::start(
+            "unreadable",
+            || Err("can't read it".into()),
+            std::sync::mpsc::channel().0,
+        )
+        .wait()
+        .unwrap_err();
         assert_eq!(e, "can't read it");
     }
 
     #[test]
     fn start_returns_before_a_slow_load_finishes() {
         let started = Instant::now();
-        let loading = Worker::start("slow", || {
-            std::thread::sleep(Duration::from_millis(300));
-            Ok("return { render = function() return {} end }".into())
-        });
+        let loading = Worker::start(
+            "slow",
+            || {
+                std::thread::sleep(Duration::from_millis(300));
+                Ok("return { render = function() return {} end }".into())
+            },
+            std::sync::mpsc::channel().0,
+        );
         assert!(started.elapsed() < Duration::from_millis(100));
         assert!(loading.poll().is_none());
         assert!(loading.wait().is_ok());
+    }
+
+    #[test]
+    fn actions_run_on_the_thread_and_report_creates() {
+        let (tx, rx) = std::sync::mpsc::channel();
+        let (_, w) = Worker::start(
+            "acts",
+            || {
+                Ok(r#"local n = 0
+                return {
+                    render = function() n = n + 1 return { { id = "a", "item " .. n } } end,
+                    actions = {
+                        enter = function(ctx, id)
+                            wsx.create_workspace({ name = "cs-" .. id, tags = { "support" } })
+                        end,
+                        x = function() error("nope") end,
+                    },
+                }"#
+                .into())
+            },
+            tx,
+        )
+        .wait()
+        .unwrap();
+        let key = WorkspaceId(1);
+        assert!(
+            w.invoke(key, ActionKey::Enter, "a").is_err(),
+            "no render yet"
+        );
+        assert_eq!(wait_for(&w, 1, 20, |_| true), "item 1");
+        assert_eq!(w.selectable(key), vec![(0, "a".to_string())]);
+        let e = w.invoke(key, ActionKey::Enter, "gone").unwrap_err();
+        assert!(e.contains("list changed"), "{e}");
+
+        w.invoke(key, ActionKey::Enter, "a").unwrap();
+        let ev = rx.recv_timeout(Duration::from_secs(10)).unwrap();
+        assert_eq!(
+            ev,
+            ModuleEvent::Create {
+                module: "acts".into(),
+                repo: "demo".into(),
+                request: CreateRequest {
+                    name: Some("cs-a".into()),
+                    tags: vec!["support".into()],
+                    ..Default::default()
+                },
+            }
+        );
+        // The action marks the render stale, so the next view re-renders
+        // well before the hour-long interval.
+        assert_eq!(
+            wait_for(&w, 1, 20, |c| text(&c.outcome) == "item 2"),
+            "item 2"
+        );
+
+        w.invoke(key, ActionKey::Char('x'), "a").unwrap();
+        match rx.recv_timeout(Duration::from_secs(10)).unwrap() {
+            ModuleEvent::ActionFailed { module, error } => {
+                assert_eq!(module, "acts");
+                assert!(error.contains("nope"), "{error}");
+            }
+            other => panic!("unexpected {other:?}"),
+        }
+    }
+
+    #[test]
+    fn actions_dropped_by_a_reload_are_reported() {
+        let (tx, rx) = std::sync::mpsc::channel();
+        let (_, w) = Worker::start(
+            "slow",
+            || {
+                Ok(r#"return {
+                    render = function() return { { id = "a", "x" } } end,
+                    actions = { enter = function() wsx.exec({ "sleep", "0.3" }) end },
+                }"#
+                .into())
+            },
+            tx,
+        )
+        .wait()
+        .unwrap();
+        let key = WorkspaceId(1);
+        wait_for(&w, 1, 20, |_| true);
+        for _ in 0..3 {
+            w.invoke(key, ActionKey::Enter, "a").unwrap();
+        }
+        drop(w);
+        // The first may already be running and finish quietly; the rest
+        // are reported.
+        let mut dropped = 0;
+        while let Ok(ev) = rx.recv_timeout(Duration::from_secs(10)) {
+            match ev {
+                ModuleEvent::ActionFailed { error, .. } if error.contains("reloaded") => {
+                    dropped += 1
+                }
+                other => panic!("unexpected {other:?}"),
+            }
+        }
+        assert!(dropped >= 2, "{dropped}");
     }
 
     #[test]

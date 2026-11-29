@@ -78,7 +78,7 @@ Adding, deleting, or swapping containers keeps the widths you dragged for the ot
 
 ## Replying
 
-Press `Tab` to focus the reply input, type, and press `enter` to send it to the agent. wsx starts the agent first if it isn't running. `esc` discards the draft.
+Press `Tab` to focus the reply input (after any [interactive modules](custom-modules.md#interactive-modules)), type, and press `enter` to send it to the agent. wsx starts the agent first if it isn't running. `esc` discards the draft.
 
 ## Configuring
 

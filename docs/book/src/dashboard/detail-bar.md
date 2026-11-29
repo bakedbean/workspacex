@@ -4,7 +4,7 @@ The detail bar runs along the bottom of the dashboard and shows more about the s
 
 ## Layout
 
-The bar holds 1–4 equal-width columns, called containers. Each container stacks one or more modules:
+The bar's body is one or more rows stacked top to bottom. Each row holds 1–4 equal-width columns, called containers, and each container stacks one or more modules. The default layout is a single row of three containers. Add as many rows as you like; they share the body's height evenly, with a rule between each pair. The modules are:
 
 | Module            | Shows                                                         |
 | ----------------- | ------------------------------------------------------------- |
@@ -55,26 +55,29 @@ The counts against the base branch, the bars and the commit list need the repo's
 
 ## Arranging modules
 
-Press `b` on the dashboard to open the layout editor. It shows the bar's containers side by side, with the modules each one stacks. Every change is saved as you make it, so the bar updates as you go.
+Press `b` on the dashboard to open the layout editor. It shows the bar's rows one under another, each headed `ROW n`, and each row's containers side by side with the modules each one stacks. Every change is saved as you make it, so the bar updates as you go.
 
 | Key                | Action                                                         |
 | ------------------ | -------------------------------------------------------------- |
-| `←` `→` `↑` `↓` / `h` `l` `k` `j` | Move between containers and modules |
+| `←` `→` `↑` `↓` / `h` `l` `k` `j` | Move between containers and modules; `↑` / `↓` past a container's end step into the row above / below |
 | `a` / `enter`      | Open the module menu for the focused container                 |
 | `d` / `x`          | Remove the highlighted module                                  |
 | `H` / `L`          | Move the module into the container to the left / right         |
-| `K` / `J`          | Move the module up / down within its container                 |
+| `K` / `J`          | Move the module up / down within its container, or past its end into the row above / below |
 | `<` / `>`          | Swap the focused container with the one to its left / right    |
-| `n`                | Add an empty container to the right (up to 4)                  |
-| `X`                | Delete the focused container and its modules (one always stays)|
+| `n`                | Add an empty container to the right (up to 4 per row)          |
+| `X`                | Delete the focused container and its modules (each row keeps one) |
+| `o` / `O`          | Add a row with one empty container below / above the focused row |
+| `D`                | Delete the focused row and its modules (one row always stays)  |
+| `[` / `]`          | Move the focused row up / down                                 |
 | `r`                | Reset to the default layout                                    |
 | `esc` / `b`        | Close                                                          |
 
-The module menu lists every module with a description. `[x]` marks the modules already in the focused container, and `in 2` marks a module that sits in another container. Press `enter` to add the highlighted module to the focused container. If it sits in another container, it moves, since a module shows once. If it's already in the focused container, `enter` takes it out. `d` removes it from wherever it sits. The menu stays open so you can add several modules; `esc` goes back to the containers.
+The module menu lists every module with a description. `[x]` marks the modules already in the focused container, and `in 2` marks a module that sits in another container (`in 1.2`, row 1 container 2, once there's more than one row). Press `enter` to add the highlighted module to the focused container. If it sits in another container, it moves, since a module shows once. If it's already in the focused container, `enter` takes it out. `d` removes it from wherever it sits. The menu stays open so you can add several modules; `esc` goes back to the containers.
 
-The editor changes the selected repo's override when that override sets `containers` (the title then reads `repo <name>`). Otherwise it changes the global layout. It rewrites only `containers`, so the other fields stay as you wrote them. If the stored JSON doesn't parse, the editor shows an error instead of saving; fix the JSON with `wsx config edit detail_bar_config` or the repo's `s` drawer.
+The editor changes the selected repo's override when that override sets a layout (`rows`, or the older `containers`; the title then reads `repo <name>`). Otherwise it changes the global layout. It rewrites only `rows`, replacing an older `containers` key, so the other fields stay as you wrote them. If the stored JSON doesn't parse, the editor shows an error instead of saving; fix the JSON with `wsx config edit detail_bar_config` or the repo's `s` drawer.
 
-Adding, deleting, or swapping containers keeps the widths you dragged for the others. Those widths live in one `detail_bar_widths` setting shared by every repo, the same setting dragging writes, so an edit in one repo's layout reshapes them for all repos with as many containers. `r` also forgets the dragged widths, so the default layout starts evenly split.
+Adding, deleting, or swapping containers and rows keeps the widths you dragged for the others. Those widths live in one `detail_bar_widths` setting shared by every repo, the same setting dragging writes, so an edit in one repo's layout reshapes them for all repos with a matching layout. `r` also forgets the dragged widths, so the default layout starts evenly split.
 
 ## Replying
 
@@ -88,7 +91,7 @@ The `detail_bar_config` setting holds a JSON value. Every field is optional, and
 {
   "visible": true,
   "height": { "percent": 30, "min_rows": 8, "max_rows": 18 },
-  "containers": [["session_summary"], ["recent_chat"], ["processes", "recent_files"]],
+  "rows": [[["session_summary"], ["recent_chat"], ["processes", "recent_files"]]],
   "bottom_rule": true
 }
 ```
@@ -99,14 +102,18 @@ The `detail_bar_config` setting holds a JSON value. Every field is optional, and
 | `height.percent`  | `30`     | Height as a percent of the terminal, 5–80                   |
 | `height.min_rows` | `8`      | Minimum height in rows, 4–40                                |
 | `height.max_rows` | `18`     | Maximum height in rows, 4–60                                |
-| `containers`      | as above | Up to 4 columns of module IDs; `[]` leaves a column empty   |
+| `rows`            | as above | Rows top to bottom, each up to 4 columns of module IDs; `[]` leaves a column empty |
 | `bottom_rule`     | `true`   | Draw a rule under the reply row; `false` saves a row        |
+
+Configs written before rows existed use a `containers` key holding a single row (`"containers": [["recent_chat"]]`). wsx still reads it as one row; `rows` wins when both are set.
 
 To resize the bar by hand, drag its top edge (the header row or the rule under it) up or down. wsx remembers the dragged height across restarts in the `detail_bar_height` setting, which takes the place of `height` while it's set; unset it to go back to `height`. The bar never gets shorter than `min_rows`, and it always leaves the workspace list at least 10 rows. On a screen too short for both (counting the PM pane when it shows), the bar can't be dragged and takes its automatic size, `detail_bar_height` or not. A click on the edge without dragging changes nothing.
 
-To resize the containers, drag the line between two of them left or right. Only the two containers beside that line change, and each keeps at least 12 columns, on any screen wide enough for every container to have 12. wsx remembers the widths across restarts in the `detail_bar_widths` setting, as proportions, so they keep the same split when the terminal is resized. Widths saved for a different number of containers are ignored, and the containers share the width evenly. Below 80 columns the bar shows only its first container, so there's nothing to drag. A click on the line without dragging changes nothing.
+To resize the containers, drag the line between two of them left or right. Only the two containers beside that line change, in that row alone, and each keeps at least 12 columns, on any screen wide enough for every container to have 12. wsx remembers the widths across restarts in the `detail_bar_widths` setting, as proportions, so they keep the same split when the terminal is resized. Widths saved for a different number of containers are ignored, and that row's containers share the width evenly. Below 80 columns each row shows only its first non-empty container, so there's nothing to drag.
 
-When every container is empty (`[[], [], []]`), the bar shrinks to its header and reply input. An unknown module ID shows a `[unknown: <id>]` placeholder.
+With several rows, the bar's automatic height grows to give each row at least one line, as long as that leaves the workspace list 10 rows. Rows that still don't fit (a short terminal, or a bar dragged short) drop off the bottom until there's room. A click on the line without dragging changes nothing.
+
+When every container is empty (`[[[], [], []]]`), the bar shrinks to its header and reply input. An unknown module ID shows a `[unknown: <id>]` placeholder.
 
 Set or edit the global value:
 
@@ -122,10 +129,13 @@ Examples:
 wsx config set detail_bar_config '{"height": {"percent": 45, "max_rows": 24}}'
 
 # One full-width chat column
-wsx config set detail_bar_config '{"containers": [["recent_chat"]]}'
+wsx config set detail_bar_config '{"rows": [[["recent_chat"]]]}'
 
 # Running subagents above processes and files
-wsx config set detail_bar_config '{"containers": [["session_summary"], ["recent_chat"], ["agents", "processes", "recent_files"]]}'
+wsx config set detail_bar_config '{"rows": [[["session_summary"], ["recent_chat"], ["agents", "processes", "recent_files"]]]}'
+
+# Summary and chat on top, git and processes in a second row
+wsx config set detail_bar_config '{"rows": [[["session_summary"], ["recent_chat"]], [["git"], ["processes", "recent_files"]]]}'
 
 # Hide the bar
 wsx config set detail_bar_config '{"visible": false}'
@@ -137,4 +147,4 @@ wsx config set detail_bar_config '{"visible": false}'
 
 To change the bar for one repo, press `s` on the dashboard, select `detail_bar_config`, and press `enter`. `$EDITOR` opens on the repo's override. Write only the fields you want to change, for example `{ "visible": false }`. Press `d` on the row to clear the override.
 
-`visible`, `height`, and `bottom_rule` override field by field. `containers` replaces the global list.
+`visible`, `height`, and `bottom_rule` override field by field. `rows` (or `containers`) replaces the global layout.

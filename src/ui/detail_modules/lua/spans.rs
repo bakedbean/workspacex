@@ -14,6 +14,10 @@ use ratatui::text::{Line, Span};
 pub const MAX_LINES: usize = 500;
 /// Most characters kept per span.
 const MAX_SPAN_CHARS: usize = 2_000;
+/// Most spans kept per line.
+pub const MAX_SPANS: usize = 100;
+/// Most characters kept across the whole body.
+pub const MAX_CHARS: usize = 100_000;
 
 #[derive(Debug, Clone, Copy, PartialEq, Eq)]
 pub enum ThemeColor {
@@ -147,13 +151,13 @@ fn parse_span(v: Value, line: usize) -> Result<StyledSpan, String> {
             style: StyleSpec::default(),
         }),
         Value::Table(t) => {
-            let text: Value = match t.get::<Value>("text") {
-                Ok(Value::Nil) | Err(_) => t.get(1).map_err(|e| e.to_string())?,
-                Ok(v) => v,
+            let text: Value = match t.get::<Value>("text").map_err(|e| e.to_string())? {
+                Value::Nil => t.get(1).map_err(|e| e.to_string())?,
+                v => v,
             };
-            let style: Value = match t.get::<Value>("style") {
-                Ok(Value::Nil) | Err(_) => t.get(2).map_err(|e| e.to_string())?,
-                Ok(v) => v,
+            let style: Value = match t.get::<Value>("style").map_err(|e| e.to_string())? {
+                Value::Nil => t.get(2).map_err(|e| e.to_string())?,
+                v => v,
             };
             let text = match &text {
                 Value::String(s) => s.to_string_lossy(),
@@ -188,31 +192,32 @@ fn parse_span(v: Value, line: usize) -> Result<StyledSpan, String> {
 }
 
 /// Is `t` a single span (`{ text, style }` / `{ text = .. }`) rather
-/// than a list of spans?
-fn is_single_span(t: &mlua::Table) -> bool {
-    if t.contains_key("text").unwrap_or(false) {
-        return true;
+/// than a list of spans? Errors (such as the time budget firing inside a
+/// metamethod) propagate.
+fn is_single_span(t: &mlua::Table) -> mlua::Result<bool> {
+    if t.contains_key("text")? {
+        return Ok(true);
     }
-    t.raw_len() == 2 && matches!(t.get::<Value>(1), Ok(Value::String(_))) && style_like(t)
+    Ok(t.raw_len() == 2 && matches!(t.get::<Value>(1)?, Value::String(_)) && style_like(t)?)
 }
 
 /// `{ "a", "b" }` is ambiguous: two plain spans, or text + style? Treat
 /// it as a span only when the second string parses as a known style.
-fn style_like(t: &mlua::Table) -> bool {
-    match t.get::<Value>(2) {
-        Ok(Value::String(s)) => {
+fn style_like(t: &mlua::Table) -> mlua::Result<bool> {
+    Ok(match t.get::<Value>(2)? {
+        Value::String(s) => {
             let s = s.to_string_lossy();
             !s.trim().is_empty() && StyleSpec::parse(&s) != StyleSpec::default()
         }
         _ => false,
-    }
+    })
 }
 
 fn parse_line(v: Value, line: usize) -> Result<Vec<StyledSpan>, String> {
     match v {
-        Value::Table(t) if !is_single_span(&t) => {
+        Value::Table(t) if !is_single_span(&t).map_err(|e| e.to_string())? => {
             let mut spans = Vec::new();
-            for item in t.sequence_values::<Value>() {
+            for item in t.sequence_values::<Value>().take(MAX_SPANS) {
                 spans.push(parse_span(item.map_err(|e| e.to_string())?, line)?);
             }
             Ok(spans)
@@ -221,29 +226,61 @@ fn parse_line(v: Value, line: usize) -> Result<Vec<StyledSpan>, String> {
     }
 }
 
+/// Collects lines up to [`MAX_LINES`] and [`MAX_CHARS`], then adds a
+/// note saying the rest was dropped.
+struct Collector {
+    body: Body,
+    chars: usize,
+    full: bool,
+}
+
+impl Collector {
+    /// Add a line; returns `false` once the body is full.
+    fn push(&mut self, line: Vec<StyledSpan>) -> bool {
+        if self.full {
+            return false;
+        }
+        let n: usize = line.iter().map(|s| s.text.chars().count()).sum();
+        if self.body.len() == MAX_LINES || self.chars + n > MAX_CHARS {
+            self.full = true;
+            self.body.push(vec![StyledSpan {
+                text: "… output truncated".into(),
+                style: StyleSpec::parse("dim"),
+            }]);
+            return false;
+        }
+        self.chars += n;
+        self.body.push(line);
+        true
+    }
+}
+
 /// Parse `render`'s return value: a list of lines. A string return is
 /// accepted as one or more lines split on `\n`, and `nil` as no lines.
 pub fn parse_body(v: Value) -> Result<Body, String> {
-    let plain = |s: &str| StyledSpan {
-        text: clean(s),
-        style: StyleSpec::default(),
+    let plain = |s: &str| {
+        vec![StyledSpan {
+            text: clean(s),
+            style: StyleSpec::default(),
+        }]
+    };
+    let mut out = Collector {
+        body: Vec::new(),
+        chars: 0,
+        full: false,
     };
     match v {
-        Value::Nil => Ok(Vec::new()),
-        Value::String(s) => Ok(s
-            .to_string_lossy()
-            .lines()
-            .take(MAX_LINES)
-            .map(|l| vec![plain(l)])
-            .collect()),
+        Value::Nil => {}
+        Value::String(s) => {
+            for l in s.to_string_lossy().lines() {
+                if !out.push(plain(l)) {
+                    break;
+                }
+            }
+        }
         Value::Table(t) => {
-            let mut body = Vec::new();
             for (i, item) in t.sequence_values::<Value>().enumerate() {
-                if i == MAX_LINES {
-                    body.push(vec![StyledSpan {
-                        text: format!("… truncated at {MAX_LINES} lines"),
-                        style: StyleSpec::parse("dim"),
-                    }]);
+                if out.full {
                     break;
                 }
                 let item = item.map_err(|e| e.to_string())?;
@@ -251,19 +288,25 @@ pub fn parse_body(v: Value) -> Result<Body, String> {
                 if let Value::String(s) = &item {
                     let s = s.to_string_lossy();
                     if s.contains('\n') {
-                        body.extend(s.lines().map(|l| vec![plain(l)]));
+                        for l in s.lines() {
+                            if !out.push(plain(l)) {
+                                break;
+                            }
+                        }
                         continue;
                     }
                 }
-                body.push(parse_line(item, i + 1)?);
+                out.push(parse_line(item, i + 1)?);
             }
-            Ok(body)
         }
-        other => Err(format!(
-            "render must return a list of lines, got {}",
-            type_name(&other)
-        )),
+        other => {
+            return Err(format!(
+                "render must return a list of lines, got {}",
+                type_name(&other)
+            ));
+        }
     }
+    Ok(out.body)
 }
 
 /// Resolve `body` against `theme` into drawable lines.
@@ -360,6 +403,15 @@ mod tests {
     fn long_output_is_truncated() {
         let b = eval("local t = {} for i = 1, 600 do t[i] = 'x' end return t").unwrap();
         assert_eq!(b.len(), MAX_LINES + 1);
+        // Lines split from one string count too.
+        let b = eval("return { ('x\\n'):rep(600) }").unwrap();
+        assert_eq!(b.len(), MAX_LINES + 1);
+        // So do characters, and spans per line.
+        let b = eval("local t = {} for i = 1, 100 do t[i] = ('y'):rep(1500) end return t").unwrap();
+        assert!(b.iter().map(|l| l[0].text.len()).sum::<usize>() <= MAX_CHARS);
+        assert_eq!(b.last().unwrap()[0].text, "… output truncated");
+        let b = eval("local l = {} for i = 1, 500 do l[i] = 'z' end return { l }").unwrap();
+        assert_eq!(b[0].len(), MAX_SPANS);
     }
 
     #[test]

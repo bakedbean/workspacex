@@ -24,6 +24,11 @@ const HOOK_EVERY: u32 = 10_000;
 
 pub const DEFAULT_INTERVAL: Duration = Duration::from_secs(5);
 const MIN_INTERVAL: Duration = Duration::from_secs(1);
+const MAX_INTERVAL: Duration = Duration::from_secs(24 * 60 * 60);
+/// Most memory one module's Lua state may allocate.
+const MEMORY_LIMIT: usize = 64 << 20;
+/// Largest module file loaded.
+pub const MAX_SOURCE: u64 = 1 << 20;
 
 const DEFAULT_EXEC_TIMEOUT: f64 = 5.0;
 const MAX_EXEC_TIMEOUT: f64 = 30.0;
@@ -84,49 +89,12 @@ impl Runtime {
         let deadline = Rc::new(Cell::new(None));
         let lua = sandbox(cwd.clone(), deadline.clone()).map_err(|e| describe(&e))?;
 
+        // The budget covers reading the returned table too: a metatable
+        // `__index` can run arbitrary Lua.
         deadline.set(Some(Instant::now() + LOAD_BUDGET));
-        let ret = lua
-            .load(source)
-            .set_name(format!("@{name}.lua"))
-            .eval::<Value>();
+        let read = read_module(&lua, name, source);
         deadline.set(None);
-        let module = match ret.map_err(|e| describe(&e))? {
-            Value::Table(t) => t,
-            other => {
-                return Err(format!(
-                    "the file must return a table, got {}",
-                    other.type_name()
-                ));
-            }
-        };
-
-        let render = match module.get::<Value>("render").map_err(|e| describe(&e))? {
-            Value::Function(f) => f,
-            Value::Nil => return Err("the module table has no `render` function".into()),
-            other => {
-                return Err(format!(
-                    "`render` must be a function, got {}",
-                    other.type_name()
-                ));
-            }
-        };
-        let def = ModuleDef {
-            title: opt_string(&module, "title")?,
-            description: opt_string(&module, "description")?.unwrap_or_default(),
-            interval: match module.get::<Value>("interval").map_err(|e| describe(&e))? {
-                Value::Nil => DEFAULT_INTERVAL,
-                Value::Integer(n) => Duration::from_secs(n.max(0) as u64).max(MIN_INTERVAL),
-                Value::Number(n) if n.is_finite() => {
-                    Duration::from_secs_f64(n.max(0.0)).max(MIN_INTERVAL)
-                }
-                other => {
-                    return Err(format!(
-                        "`interval` must be a number of seconds, got {}",
-                        other.type_name()
-                    ));
-                }
-            },
-        };
+        let (def, render) = read?;
         Ok((
             def,
             Runtime {
@@ -144,14 +112,77 @@ impl Runtime {
         *self.cwd.borrow_mut() = Some(snap.worktree.clone());
         self.deadline.set(Some(Instant::now() + RENDER_BUDGET));
         let ret = self.render.call::<Value>((ctx, width));
+        // Parse inside the budget: reading the returned tables can run
+        // metamethods.
+        let body = ret
+            .map_err(|e| describe(&e))
+            .and_then(|v| parse_body(v).map_err(|e| describe_parse(&e)));
         self.deadline.set(None);
         *self.cwd.borrow_mut() = None;
-        let body = parse_body(ret.map_err(|e| describe(&e))?);
         // Free the snapshot tables now rather than whenever the GC gets
         // to them; renders are seconds apart, so this is cheap.
         let _ = self.lua.gc_collect();
         body
     }
+}
+
+/// `parse_body` errors may wrap a Lua error (the budget hook firing in
+/// a metamethod); show those the way other Lua errors are shown.
+fn describe_parse(e: &str) -> String {
+    e.lines()
+        .next()
+        .unwrap_or("")
+        .trim()
+        .trim_start_matches("runtime error: ")
+        .to_string()
+}
+
+fn read_module(lua: &Lua, name: &str, source: &str) -> Result<(ModuleDef, Function), String> {
+    let ret = lua
+        .load(source)
+        .set_name(format!("@{name}.lua"))
+        .eval::<Value>();
+    let module = match ret.map_err(|e| describe(&e))? {
+        Value::Table(t) => t,
+        other => {
+            return Err(format!(
+                "the file must return a table, got {}",
+                other.type_name()
+            ));
+        }
+    };
+    let render = match module.get::<Value>("render").map_err(|e| describe(&e))? {
+        Value::Function(f) => f,
+        Value::Nil => return Err("the module table has no `render` function".into()),
+        other => {
+            return Err(format!(
+                "`render` must be a function, got {}",
+                other.type_name()
+            ));
+        }
+    };
+    let def = ModuleDef {
+        title: opt_string(&module, "title")?,
+        description: opt_string(&module, "description")?.unwrap_or_default(),
+        interval: match module.get::<Value>("interval").map_err(|e| describe(&e))? {
+            Value::Nil => DEFAULT_INTERVAL,
+            Value::Integer(n) => interval_from_secs(n as f64),
+            Value::Number(n) if n.is_finite() => interval_from_secs(n),
+            other => {
+                return Err(format!(
+                    "`interval` must be a number of seconds, got {}",
+                    other.type_name()
+                ));
+            }
+        },
+    };
+    Ok((def, render))
+}
+
+/// Clamp a module's `interval` into `[MIN_INTERVAL, MAX_INTERVAL]`.
+/// `secs` must be finite.
+fn interval_from_secs(secs: f64) -> Duration {
+    Duration::from_secs_f64(secs.clamp(MIN_INTERVAL.as_secs_f64(), MAX_INTERVAL.as_secs_f64()))
 }
 
 fn opt_string(t: &Table, key: &str) -> Result<Option<String>, String> {
@@ -178,6 +209,7 @@ fn sandbox(
         | StdLib::COROUTINE
         | StdLib::OS;
     let lua = Lua::new_with(libs, LuaOptions::default())?;
+    lua.set_memory_limit(MEMORY_LIMIT)?;
     let g = lua.globals();
 
     // `load`/`dofile`/`loadfile` would let a module run code outside
@@ -228,6 +260,9 @@ fn sandbox(
                     timeout = t;
                 }
             }
+            if !timeout.is_finite() {
+                timeout = DEFAULT_EXEC_TIMEOUT;
+            }
             let timeout = Duration::from_secs_f64(timeout.clamp(0.1, MAX_EXEC_TIMEOUT));
             let started = Instant::now();
             let out = run_command(&argv, &dir, timeout)
@@ -259,7 +294,16 @@ fn sandbox(
                     "wsx.read_file: a relative path needs a workspace (call it inside render)",
                 ));
             };
-            let read = std::fs::File::open(&path).and_then(|f| {
+            // Only regular files: a FIFO or device could block forever,
+            // and no instruction hook can interrupt a native read.
+            let read = std::fs::metadata(&path).and_then(|m| {
+                if m.is_file() {
+                    std::fs::File::open(&path)
+                } else {
+                    Err(std::io::Error::other("not a regular file"))
+                }
+            });
+            let read = read.and_then(|f| {
                 let mut buf = Vec::new();
                 f.take(MAX_READ).read_to_end(&mut buf)?;
                 Ok(buf)
@@ -290,10 +334,20 @@ pub struct ExecOutput {
     pub timed_out: bool,
 }
 
-/// Run `argv` (no shell) in `dir`, killing it after `timeout`. On unix
-/// the program gets its own process group and the whole group is
-/// killed, so a grandchild holding the output pipes can't hang us.
+/// How long to keep collecting output after killing a program.
+const KILL_GRACE: Duration = Duration::from_millis(200);
+
+/// Run `argv` (no shell) in `dir` and return within about `timeout`.
+///
+/// On unix the program gets its own process group. When the deadline
+/// passes, whether the program itself is still running or it exited but
+/// left background processes holding its output pipes, the whole group
+/// is killed, and output is collected for a short grace period at most.
+/// Processes that moved to another group can keep a pipe open; the
+/// readers for those are abandoned rather than waited on.
 pub fn run_command(argv: &[String], dir: &Path, timeout: Duration) -> std::io::Result<ExecOutput> {
+    use std::sync::{Arc, Mutex, mpsc};
+
     let mut cmd = Command::new(&argv[0]);
     cmd.args(&argv[1..])
         .current_dir(dir)
@@ -305,19 +359,34 @@ pub fn run_command(argv: &[String], dir: &Path, timeout: Duration) -> std::io::R
         use std::os::unix::process::CommandExt;
         cmd.process_group(0);
     }
+    let started = Instant::now();
+    let deadline = started + timeout;
     let mut child = cmd.spawn()?;
+
+    let (done_tx, done_rx) = mpsc::channel::<()>();
     let drain = |pipe: Option<Box<dyn Read + Send>>| {
+        let buf = Arc::new(Mutex::new(Vec::new()));
+        let sink = buf.clone();
+        let done = done_tx.clone();
         std::thread::spawn(move || {
-            let mut buf = Vec::new();
-            if let Some(p) = pipe {
-                let mut p = p.take(MAX_OUTPUT);
-                let _ = p.read_to_end(&mut buf);
-                // Keep reading past the cap so the program isn't blocked
-                // on a full pipe.
-                let _ = std::io::copy(&mut p.into_inner(), &mut std::io::sink());
+            if let Some(mut p) = pipe {
+                let mut chunk = [0u8; 8192];
+                loop {
+                    match p.read(&mut chunk) {
+                        Ok(0) | Err(_) => break,
+                        Ok(n) => {
+                            let mut b = sink.lock().unwrap_or_else(|e| e.into_inner());
+                            // Past the cap, keep reading (so the program
+                            // isn't blocked on a full pipe) but drop it.
+                            let room = (MAX_OUTPUT as usize).saturating_sub(b.len());
+                            b.extend_from_slice(&chunk[..n.min(room)]);
+                        }
+                    }
+                }
             }
-            buf
-        })
+            let _ = done.send(());
+        });
+        buf
     };
     let out = drain(
         child
@@ -331,28 +400,49 @@ pub fn run_command(argv: &[String], dir: &Path, timeout: Duration) -> std::io::R
             .take()
             .map(|p| Box::new(p) as Box<dyn Read + Send>),
     );
+    drop(done_tx);
 
-    let started = Instant::now();
     let mut timed_out = false;
     let status = loop {
         if let Some(s) = child.try_wait()? {
             break Some(s);
         }
-        if started.elapsed() >= timeout {
+        if Instant::now() >= deadline {
             timed_out = true;
             kill(&mut child);
             break child.wait().ok();
         }
         std::thread::sleep(Duration::from_millis(10));
     };
+
+    // Wait for both pipes to close, but never past the deadline (plus a
+    // grace period once something has been killed).
+    let mut until = if timed_out {
+        Instant::now() + KILL_GRACE
+    } else {
+        deadline
+    };
+    let mut closed = 0;
+    while closed < 2 {
+        match done_rx.recv_timeout(until.saturating_duration_since(Instant::now())) {
+            Ok(()) => closed += 1,
+            Err(mpsc::RecvTimeoutError::Disconnected) => break,
+            Err(mpsc::RecvTimeoutError::Timeout) if !timed_out => {
+                // The program exited but something it started still
+                // holds the pipes.
+                timed_out = true;
+                kill(&mut child);
+                until = Instant::now() + KILL_GRACE;
+            }
+            Err(mpsc::RecvTimeoutError::Timeout) => break,
+        }
+    }
+    let take =
+        |b: &Arc<Mutex<Vec<u8>>>| std::mem::take(&mut *b.lock().unwrap_or_else(|e| e.into_inner()));
     Ok(ExecOutput {
-        code: if timed_out {
-            None
-        } else {
-            status.and_then(|s| s.code())
-        },
-        stdout: out.join().unwrap_or_default(),
-        stderr: err.join().unwrap_or_default(),
+        code: status.and_then(|s| s.code()),
+        stdout: take(&out),
+        stderr: take(&err),
         timed_out,
     })
 }
@@ -538,6 +628,136 @@ mod tests {
             texts(&body).iter().all(|l| l.chars().count() <= 40),
             "{body:?}"
         );
+    }
+
+    #[test]
+    fn metamethods_count_against_the_budget() {
+        let started = Instant::now();
+        let e = Runtime::load(
+            "meta",
+            "return setmetatable({}, { __index = function() while true do end end })",
+        )
+        .unwrap_err();
+        assert!(e.contains("too long"), "{e}");
+
+        let (_, rt) = Runtime::load(
+            "meta",
+            r#"return { render = function()
+                local loop = { __index = function() while true do end end }
+                return { setmetatable({}, loop) }
+            end }"#,
+        )
+        .unwrap();
+        let dir = tempfile::tempdir().unwrap();
+        let e = rt.render(&snap_in(dir.path()), 10).unwrap_err();
+        assert!(e.contains("too long"), "{e}");
+        assert!(started.elapsed() < Duration::from_secs(10));
+    }
+
+    #[test]
+    fn extreme_numbers_are_clamped_not_panics() {
+        let (def, _) = Runtime::load(
+            "n",
+            "return { interval = 1e300, render = function() return {} end }",
+        )
+        .unwrap();
+        assert_eq!(def.interval, MAX_INTERVAL);
+        let (def, _) = Runtime::load(
+            "n",
+            "return { interval = -5, render = function() return {} end }",
+        )
+        .unwrap();
+        assert_eq!(def.interval, MIN_INTERVAL);
+        let e = Runtime::load(
+            "n",
+            "return { interval = 0/0, render = function() return {} end }",
+        )
+        .unwrap_err();
+        assert!(e.contains("interval"), "{e}");
+
+        let (_, rt) = Runtime::load(
+            "n",
+            r#"return { render = function()
+                return { tostring(wsx.exec({ "true" }, { timeout = 0/0 }).code) }
+            end }"#,
+        )
+        .unwrap();
+        let dir = tempfile::tempdir().unwrap();
+        assert_eq!(
+            texts(&rt.render(&snap_in(dir.path()), 10).unwrap()),
+            vec!["0"]
+        );
+    }
+
+    #[test]
+    fn read_file_refuses_non_regular_files() {
+        let dir = tempfile::tempdir().unwrap();
+        std::fs::create_dir(dir.path().join("sub")).unwrap();
+        let (_, rt) = Runtime::load(
+            "r",
+            r#"return { render = function()
+                local v, err = wsx.read_file("sub")
+                return { tostring(v), err }
+            end }"#,
+        )
+        .unwrap();
+        assert_eq!(
+            texts(&rt.render(&snap_in(dir.path()), 10).unwrap()),
+            vec!["nil", "not a regular file"]
+        );
+    }
+
+    #[test]
+    fn memory_use_is_capped() {
+        let (_, rt) = Runtime::load(
+            "m",
+            r#"return { render = function()
+                local t = {}
+                for i = 1, 1e9 do t[i] = ("x"):rep(64) .. i end
+                return {}
+            end }"#,
+        )
+        .unwrap();
+        let dir = tempfile::tempdir().unwrap();
+        let e = rt.render(&snap_in(dir.path()), 10).unwrap_err();
+        assert!(e.contains("memory") || e.contains("too long"), "{e}");
+    }
+
+    #[cfg(unix)]
+    #[test]
+    fn run_command_returns_when_a_background_child_holds_the_pipes() {
+        let dir = tempfile::tempdir().unwrap();
+        let started = Instant::now();
+        let out = run_command(
+            &["sh".into(), "-c".into(), "sleep 30 & echo hi".into()],
+            dir.path(),
+            Duration::from_millis(300),
+        )
+        .unwrap();
+        assert!(started.elapsed() < Duration::from_secs(5));
+        assert!(out.timed_out);
+        assert_eq!(out.code, Some(0));
+        assert_eq!(String::from_utf8_lossy(&out.stdout), "hi\n");
+    }
+
+    #[cfg(unix)]
+    #[test]
+    fn run_command_returns_output_of_a_quick_program() {
+        let dir = tempfile::tempdir().unwrap();
+        let out = run_command(
+            &[
+                "sh".into(),
+                "-c".into(),
+                "echo out; echo err >&2; exit 3".into(),
+            ],
+            dir.path(),
+            Duration::from_secs(5),
+        )
+        .unwrap();
+        assert!(!out.timed_out);
+        assert_eq!(out.code, Some(3));
+        assert_eq!(String::from_utf8_lossy(&out.stdout), "out\n");
+        assert_eq!(String::from_utf8_lossy(&out.stderr), "err\n");
     }
 
     #[cfg(unix)]

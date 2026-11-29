@@ -170,6 +170,7 @@ impl App {
             detail_scroll_offsets: Vec::new(),
             detail_scroll_last_workspace: None,
             detail_container_rects: Vec::new(),
+            detail_drawn_slots: None,
             detail_columns: Vec::new(),
             attached_pane_rects: Vec::new(),
             attached_pane_focus_rects: Vec::new(),
@@ -950,6 +951,12 @@ pub struct App {
     /// draw and consumed by `handle_mouse` for hit-testing wheel events.
     /// Mirrors the `chip_rects` draw-populates-input-reads pattern.
     pub detail_container_rects: Vec<Option<ratatui::layout::Rect>>,
+    /// Which container slots the full detail bar drew last time it
+    /// rendered: a row dropped for lack of height, or a container the
+    /// narrow collapse hides, is `false`. Unlike `detail_container_rects`
+    /// it survives the per-frame reset, so focus can be settled before
+    /// the bar redraws. `None` until the bar first draws.
+    pub detail_drawn_slots: Option<Vec<bool>>,
     /// The detail bar's container columns as last drawn, per body row,
     /// left to right, when two or more sit side by side: the separators
     /// between them drag sideways to resize the pair. Empty otherwise.

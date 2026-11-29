@@ -319,6 +319,8 @@ pub(super) fn draw_dashboard(f: &mut ratatui::Frame, app: &mut App, area: ratatu
                         f.buffer_mut().set_style(sep, app.theme.selected_style());
                     }
                     app.detail_columns = out.columns.clone();
+                    app.detail_drawn_slots =
+                        Some(out.container_rects.iter().map(Option::is_some).collect());
                     out
                 };
                 app.detail_container_rects = out.container_rects;

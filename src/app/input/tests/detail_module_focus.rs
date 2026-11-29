@@ -309,3 +309,35 @@ async fn focus_returns_to_the_list_when_the_module_leaves_the_layout() {
     fx.draw();
     assert!(matches!(fx.app.focus, PaneFocus::Dashboard));
 }
+
+/// A module in a row the bar has no height for offers no Tab stop, and
+/// loses focus when its row drops out; dragging the bar taller brings
+/// the stop back.
+#[tokio::test(flavor = "multi_thread", worker_threads = 2)]
+async fn a_row_dropped_for_height_offers_no_tab_stop() {
+    let mut fx = Fixture::new();
+    // Tickets focused in the one-row layout first.
+    fx.key(KeyCode::Tab).await;
+    assert_eq!(fx.app.detail_module_focus.as_deref(), Some("tickets"));
+    // Eight rows of `plain` above `tickets`: more rows than the bar's
+    // automatic height (at most `max_rows`) has lines for.
+    let mut rows = vec![r#"[["plain"]]"#; 8];
+    rows.push(r#"[["tickets"]]"#);
+    let cfg = format!(r#"{{"rows": [{}]}}"#, rows.join(", "));
+    fx.app.store.set_setting("detail_bar_config", &cfg).unwrap();
+    fx.draw();
+    fx.draw();
+    assert!(!screen(&fx.term).contains("TICKETS"));
+    assert!(matches!(fx.app.focus, PaneFocus::Dashboard));
+    fx.key(KeyCode::Tab).await;
+    assert!(matches!(fx.app.focus, PaneFocus::DetailBarReply));
+    fx.key(KeyCode::Esc).await;
+
+    // A bar dragged tall enough for every row shows it again.
+    fx.app.dashboard.detail_height = Some(30);
+    fx.draw();
+    assert!(screen(&fx.term).contains("TICKETS"));
+    fx.app.focus = PaneFocus::Dashboard;
+    fx.key(KeyCode::Tab).await;
+    assert_eq!(fx.app.detail_module_focus.as_deref(), Some("tickets"));
+}

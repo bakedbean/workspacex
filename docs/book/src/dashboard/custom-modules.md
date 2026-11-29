@@ -88,7 +88,9 @@ actions = {
 
 Each key is `enter` or a single character other than `j`, `k`, `g` and `G`, which move the cursor. The value is a function, or a table with `run` and a `label` to show next to the title (the key itself by default). `run(ctx, id)` gets the selected line's `id` and the `ctx` of the workspace the module last rendered for. It runs on the module's thread with the same limits as `render`, and can use `wsx.exec` and `wsx.read_file`. When it fails, the error shows in the footer for a few seconds. When it finishes, the module renders again.
 
-The cursor follows the `id`, not the line number, so keep ids stable across renders: a refresh that reorders the list keeps the same item selected. If the selected id disappears, the cursor goes back to the first selectable line.
+The cursor follows the `id`, not the line number, so keep ids unique and stable across renders: a refresh that reorders the list keeps the same item selected. If the selected id disappears, the cursor goes back to the first selectable line, and a key pressed in that moment does nothing and says the list changed. The action gets the id exactly as `render` returned it (a number arrives as a string). An id may be at most 1,024 bytes.
+
+When you edit or delete a module file, actions still waiting to run are dropped, and the footer says so. One already running finishes.
 
 ### `wsx.create_workspace`
 
@@ -101,7 +103,7 @@ Inside an action, `wsx.create_workspace(opts)` creates a workspace the way `n` d
 | `prompt` | The first message for the new workspace's agent                             |
 | `repo`   | A repo name. Defaults to the repo of the workspace the module rendered for |
 
-The workspace is created after the action finishes, and is then selected. When there's a `prompt`, wsx starts the workspace's agent and sends it the prompt, as `wsx workspace create --prompt` does. A name that's taken or that git can't use, an unknown repo or a bad tag shows an error in the footer instead. If the action fails after calling `wsx.create_workspace`, nothing is created. An action can create at most 10 workspaces.
+The workspace is created after the action finishes, and is then selected. When there's a `prompt`, wsx starts the workspace's agent and sends it the prompt, as `wsx workspace create --prompt` does. A name that's taken, already being created, or that git can't use, an unknown repo, a bad tag, or a create that fails shows an error in the footer instead. If the action fails after calling `wsx.create_workspace`, nothing is created. An action can create at most 10 workspaces.
 
 ## The `ctx` table
 

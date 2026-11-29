@@ -47,7 +47,9 @@ return {
 ### Selectable lines
 
 A line given as a table may carry an `id` field, a string or a number
-(numbers are turned into strings). Lines with an id are selectable; other
+(numbers are turned into strings). Ids are never drawn, so they're kept
+exactly as given rather than cleaned like text, and capped at 1,024
+bytes. Lines with an id are selectable; other
 lines (headings, blank lines, notes) are skipped when moving the cursor.
 Ids should be stable across renders: the cursor follows the id, not the
 line number, so a refresh that reorders or inserts lines keeps the same
@@ -121,6 +123,8 @@ Focus returns to the workspace list when the detail bar is hidden, the
 selection is no longer a workspace, or the module is removed from the
 layout or stops being interactive.
 
+A module placed in more than one container is one Tab stop.
+
 ## How it runs
 
 The UI thread never runs Lua. The worker's cache entry for each
@@ -128,6 +132,17 @@ workspace keeps the snapshot it rendered from and the list of selectable
 `(line, id)` pairs. A key press reads the ids from the cache to move the
 cursor, and an action press queues `(workspace, action, id)` for the
 module's thread, which runs queued actions before any pending render.
+The UI reads a module's body and its ids in one cache read, so the
+highlight is always on a row of the body drawn. `invoke` refuses an id
+that isn't in the cache entry whose snapshot it takes, since a render
+may have replaced the entry after the key handler read the ids. When a
+module is reloaded or removed, actions still queued are reported as
+dropped; one already running finishes.
+
+Creates are refused up front for a name already being created by an
+earlier module request, and every failed create is reported in the
+footer (the dashboard's create reconcile only reports a create that left
+no row, judged by name).
 
 `wsx.create_workspace` records requests in the Lua host while the action
 runs; when the action succeeds, they are sent on a channel the

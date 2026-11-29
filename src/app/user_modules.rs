@@ -11,20 +11,24 @@ use std::path::PathBuf;
 const CHECK_EVERY_TICKS: u32 = 8;
 
 impl App {
-    /// Point the app at its modules directory and load what's there.
+    /// Point the app at its modules directory and start loading what's
+    /// there. Loads run on the modules' own threads; each module shows
+    /// `…` until the tick picks up its result.
     pub fn set_modules_dir(&mut self, dir: PathBuf) {
         let mut modules = UserModules::new(dir);
         modules.sync(&mut self.registry);
         self.user_modules = Some(modules);
     }
 
-    /// Called every tick; once a second, loads new module files, reloads
-    /// changed ones and drops deleted ones.
+    /// Called every tick: registers modules whose loads finished, and
+    /// once a second rescans the directory for new, changed and deleted
+    /// files. Neither step blocks on Lua or on reading module files.
     pub fn maybe_reload_modules(&mut self) {
-        if !self.tick.is_multiple_of(CHECK_EVERY_TICKS) {
+        let Some(modules) = self.user_modules.as_mut() else {
             return;
-        }
-        if let Some(modules) = self.user_modules.as_mut() {
+        };
+        modules.poll(&mut self.registry);
+        if self.tick.is_multiple_of(CHECK_EVERY_TICKS) {
             modules.sync(&mut self.registry);
         }
     }

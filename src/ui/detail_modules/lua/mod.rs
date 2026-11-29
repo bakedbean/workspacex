@@ -14,7 +14,12 @@ use ratatui::text::{Line, Span};
 use std::collections::HashMap;
 use std::path::{Path, PathBuf};
 use std::time::{Duration, SystemTime};
-use worker::Worker;
+use worker::{Loading, Worker};
+
+/// How long a file may take to load before it is shown as failed. The
+/// Lua part is cut off by the runtime's load budget well before this;
+/// this catches a load stuck outside Lua.
+const LOAD_TIMEOUT: Duration = Duration::from_secs(5);
 
 /// A loaded Lua module.
 #[derive(Debug)]
@@ -37,32 +42,55 @@ impl DetailModule for LuaModule {
         &self.description
     }
     fn lines(&self, ctx: &DetailContext<'_>, width: u16) -> Vec<Line<'static>> {
-        self.worker.view(
-            ctx.workspace.id,
-            width,
-            self.interval,
-            || Snapshot::from_ctx(ctx),
-            |entry| match entry.map(|e| &e.outcome) {
-                None => vec![Line::from(Span::styled("…", ctx.theme.dim_style()))],
-                Some(Ok(body)) => spans::to_lines(body, ctx.theme),
-                Some(Err(msg)) => error_lines(msg, width, ctx.theme),
-            },
-        )
+        // `view` holds its lock only to copy the entry out; styling
+        // happens here, unlocked.
+        let cached = self
+            .worker
+            .view(ctx.workspace.id, width, self.interval, || {
+                Snapshot::from_ctx(ctx)
+            });
+        match cached.map(|c| c.outcome) {
+            None => loading_lines(ctx.theme),
+            Some(Ok(body)) => spans::to_lines(&body, ctx.theme),
+            Some(Err(msg)) => error_lines(&msg, width, ctx.theme),
+        }
     }
 }
 
-/// A module file that failed to load. It stays in the registry so the
-/// error shows in the bar and the layout editor rather than the module
-/// silently disappearing.
+/// A module file that is still loading (`error: None`) or failed to
+/// load. It stays in the registry so the module keeps its place in the
+/// bar and the layout editor, and a load error shows instead of the
+/// module silently disappearing.
 #[derive(Debug)]
-pub struct BrokenModule {
+pub struct PlaceholderModule {
     id: String,
     title: String,
     description: String,
-    error: String,
+    error: Option<String>,
 }
 
-impl DetailModule for BrokenModule {
+impl PlaceholderModule {
+    fn loading(id: &str, path: &Path) -> Self {
+        Self {
+            id: id.to_string(),
+            title: id.to_uppercase(),
+            description: format!("loading {}", path.display()),
+            error: None,
+        }
+    }
+
+    fn broken(id: &str, path: &Path, error: String) -> Self {
+        tracing::warn!(path = %path.display(), error = %error, "lua detail module failed to load");
+        Self {
+            id: id.to_string(),
+            title: id.to_uppercase(),
+            description: format!("failed to load {}", path.display()),
+            error: Some(error),
+        }
+    }
+}
+
+impl DetailModule for PlaceholderModule {
     fn id(&self) -> &str {
         &self.id
     }
@@ -73,8 +101,15 @@ impl DetailModule for BrokenModule {
         &self.description
     }
     fn lines(&self, ctx: &DetailContext<'_>, width: u16) -> Vec<Line<'static>> {
-        error_lines(&self.error, width, ctx.theme)
+        match &self.error {
+            None => loading_lines(ctx.theme),
+            Some(e) => error_lines(e, width, ctx.theme),
+        }
     }
+}
+
+fn loading_lines(theme: &crate::ui::theme::Theme) -> Vec<Line<'static>> {
+    vec![Line::from(Span::styled("…", theme.dim_style()))]
 }
 
 /// `msg` in the error style, hard-wrapped to `width` (the container
@@ -108,32 +143,22 @@ pub fn id_from_stem(stem: &str) -> String {
         .collect()
 }
 
-/// Load the module file at `path` as module `id`.
-pub fn load_file(path: &Path, id: &str) -> Box<dyn DetailModule> {
-    let fallback_title = id.to_uppercase();
-    let broken = |error: String| -> Box<dyn DetailModule> {
-        tracing::warn!(path = %path.display(), error = %error, "lua detail module failed to load");
-        Box::new(BrokenModule {
-            id: id.to_string(),
-            title: fallback_title.clone(),
-            description: format!("failed to load {}", path.display()),
-            error,
-        })
-    };
-    let source = match std::fs::read_to_string(path) {
-        Ok(s) => s,
-        Err(e) => return broken(format!("can't read {}: {e}", path.display())),
-    };
-    match Worker::spawn(id, source) {
-        Ok((def, worker)) => Box::new(LuaModule {
-            id: id.to_string(),
-            title: def.title.unwrap_or_else(|| fallback_title.clone()),
-            description: def.description,
-            interval: def.interval,
-            worker,
-        }),
-        Err(e) => broken(e),
+/// Read a module file. Runs on the module's thread, so a slow
+/// filesystem can't stall the UI.
+fn read_source(path: &Path) -> Result<String, String> {
+    let meta =
+        std::fs::metadata(path).map_err(|e| format!("can't read {}: {e}", path.display()))?;
+    if !meta.is_file() {
+        return Err(format!("{} is not a regular file", path.display()));
     }
+    if meta.len() > runtime::MAX_SOURCE {
+        return Err(format!(
+            "{} is larger than {} KiB",
+            path.display(),
+            runtime::MAX_SOURCE / 1024
+        ));
+    }
+    std::fs::read_to_string(path).map_err(|e| format!("can't read {}: {e}", path.display()))
 }
 
 type Fingerprint = (SystemTime, u64);
@@ -144,18 +169,27 @@ fn fingerprint(path: &Path) -> Option<Fingerprint> {
 }
 
 #[derive(Debug)]
-struct Loaded {
+struct Tracked {
     fingerprint: Option<Fingerprint>,
-    /// The id this file registered, or `None` when it was skipped
-    /// because its id was taken.
+    /// The id this file holds in the registry, or `None` when it was
+    /// skipped because its id was taken.
     id: Option<String>,
+    /// A load in progress. Its result replaces whatever the file has
+    /// registered now (a placeholder, or the previous version of the
+    /// module, which keeps running until then).
+    loading: Option<Loading>,
 }
 
 /// The user modules directory and what has been loaded from it.
+///
+/// Nothing here runs Lua or reads module files on the calling (UI)
+/// thread: [`sync`](Self::sync) only lists the directory and stats files,
+/// then starts loads on the modules' own threads, and
+/// [`poll`](Self::poll) collects finished loads without blocking.
 #[derive(Debug)]
 pub struct UserModules {
     dir: PathBuf,
-    files: HashMap<PathBuf, Loaded>,
+    files: HashMap<PathBuf, Tracked>,
 }
 
 impl UserModules {
@@ -170,21 +204,29 @@ impl UserModules {
         &self.dir
     }
 
-    /// Bring `reg` in line with the directory: load new files, reload
-    /// changed ones, and unregister modules whose file is gone. A file
-    /// whose id is already taken (by a built-in or another file) is
-    /// skipped and logged. Returns whether anything changed.
+    /// Bring `reg` in line with the directory: start loading new and
+    /// changed files, and unregister modules whose file is gone. A file
+    /// whose id is taken (by a built-in or another file) is skipped and
+    /// logged, and picked up later if the id frees up. When the directory
+    /// can't be read (other than not existing), nothing changes. Returns
+    /// whether the registry changed.
     pub fn sync(&mut self, reg: &mut Registry) -> bool {
-        let mut present: Vec<PathBuf> = std::fs::read_dir(&self.dir)
-            .map(|rd| {
-                rd.filter_map(|e| e.ok().map(|e| e.path()))
-                    .filter(|p| p.extension().is_some_and(|x| x == "lua") && p.is_file())
-                    .collect()
-            })
-            .unwrap_or_default();
+        let mut present: Vec<PathBuf> = match std::fs::read_dir(&self.dir) {
+            Ok(rd) => rd
+                .filter_map(|e| e.ok().map(|e| e.path()))
+                .filter(|p| p.extension().is_some_and(|x| x == "lua") && p.is_file())
+                .collect(),
+            Err(e) if e.kind() == std::io::ErrorKind::NotFound => Vec::new(),
+            Err(e) => {
+                tracing::warn!(dir = %self.dir.display(), error = %e, "can't read lua modules directory");
+                return false;
+            }
+        };
         present.sort();
         let mut changed = false;
 
+        // Removals first, so an id a deleted file held is free for
+        // another file below in the same pass.
         let gone: Vec<PathBuf> = self
             .files
             .keys()
@@ -192,7 +234,7 @@ impl UserModules {
             .cloned()
             .collect();
         for path in gone {
-            if let Some(Loaded { id: Some(id), .. }) = self.files.remove(&path) {
+            if let Some(Tracked { id: Some(id), .. }) = self.files.remove(&path) {
                 reg.unregister(&id);
                 tracing::info!(id = %id, "lua detail module removed");
                 changed = true;
@@ -201,9 +243,6 @@ impl UserModules {
 
         for path in present {
             let fp = fingerprint(&path);
-            if self.files.get(&path).is_some_and(|l| l.fingerprint == fp) {
-                continue;
-            }
             let stem = path
                 .file_stem()
                 .map(|s| s.to_string_lossy())
@@ -212,8 +251,16 @@ impl UserModules {
             let ours = self
                 .files
                 .get(&path)
-                .is_some_and(|l| l.id.as_deref() == Some(id.as_str()));
-            if !ours && (id.is_empty() || reg.contains(&id)) {
+                .is_some_and(|t| t.id.as_deref() == Some(id.as_str()));
+            let taken = !ours && (id.is_empty() || reg.contains(&id));
+            if let Some(t) = self.files.get(&path) {
+                // Unchanged, and either loaded or still blocked: nothing
+                // to do. A skipped file whose id freed up falls through.
+                if t.fingerprint == fp && (t.id.is_some() || taken) {
+                    continue;
+                }
+            }
+            if taken {
                 tracing::warn!(
                     path = %path.display(),
                     id = %id,
@@ -221,27 +268,73 @@ impl UserModules {
                 );
                 self.files.insert(
                     path,
-                    Loaded {
+                    Tracked {
                         fingerprint: fp,
                         id: None,
+                        loading: None,
                     },
                 );
                 continue;
             }
-            // Replacing the module drops its old worker, which ends that
-            // thread once any render in progress finishes.
-            reg.register(load_file(&path, &id));
-            tracing::info!(id = %id, "lua detail module loaded");
+            if !ours {
+                reg.register(Box::new(PlaceholderModule::loading(&id, &path)));
+                changed = true;
+            }
+            let read_path = path.clone();
+            let loading = Worker::start(&id, move || read_source(&read_path));
             self.files.insert(
                 path,
-                Loaded {
+                Tracked {
                     fingerprint: fp,
                     id: Some(id),
+                    loading: Some(loading),
                 },
             );
+        }
+        changed
+    }
+
+    /// Register the modules whose loads have finished, and show loads
+    /// that have run past [`LOAD_TIMEOUT`] as failed. Never blocks.
+    /// Returns whether the registry changed.
+    pub fn poll(&mut self, reg: &mut Registry) -> bool {
+        let mut changed = false;
+        for (path, t) in self.files.iter_mut() {
+            let (Some(loading), Some(id)) = (&t.loading, &t.id) else {
+                continue;
+            };
+            let module: Box<dyn DetailModule> = match loading.poll() {
+                Some(Ok((def, worker))) => {
+                    tracing::info!(id = %id, "lua detail module loaded");
+                    Box::new(LuaModule {
+                        id: id.clone(),
+                        title: def.title.unwrap_or_else(|| id.to_uppercase()),
+                        description: def.description,
+                        interval: def.interval,
+                        worker,
+                    })
+                }
+                Some(Err(e)) => Box::new(PlaceholderModule::broken(id, path, e)),
+                None if loading.elapsed() > LOAD_TIMEOUT => Box::new(PlaceholderModule::broken(
+                    id,
+                    path,
+                    "the module took too long to load".into(),
+                )),
+                None => continue,
+            };
+            // Replacing a module drops its old worker, which ends that
+            // thread once any render in progress finishes.
+            reg.register(module);
+            t.loading = None;
             changed = true;
         }
         changed
+    }
+
+    /// Whether any load is still in progress.
+    #[cfg(test)]
+    fn loading(&self) -> bool {
+        self.files.values().any(|t| t.loading.is_some())
     }
 }
 
@@ -251,6 +344,17 @@ mod tests {
     use crate::ui::detail_modules::register_builtins;
     use crate::ui::detail_modules::tests_helpers::stub_context;
     use std::time::Instant;
+
+    /// Sync, then poll until every load has finished.
+    fn settle(um: &mut UserModules, reg: &mut Registry) {
+        um.sync(reg);
+        let deadline = Instant::now() + Duration::from_secs(10);
+        while um.loading() {
+            um.poll(reg);
+            assert!(Instant::now() < deadline, "loads never finished");
+            std::thread::sleep(Duration::from_millis(10));
+        }
+    }
 
     fn body(reg: &Registry, id: &str) -> Vec<String> {
         let ctx = stub_context();
@@ -269,6 +373,8 @@ mod tests {
             std::thread::sleep(Duration::from_millis(10));
         }
     }
+
+    const OK: &str = "return { render = function() return {} end }";
 
     #[test]
     fn ids_come_from_file_stems() {
@@ -289,19 +395,24 @@ mod tests {
 
         let mut reg = Registry::new();
         let mut um = UserModules::new(dir.path().to_path_buf());
-        assert!(um.sync(&mut reg));
+        settle(&mut um, &mut reg);
         assert_eq!(reg.get("hello").unwrap().title(), "HI");
         assert_eq!(body(&reg, "hello"), ["one"]);
+        assert_eq!(reg.ids().count(), 1);
         // Nothing changed: nothing reloads.
         assert!(!um.sync(&mut reg));
+        assert!(!um.loading());
 
-        // A changed file (different length) reloads.
+        // A changed file (different length) reloads; the old version
+        // stays registered until the new one is ready.
         std::fs::write(
             &file,
             r#"return { title = "HI", render = function() return { "two!" } end }"#,
         )
         .unwrap();
-        assert!(um.sync(&mut reg));
+        um.sync(&mut reg);
+        assert_eq!(reg.get("hello").unwrap().title(), "HI");
+        settle(&mut um, &mut reg);
         assert_eq!(body(&reg, "hello"), ["two!"]);
 
         std::fs::remove_file(&file).unwrap();
@@ -310,11 +421,45 @@ mod tests {
     }
 
     #[test]
+    fn sync_never_waits_on_slow_loads() {
+        let dir = tempfile::tempdir().unwrap();
+        for name in ["a", "b", "c"] {
+            std::fs::write(dir.path().join(format!("{name}.lua")), "while true do end").unwrap();
+        }
+        let mut reg = Registry::new();
+        let mut um = UserModules::new(dir.path().to_path_buf());
+        let started = Instant::now();
+        assert!(um.sync(&mut reg));
+        um.poll(&mut reg);
+        assert!(
+            started.elapsed() < Duration::from_millis(200),
+            "sync blocked for {:?}",
+            started.elapsed()
+        );
+        // Placeholders hold the ids while the loads run.
+        assert_eq!(body_now(&reg, "a"), ["…"]);
+        settle(&mut um, &mut reg);
+        for id in ["a", "b", "c"] {
+            let lines = body(&reg, id);
+            assert!(lines.concat().contains("too long"), "{lines:?}");
+        }
+    }
+
+    fn body_now(reg: &Registry, id: &str) -> Vec<String> {
+        reg.get(id)
+            .unwrap()
+            .lines(&stub_context(), 40)
+            .iter()
+            .map(|l| l.spans.iter().map(|s| s.content.as_ref()).collect())
+            .collect()
+    }
+
+    #[test]
     fn a_broken_file_registers_its_error() {
         let dir = tempfile::tempdir().unwrap();
         std::fs::write(dir.path().join("oops.lua"), "return {").unwrap();
         let mut reg = Registry::new();
-        UserModules::new(dir.path().to_path_buf()).sync(&mut reg);
+        settle(&mut UserModules::new(dir.path().to_path_buf()), &mut reg);
         let lines = body(&reg, "oops");
         assert!(lines[0].starts_with("error: "), "{lines:?}");
         assert_eq!(reg.get("oops").unwrap().title(), "OOPS");
@@ -333,10 +478,33 @@ mod tests {
         let mut um = UserModules::new(dir.path().to_path_buf());
         assert!(!um.sync(&mut reg));
         assert_eq!(reg.get("git").unwrap().title(), "GIT");
-        // Deleting the skipped file must not unregister the built-in.
+        // Deleting the skipped file must not unregister the built-in,
+        // and forgets the file.
         std::fs::remove_file(dir.path().join("git.lua")).unwrap();
         um.sync(&mut reg);
         assert!(reg.get("git").is_some());
+        assert!(um.files.is_empty());
+    }
+
+    #[test]
+    fn a_skipped_file_takes_over_when_the_id_frees_up() {
+        let dir = tempfile::tempdir().unwrap();
+        // Both normalise to `a_b`; `a-b.lua` sorts first and wins.
+        std::fs::write(dir.path().join("a-b.lua"), OK).unwrap();
+        std::fs::write(
+            dir.path().join("a_b.lua"),
+            r#"return { title = "SECOND", render = function() return {} end }"#,
+        )
+        .unwrap();
+        let mut reg = Registry::new();
+        let mut um = UserModules::new(dir.path().to_path_buf());
+        settle(&mut um, &mut reg);
+        assert_eq!(reg.get("a_b").unwrap().title(), "A_B");
+
+        std::fs::remove_file(dir.path().join("a-b.lua")).unwrap();
+        settle(&mut um, &mut reg);
+        assert_eq!(reg.get("a_b").unwrap().title(), "SECOND");
+        assert_eq!(um.files.len(), 1);
     }
 
     #[test]
@@ -345,5 +513,29 @@ mod tests {
         let mut reg = Registry::new();
         assert!(!UserModules::new(dir.path().join("nope")).sync(&mut reg));
         assert_eq!(reg.ids().count(), 0);
+    }
+
+    #[cfg(unix)]
+    #[test]
+    fn an_unreadable_directory_keeps_the_modules() {
+        use std::os::unix::fs::PermissionsExt;
+        // Root ignores directory permissions.
+        if unsafe { libc::geteuid() } == 0 {
+            return;
+        }
+        let dir = tempfile::tempdir().unwrap();
+        let modules = dir.path().join("modules");
+        std::fs::create_dir(&modules).unwrap();
+        std::fs::write(modules.join("keep.lua"), OK).unwrap();
+        let mut reg = Registry::new();
+        let mut um = UserModules::new(modules.clone());
+        settle(&mut um, &mut reg);
+        assert!(reg.get("keep").is_some());
+
+        std::fs::set_permissions(&modules, std::fs::Permissions::from_mode(0o000)).unwrap();
+        let changed = um.sync(&mut reg);
+        std::fs::set_permissions(&modules, std::fs::Permissions::from_mode(0o755)).unwrap();
+        assert!(!changed);
+        assert!(reg.get("keep").is_some());
     }
 }

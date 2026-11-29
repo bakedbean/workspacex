@@ -11,20 +11,27 @@ use super::runtime::{ModuleDef, Runtime};
 use super::spans::Body;
 use crate::data::store::WorkspaceId;
 use std::collections::{HashMap, VecDeque};
+use std::sync::mpsc::{Receiver, TryRecvError};
 use std::sync::{Arc, Condvar, Mutex, MutexGuard};
 use std::time::{Duration, Instant};
 
 /// Workspaces whose last render is kept; the oldest is evicted past it.
 const MAX_ENTRIES: usize = 32;
-/// How long `spawn` waits for the file to load. Loading itself is cut
-/// off by the runtime's load budget well before this.
-const LOAD_WAIT: Duration = Duration::from_secs(3);
+
+pub type Outcome = Result<Arc<Body>, String>;
 
 #[derive(Debug)]
-pub struct Entry {
-    pub width: u16,
-    pub at: Instant,
-    pub outcome: Result<Body, String>,
+struct Entry {
+    width: u16,
+    at: Instant,
+    outcome: Outcome,
+}
+
+/// A copy of a cache entry for drawing. The body is shared, so taking
+/// one is cheap and the lock isn't held while it is styled.
+#[derive(Debug, Clone)]
+pub struct Cached {
+    pub outcome: Outcome,
 }
 
 struct Request {
@@ -60,70 +67,121 @@ impl std::fmt::Debug for Worker {
     }
 }
 
+/// A module loading on its thread. Poll it with [`Loading::poll`]; drop
+/// it to abandon the load (the thread then exits once loading ends).
+#[derive(Debug)]
+pub struct Loading {
+    rx: Receiver<Result<(ModuleDef, Worker), String>>,
+    started: Instant,
+}
+
+impl Loading {
+    /// The load's result, once there is one.
+    pub fn poll(&self) -> Option<Result<(ModuleDef, Worker), String>> {
+        match self.rx.try_recv() {
+            Ok(r) => Some(r),
+            Err(TryRecvError::Empty) => None,
+            Err(TryRecvError::Disconnected) => {
+                Some(Err("the module's thread stopped while loading".into()))
+            }
+        }
+    }
+
+    pub fn elapsed(&self) -> Duration {
+        self.started.elapsed()
+    }
+
+    /// Block until the load finishes. For tests.
+    #[cfg(test)]
+    pub fn wait(self) -> Result<(ModuleDef, Worker), String> {
+        self.rx
+            .recv()
+            .unwrap_or_else(|_| Err("the module's thread stopped while loading".into()))
+    }
+}
+
 impl Worker {
-    /// Start a thread for module `name`, load `source` on it, and wait
-    /// for the result.
-    pub fn spawn(name: &str, source: String) -> Result<(ModuleDef, Worker), String> {
-        let shared: Shared = Arc::default();
+    /// Start a thread for module `name` that gets the module's source
+    /// from `source` (reading the file happens here, off the UI thread),
+    /// loads it, and then serves renders. Returns at once.
+    pub fn start(
+        name: &str,
+        source: impl FnOnce() -> Result<String, String> + Send + 'static,
+    ) -> Loading {
         let (tx, rx) = std::sync::mpsc::sync_channel(1);
-        let thread_shared = shared.clone();
+        let started = Instant::now();
         let thread_name = name.to_string();
-        std::thread::Builder::new()
+        let spawned = std::thread::Builder::new()
             .name(format!("wsx-lua-{name}"))
             .spawn(move || {
-                let rt = match Runtime::load(&thread_name, &source) {
-                    Ok((def, rt)) => {
-                        let _ = tx.send(Ok(def));
-                        rt
-                    }
+                let loaded = source().and_then(|src| Runtime::load(&thread_name, &src));
+                let (def, rt) = match loaded {
+                    Ok(ok) => ok,
                     Err(e) => {
                         let _ = tx.send(Err(e));
                         return;
                     }
                 };
-                run(&thread_name, &rt, &thread_shared);
-            })
-            .map_err(|e| format!("can't start a thread for the module: {e}"))?;
-        match rx.recv_timeout(LOAD_WAIT) {
-            Ok(Ok(def)) => Ok((def, Worker { shared })),
-            Ok(Err(e)) => Err(e),
-            Err(_) => {
-                lock(&shared).closed = true;
-                Err("the module took too long to load".into())
-            }
+                let shared: Shared = Arc::default();
+                let worker = Worker {
+                    shared: shared.clone(),
+                };
+                // If nobody is waiting any more, `worker` is dropped with
+                // the failed send, which closes `shared`, and `run` returns.
+                let _ = tx.send(Ok((def, worker)));
+                run(&thread_name, &rt, &shared);
+            });
+        if let Err(e) = spawned {
+            let (tx, rx) = std::sync::mpsc::sync_channel(1);
+            let _ = tx.send(Err(format!("can't start a thread for the module: {e}")));
+            return Loading { rx, started };
         }
+        Loading { rx, started }
     }
 
-    /// Hand `f` the cached render for workspace `key`, first asking the
-    /// thread for a new one when there is none at this `width` or it is
-    /// older than `interval`. `snap` is only called when a request is made.
-    pub fn view<R>(
+    /// The cached render for workspace `key`, first asking the thread
+    /// for a new one when there is none at this `width` or it is older
+    /// than `interval`. The returned entry may be at another width while
+    /// the new one renders. `snap` is only called when a request is made,
+    /// and outside the lock.
+    pub fn view(
         &self,
         key: WorkspaceId,
         width: u16,
         interval: Duration,
         snap: impl FnOnce() -> Snapshot,
-        f: impl FnOnce(Option<&Entry>) -> R,
-    ) -> R {
+    ) -> Option<Cached> {
+        let needed = |st: &State| {
+            let fresh = st
+                .entries
+                .get(&key)
+                .is_some_and(|e| e.width == width && e.at.elapsed() < interval);
+            let asked = st.in_flight == Some((key, width))
+                || st
+                    .pending
+                    .as_ref()
+                    .is_some_and(|p| p.key == key && p.width == width);
+            !fresh && !asked
+        };
+        let cached = |st: &State| {
+            st.entries.get(&key).map(|e| Cached {
+                outcome: e.outcome.clone(),
+            })
+        };
+        {
+            let st = lock(&self.shared);
+            if !needed(&st) {
+                return cached(&st);
+            }
+        }
+        let snap = snap();
         let mut st = lock(&self.shared);
-        let fresh = st
-            .entries
-            .get(&key)
-            .is_some_and(|e| e.width == width && e.at.elapsed() < interval);
-        let asked = st.in_flight == Some((key, width))
-            || st
-                .pending
-                .as_ref()
-                .is_some_and(|p| p.key == key && p.width == width);
-        if !fresh && !asked {
-            st.pending = Some(Request {
-                key,
-                width,
-                snap: snap(),
-            });
+        // The worker may have moved on while the lock was released.
+        if needed(&st) {
+            st.pending = Some(Request { key, width, snap });
             self.shared.1.notify_one();
         }
-        f(st.entries.get(&key))
+        cached(&st)
     }
 }
 
@@ -149,10 +207,11 @@ fn run(name: &str, rt: &Runtime, shared: &Shared) {
                 st = shared.1.wait(st).unwrap_or_else(|p| p.into_inner());
             }
         };
-        let outcome = std::panic::catch_unwind(std::panic::AssertUnwindSafe(|| {
+        let outcome: Outcome = std::panic::catch_unwind(std::panic::AssertUnwindSafe(|| {
             rt.render(&req.snap, req.width)
         }))
-        .unwrap_or_else(|_| Err("the module crashed wsx's Lua host".into()));
+        .unwrap_or_else(|_| Err("the module crashed wsx's Lua host".into()))
+        .map(Arc::new);
         if let Err(e) = &outcome {
             tracing::warn!(module = name, error = %e, "lua detail module render failed");
         }
@@ -189,28 +248,28 @@ mod tests {
         Snapshot::from_ctx(&stub_context())
     }
 
+    fn spawn(name: &str, src: &'static str) -> Result<(ModuleDef, Worker), String> {
+        Worker::start(name, move || Ok(src.to_string())).wait()
+    }
+
+    fn text(o: &Outcome) -> String {
+        match o {
+            Ok(b) => b
+                .iter()
+                .map(|l| l.iter().map(|s| s.text.as_str()).collect::<String>())
+                .collect::<Vec<_>>()
+                .join("|"),
+            Err(m) => format!("ERR {m}"),
+        }
+    }
+
     /// Poll `view` until the entry for `key` satisfies `done`.
-    fn wait_for(w: &Worker, key: i64, width: u16, done: impl Fn(&Entry) -> bool) -> String {
+    fn wait_for(w: &Worker, key: i64, width: u16, done: impl Fn(&Cached) -> bool) -> String {
         let deadline = Instant::now() + Duration::from_secs(10);
         loop {
-            let got = w.view(
-                WorkspaceId(key),
-                width,
-                Duration::from_secs(3600),
-                snap,
-                |e| {
-                    e.filter(|e| done(e)).map(|e| match &e.outcome {
-                        Ok(b) => b
-                            .iter()
-                            .map(|l| l.iter().map(|s| s.text.as_str()).collect::<String>())
-                            .collect::<Vec<_>>()
-                            .join("|"),
-                        Err(m) => format!("ERR {m}"),
-                    })
-                },
-            );
-            if let Some(g) = got {
-                return g;
+            let got = w.view(WorkspaceId(key), width, Duration::from_secs(3600), snap);
+            if let Some(c) = got.filter(|c| done(c)) {
+                return text(&c.outcome);
             }
             assert!(Instant::now() < deadline, "worker never rendered");
             std::thread::sleep(Duration::from_millis(10));
@@ -219,28 +278,30 @@ mod tests {
 
     #[test]
     fn renders_off_thread_and_caches_per_width() {
-        let (_, w) = Worker::spawn(
+        let (_, w) = spawn(
             "count",
             r#"local n = 0
             return { render = function(ctx, width)
                 n = n + 1
                 return { n .. "@" .. width }
-            end }"#
-                .into(),
+            end }"#,
         )
         .unwrap();
         assert_eq!(wait_for(&w, 1, 20, |_| true), "1@20");
         // Fresh at the same width: no new render.
         assert_eq!(wait_for(&w, 1, 20, |_| true), "1@20");
         // A new width re-renders.
-        assert_eq!(wait_for(&w, 1, 30, |e| e.width == 30), "2@30");
+        assert_eq!(
+            wait_for(&w, 1, 30, |c| text(&c.outcome).ends_with("@30")),
+            "2@30"
+        );
     }
 
     #[test]
     fn errors_are_cached_as_outcomes() {
-        let (_, w) = Worker::spawn(
+        let (_, w) = spawn(
             "boom",
-            r#"return { render = function() error("kaboom") end }"#.into(),
+            r#"return { render = function() error("kaboom") end }"#,
         )
         .unwrap();
         let got = wait_for(&w, 1, 20, |_| true);
@@ -248,28 +309,41 @@ mod tests {
     }
 
     #[test]
-    fn load_errors_come_back_from_spawn() {
-        let e = Worker::spawn("bad", "return 1".into()).unwrap_err();
+    fn load_errors_come_back_from_the_thread() {
+        let e = spawn("bad", "return 1").unwrap_err();
         assert!(e.contains("must return a table"), "{e}");
+        let e = Worker::start("unreadable", || Err("can't read it".into()))
+            .wait()
+            .unwrap_err();
+        assert_eq!(e, "can't read it");
+    }
+
+    #[test]
+    fn start_returns_before_a_slow_load_finishes() {
+        let started = Instant::now();
+        let loading = Worker::start("slow", || {
+            std::thread::sleep(Duration::from_millis(300));
+            Ok("return { render = function() return {} end }".into())
+        });
+        assert!(started.elapsed() < Duration::from_millis(100));
+        assert!(loading.poll().is_none());
+        assert!(loading.wait().is_ok());
     }
 
     #[test]
     fn stale_entries_are_refreshed_after_the_interval() {
-        let (_, w) = Worker::spawn(
+        let (_, w) = spawn(
             "tick",
             r#"local n = 0
-            return { render = function() n = n + 1 return { tostring(n) } end }"#
-                .into(),
+            return { render = function() n = n + 1 return { tostring(n) } end }"#,
         )
         .unwrap();
         assert_eq!(wait_for(&w, 1, 20, |_| true), "1");
         // Zero interval: every view asks again.
         let deadline = Instant::now() + Duration::from_secs(10);
         loop {
-            let n = w.view(WorkspaceId(1), 20, Duration::ZERO, snap, |e| {
-                e.and_then(|e| e.outcome.as_ref().ok().cloned())
-            });
-            if n.is_some_and(|b| b[0][0].text != "1") {
+            let got = w.view(WorkspaceId(1), 20, Duration::ZERO, snap);
+            if got.is_some_and(|c| text(&c.outcome) != "1") {
                 break;
             }
             assert!(Instant::now() < deadline);
@@ -279,11 +353,7 @@ mod tests {
 
     #[test]
     fn old_workspaces_are_evicted() {
-        let (_, w) = Worker::spawn(
-            "e",
-            r#"return { render = function() return {} end }"#.into(),
-        )
-        .unwrap();
+        let (_, w) = spawn("e", r#"return { render = function() return {} end }"#).unwrap();
         for k in 0..(MAX_ENTRIES as i64 + 5) {
             wait_for(&w, k, 10, |_| true);
         }

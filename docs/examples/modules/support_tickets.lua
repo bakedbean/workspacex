@@ -11,11 +11,8 @@
 --   printf 'Authorization: Bearer <key>\n' > ~/.config/wsx/ellocharlie-header
 --   chmod 600 ~/.config/wsx/ellocharlie-header
 --
--- Needs `curl` and `jq`. The API's spec doesn't describe ticket fields,
--- so the jq filter below tries common names; check yours with
---   curl -s -H @$HOME/.config/wsx/ellocharlie-header \
---     'https://app.ellocharlie.com/api/v1/tickets?limit=1' | jq '.data[0]'
--- and adjust it.
+-- Needs `curl` and `jq`. Shows tickets that aren't closed or archived,
+-- with status names looked up from /ticket-statuses.
 
 local API = "https://app.ellocharlie.com/api/v1"
 -- Where a ticket opens in the browser; adjust if your links differ.
@@ -23,37 +20,65 @@ local APP = "https://app.ellocharlie.com"
 local HEADER = (os.getenv("HOME") or "") .. "/.config/wsx/ellocharlie-header"
 local EVERY = 120 -- seconds between fetches (the API allows 100 a minute)
 
-local FILTER = [[
-  .data[] | [
-    .id,
-    (.number // .ticketNumber // .id | tostring),
-    (.status.name? // .statusName // .status // "?" | tostring),
-    (.priority.name? // .priority // "" | tostring),
-    (.title // .subject // .name // "(untitled)"),
-    ((.description // .body // "") | gsub("[\t\n\r]+"; " "))
-  ] | @tsv
+-- Open tickets only: ElloCharlie marks a closed ticket with `closedAt`.
+local TICKETS = [[
+  .data[]
+  | select(.closedAt == null and (.isArchived | not))
+  | [
+      .id,
+      (.ticketNumber // .id | tostring),
+      (.statusId // ""),
+      (.priority | if type == "object" then (.name // .label // "")
+                   elif . == null then "" else tostring end),
+      (.title // "(untitled)"),
+      ((.description // "") | gsub("[\t\n\r]+"; " "))
+    ]
+  | @tsv
 ]]
+local STATUSES = [[ (.data // .) | .[] | [.id, (.name // .label // .title // .id)] | @tsv ]]
+local SHOWN = 20 -- tickets listed
 
 local tickets, by_id, fetched_at, err = {}, {}, 0, nil
+local status_names, statuses_at = {}, -math.huge
 
-local function fetch()
-  -- Not `curl | jq`: without pipefail a failed curl would look like an
-  -- empty list.
+-- GET `path` and run `filter` over it; returns jq's output or nil and an
+-- error. Not `curl | jq`: without pipefail a failed curl would look like
+-- an empty result.
+local function get(path, filter)
   local script = 'out=$(curl -sSf -H @"$1" "$2") || exit $?; printf "%s" "$out" | jq -r "$3"'
-  local r = wsx.exec(
-    { "sh", "-c", script, "sh", HEADER, API .. "/tickets?limit=20", FILTER },
-    { timeout = 15 }
-  )
+  local r = wsx.exec({ "sh", "-c", script, "sh", HEADER, API .. path, filter }, { timeout = 15 })
   if r.timed_out then return nil, "ElloCharlie didn't answer in time" end
   if r.code ~= 0 then
     return nil, (r.stderr:match("[^\n]+") or "fetch failed (is the header file set up?)")
   end
+  return r.stdout
+end
+
+-- Status names change rarely: refetch them hourly.
+local function refresh_statuses()
+  if os.time() - statuses_at < 3600 then return end
+  local out = get("/ticket-statuses", STATUSES)
+  if not out then return end -- keep the old names; ids show as "?"
+  statuses_at = os.time()
+  status_names = {}
+  for id, name in out:gmatch("([^\t\n]*)\t([^\n]*)") do
+    status_names[id] = name
+  end
+end
+
+local function fetch()
+  refresh_statuses()
+  local out, e = get("/tickets?limit=100", TICKETS)
+  if not out then return nil, e end
   local list, index = {}, {}
-  for line in r.stdout:gmatch("[^\n]+") do
+  for line in out:gmatch("[^\n]+") do
     local id, num, status, prio, title, body = line:match(
       "^([^\t]*)\t([^\t]*)\t([^\t]*)\t([^\t]*)\t([^\t]*)\t?(.*)$")
-    if id and id ~= "" then
-      local t = { id = id, num = num, status = status, prio = prio, title = title, body = body }
+    if id and id ~= "" and #list < SHOWN then
+      local t = {
+        id = id, num = num, prio = prio, title = title, body = body,
+        status = status_names[status] or "?",
+      }
       list[#list + 1] = t
       index[id] = t
     end

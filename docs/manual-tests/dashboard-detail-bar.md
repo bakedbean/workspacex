@@ -89,3 +89,25 @@ wsx
     branch's commits newest first, each `<hash>  <subject>`, matching the
     side panel's Commits tab (`4`). With more commits than the container
     is tall, the mouse wheel over it scrolls the list.
+
+11. **Per-repo layout.** Register two repos, A and B, each with a
+    running workspace. Select A's workspace and press `b`. Expected: the
+    title reads `global` and the second hint line ends in `R repo
+    layout`. Press `R`. Expected: the title reads `repo A`, the notice
+    says `A has its own layout now`, and the hint ends in `R use global`.
+    Press `X` on a container. Expected: A's bar loses that column. Press
+    `b` to close, then select B's workspace. Expected: B's bar still
+    shows the global layout. Drag a column separator and the bar's top
+    edge in B's bar, then select A's workspace. Expected: A's bar keeps
+    its own height and widths. Drag A's separator, then go back to B.
+    Expected: B's widths are as you left them. Restart wsx. Expected:
+    both bars come back as they were.
+
+12. **Back to global.** With A's workspace selected, press `b`, then
+    `R`. Expected: the notice asks to press `R` again. Press `j`, then
+    `R` once more. Expected: the notice asks again (the `j` cancelled).
+    Press `R`. Expected: the title reads `global`, the notice says `A
+    uses the global layout again`, and A's bar matches B's, height and
+    widths included. Press `s` on A and open `detail_bar_config`.
+    Expected: no `rows` or `containers` key is left (and the override
+    is gone if that was all it held).

@@ -139,6 +139,7 @@ impl App {
             detail_module_focus: None,
             module_cursor: Default::default(),
             module_notice: None,
+            module_creates: Default::default(),
             prewarmed_claude: Default::default(),
             pm_visible: false,
             focus: crate::ui::PaneFocus::Dashboard,
@@ -888,6 +889,10 @@ pub struct App {
     /// `(message, expires_at_ms)` for the footer after a module action
     /// fails or its request can't be carried out.
     pub module_notice: Option<(String, u64)>,
+    /// `(repo, name)` of module-requested creates still running, so a
+    /// second request for the same name is refused rather than racing
+    /// the first.
+    pub module_creates: std::collections::HashSet<(crate::data::store::RepoId, String)>,
     /// Warm-up state for `maybe_prewarm_claude`, shared with its worker.
     pub prewarmed_claude: std::sync::Arc<crate::app::binary_prewarm::ClaudePrewarm>,
     pub pm_visible: bool,

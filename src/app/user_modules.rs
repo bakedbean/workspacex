@@ -106,6 +106,13 @@ fn start_module_create(
             return Err(format!("a workspace named '{n}' already exists"));
         }
     }
+    // Settle the name now (rather than in the task) so a duplicate
+    // request can be refused before either create starts.
+    let final_name = name.clone().unwrap_or_else(crate::util::names::generate);
+    let pending = (repo.id, final_name.clone());
+    if !app.module_creates.insert(pending.clone()) {
+        return Err(format!("workspace '{final_name}' is already being created"));
+    }
     let prefix =
         crate::data::repo::resolve_branch_prefix(&repo, &app.store).map_err(user_message)?;
     let agent = crate::pty::session::AgentKind::from_store(&app.store);
@@ -115,19 +122,17 @@ fn start_module_create(
     tokio::spawn(async move {
         // A name the user (module) chose may not be one git accepts, or
         // its branch may exist; say why rather than leave a failed row.
-        let final_name = match name {
-            Some(n) => {
-                let checked =
-                    crate::data::workspace::validate_name_with_prefix(&repo.path, &prefix, &n)
-                        .await;
-                if let Err(e) = checked {
-                    shared.lock().await.set_module_notice(user_message(e));
-                    return;
-                }
-                n
+        if name.is_some() {
+            let checked =
+                crate::data::workspace::validate_name_with_prefix(&repo.path, &prefix, &final_name)
+                    .await;
+            if let Err(e) = checked {
+                let mut g = shared.lock().await;
+                g.module_creates.remove(&pending);
+                g.set_module_notice(user_message(e));
+                return;
             }
-            None => crate::util::names::generate(),
-        };
+        }
         let create_gen = shared.lock().await.alloc_create_gen();
         let repo_id = repo.id;
         let result = crate::data::workspace::create_with_app(
@@ -143,6 +148,23 @@ fn start_module_create(
             tokio_util::sync::CancellationToken::new(),
         )
         .await;
+        {
+            let mut g = shared.lock().await;
+            g.module_creates.remove(&pending);
+            // Say why every failed create failed. Reconcile only reports
+            // one with no row, and judges that by name, so it can't tell
+            // this attempt from another with the same name.
+            match &result {
+                Ok(_) | Err(crate::error::Error::Cancelled) => {}
+                Err(e) => g.set_module_notice(format!(
+                    "couldn't create workspace '{final_name}': {}",
+                    match e {
+                        crate::error::Error::UserInput(msg) => msg.clone(),
+                        other => other.to_string(),
+                    }
+                )),
+            }
+        }
         if let (Ok(created), Some(prompt)) = (&result, prompt.as_deref()) {
             let mut g = shared.lock().await;
             let ws = created.workspace.id;
@@ -265,6 +287,34 @@ mod tests {
             g.selected_target() == Some(SelectionTarget::Workspace(ws.id))
         })
         .await;
+    }
+
+    #[tokio::test(flavor = "multi_thread", worker_threads = 2)]
+    async fn a_second_create_for_the_same_name_is_refused_while_the_first_runs() {
+        let repo = git_repo();
+        let base = tempfile::tempdir().unwrap();
+        let app = shared_app(repo.path(), base.path()).await;
+        let req = || CreateRequest {
+            name: Some("cs-7".into()),
+            ..Default::default()
+        };
+        {
+            let mut g = app.lock().await;
+            start_module_create(&mut g, &app, "demo", req()).unwrap();
+            let e = start_module_create(&mut g, &app, "demo", req()).unwrap_err();
+            assert!(e.contains("already being created"), "{e}");
+        }
+        wait_until(&app, |g| g.module_creates.is_empty()).await;
+        let g = app.lock().await;
+        let n = g
+            .store
+            .workspaces(g.repos[0].id)
+            .unwrap()
+            .iter()
+            .filter(|w| w.name == "cs-7")
+            .count();
+        assert_eq!(n, 1);
+        assert!(g.module_notice(0).is_none(), "{:?}", g.module_notice);
     }
 
     #[tokio::test(flavor = "multi_thread", worker_threads = 2)]

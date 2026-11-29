@@ -781,6 +781,8 @@ mod tests {
 
     #[test]
     fn exec_runs_in_the_worktree_and_only_inside_render() {
+        // Serialize against tests that point PATH elsewhere (EnvGuard holds ENV_LOCK).
+        let _env = crate::test_support::EnvGuard::new();
         let e = Runtime::load("x", "wsx.exec({ 'true' }) return {}").unwrap_err();
         assert!(e.contains("only available inside render"), "{e}");
 
@@ -989,6 +991,8 @@ mod tests {
 
     #[test]
     fn the_todos_example_renders_this_repo() {
+        // Serialize against tests that point PATH elsewhere (EnvGuard holds ENV_LOCK).
+        let _env = crate::test_support::EnvGuard::new();
         let path = Path::new(env!("CARGO_MANIFEST_DIR")).join("docs/examples/modules/todos.lua");
         let (_, rt) = Runtime::load("todos", &std::fs::read_to_string(path).unwrap()).unwrap();
         let body = rt
@@ -1027,6 +1031,8 @@ mod tests {
 
     #[test]
     fn extreme_numbers_are_clamped_not_panics() {
+        // Serialize against tests that point PATH elsewhere (EnvGuard holds ENV_LOCK).
+        let _env = crate::test_support::EnvGuard::new();
         let (def, _) = Runtime::load(
             "n",
             "return { interval = 1e300, render = function() return {} end }",
@@ -1097,6 +1103,8 @@ mod tests {
     #[cfg(unix)]
     #[test]
     fn run_command_returns_when_a_background_child_holds_the_pipes() {
+        // Serialize against tests that point PATH elsewhere (EnvGuard holds ENV_LOCK).
+        let _env = crate::test_support::EnvGuard::new();
         let dir = tempfile::tempdir().unwrap();
         let started = Instant::now();
         let out = run_command(
@@ -1114,6 +1122,8 @@ mod tests {
     #[cfg(unix)]
     #[test]
     fn run_command_returns_output_of_a_quick_program() {
+        // Serialize against tests that point PATH elsewhere (EnvGuard holds ENV_LOCK).
+        let _env = crate::test_support::EnvGuard::new();
         let dir = tempfile::tempdir().unwrap();
         let out = run_command(
             &[
@@ -1134,6 +1144,8 @@ mod tests {
     #[cfg(unix)]
     #[test]
     fn run_command_kills_on_timeout() {
+        // Serialize against tests that point PATH elsewhere (EnvGuard holds ENV_LOCK).
+        let _env = crate::test_support::EnvGuard::new();
         let dir = tempfile::tempdir().unwrap();
         let started = Instant::now();
         let out = run_command(
@@ -1149,6 +1161,8 @@ mod tests {
 
     #[test]
     fn exec_time_does_not_count_against_the_budget() {
+        // Serialize against tests that point PATH elsewhere (EnvGuard holds ENV_LOCK).
+        let _env = crate::test_support::EnvGuard::new();
         let (_, rt) = Runtime::load(
             "x",
             r#"return { render = function()

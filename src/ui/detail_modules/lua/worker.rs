@@ -575,6 +575,11 @@ mod tests {
 
     #[test]
     fn actions_dropped_by_a_reload_are_reported() {
+        // Serialize against tests that point PATH elsewhere (EnvGuard holds
+        // ENV_LOCK). The guard lives to the end of the test, past the event
+        // drain below, which only ends once the worker thread (and its
+        // `sleep`) has exited.
+        let _env = crate::test_support::EnvGuard::new();
         let (tx, rx) = std::sync::mpsc::channel();
         let (_, w) = Worker::start(
             "slow",

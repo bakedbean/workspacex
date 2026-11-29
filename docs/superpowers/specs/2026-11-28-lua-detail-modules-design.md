@@ -23,7 +23,6 @@ packaging (Nix, Homebrew) needs no system library.
 ```lua
 -- ~/.config/wsx/modules/todos.lua
 return {
-  id = "todos",                 -- optional; defaults to the file stem
   title = "TODOS",              -- optional; defaults to the id upper-cased
   description = "TODO comments in the worktree",
   interval = 10,                -- seconds between refreshes (default 5, min 1)
@@ -50,8 +49,12 @@ A style is a space-separated list of words: a theme colour name (`ok`,
 resolved against the current theme at draw time, so a theme switch
 recolours user modules at once without re-running them.
 
-IDs must be lowercase `[a-z0-9_]`. A user module whose id clashes with a
-built-in, or with an earlier user file, is skipped and logged.
+A module's id is its file stem, lowercased, with anything outside
+`[a-z0-9_]` turned into `_` (`ci-status.lua` → `ci_status`). Taking the
+id from the file name, not from the table, means wsx knows it before
+running any Lua and that the filesystem keeps ids unique. A user module
+whose id clashes with a built-in, or with another file's normalised id,
+is skipped and logged.
 
 ## The `ctx` table
 

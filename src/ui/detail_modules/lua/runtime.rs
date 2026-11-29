@@ -510,6 +510,36 @@ mod tests {
         );
     }
 
+    #[test]
+    fn the_shipped_examples_load() {
+        let dir = Path::new(env!("CARGO_MANIFEST_DIR")).join("docs/examples/modules");
+        let mut seen = 0;
+        for entry in std::fs::read_dir(&dir).unwrap() {
+            let path = entry.unwrap().path();
+            let source = std::fs::read_to_string(&path).unwrap();
+            let name = path.file_stem().unwrap().to_string_lossy();
+            let (def, _) =
+                Runtime::load(&name, &source).unwrap_or_else(|e| panic!("{}: {e}", path.display()));
+            assert!(!def.description.is_empty(), "{name} has no description");
+            seen += 1;
+        }
+        assert!(seen >= 2);
+    }
+
+    #[test]
+    fn the_todos_example_renders_this_repo() {
+        let path = Path::new(env!("CARGO_MANIFEST_DIR")).join("docs/examples/modules/todos.lua");
+        let (_, rt) = Runtime::load("todos", &std::fs::read_to_string(path).unwrap()).unwrap();
+        let body = rt
+            .render(&snap_in(Path::new(env!("CARGO_MANIFEST_DIR"))), 40)
+            .unwrap();
+        assert!(!body.is_empty());
+        assert!(
+            texts(&body).iter().all(|l| l.chars().count() <= 40),
+            "{body:?}"
+        );
+    }
+
     #[cfg(unix)]
     #[test]
     fn run_command_kills_on_timeout() {

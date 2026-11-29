@@ -41,7 +41,7 @@ The file returns a table:
 | `render`      | Required. `function(ctx, width)` returning the module's lines                 |
 | `title`       | The heading drawn above the module. Defaults to the id in upper case          |
 | `description` | One line for the layout editor's module menu                                  |
-| `interval`    | Seconds between refreshes. Default 5, minimum 1, maximum 86400 (a day)       |
+| `interval`    | Seconds between refreshes when the dashboard's data hasn't changed. Default 5, minimum 1, maximum 86400 (a day) |
 
 Code at the top level of the file runs once, when the file is loaded, so it can hold state that persists between renders, such as a counter or a cache. It must finish within half a second, and it can't call `wsx.exec`.
 
@@ -100,7 +100,14 @@ Modules get Lua's `string`, `table`, `math`, `utf8` and `coroutine` libraries, a
 
 ## How modules run
 
-Each module loads and runs on its own thread, never in the middle of drawing the screen, so a slow module can't slow the dashboard down. While a file loads, and while the module renders for the first time, the bar shows `…`. When you edit a file, the previous version keeps showing until the new one has loaded. After that it shows the last result until a new one arrives. wsx renders a module again once `interval` has passed, when you select another workspace, and when the column's width changes.
+Each module loads and runs on its own thread, never in the middle of drawing the screen, so a slow module can't slow the dashboard down. While a file loads, and while the module renders for the first time, the bar shows `…`. When you edit a file, the previous version keeps showing until the new one has loaded. After that it shows the last result until a new one arrives. wsx renders a module again:
+
+- once `interval` has passed,
+- when the workspace's dashboard data changes: its status, diff or git counts, commits, PR, recap or processes. This happens at most once a second, so a module showing that data keeps pace with the built-in modules whatever its `interval`,
+- when you select another workspace, and
+- when the column's width changes.
+
+`ctx.ago_secs` changing doesn't count as a data change, or every module would re-render every second. A module that only fetches outside data, such as CI status, still runs on data changes; if its command is costly, cache the result in a variable at the top of the file and only refetch when your own timer says so.
 
 A render that spends more than 2 seconds running Lua is stopped, and so is a file whose top level takes more than half a second. Time spent waiting for `wsx.exec` doesn't count. Each module's Lua may use at most 64 MiB of memory, and a module file may be at most 1 MiB. When a module fails, whether from a Lua error, a timeout or a return value wsx can't read, its body shows the error in the error colour, and wsx tries again at the next refresh. A file that fails to load shows its error too, under the module's id, until you fix the file. Errors are also written to the wsx log.
 

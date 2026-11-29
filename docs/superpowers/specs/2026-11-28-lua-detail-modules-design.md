@@ -105,10 +105,18 @@ files, trusted like their shell config.
 never run Lua. Each user module instead owns a worker thread, and the
 worker owns that module's Lua state.
 
-- `lines(ctx, width)` looks in the module's cache for an entry for this
-  workspace. If there is none, if the width changed, or if the entry is
-  older than `interval`, it posts a request (a `ctx` snapshot plus width)
-  to the worker. A newer request replaces an unread older one, so a
+- `lines(ctx, width)` computes a fingerprint of the dashboard data the
+  snapshot would carry (a hash of status, diff, git counts, commit count
+  and newest hash, PR, recap timestamp and process pids; not
+  `ago_secs`). This allocates nothing, so it's cheap every frame. Then
+  it looks in the module's cache for an entry for this workspace. If
+  there is none, if the width changed, if the entry is older than
+  `interval`, or if the fingerprint differs and the entry is at least
+  `MIN_DATA_REFRESH` (1 s) old, it posts a request (a `ctx` snapshot
+  plus width and fingerprint) to the worker. While a render for the
+  slot is in flight, no new request is posted, so data-triggered renders
+  stay at least a second apart and a module keeps pace with the
+  built-ins without running back to back. A newer request replaces an unread older one, so a
   burst of frames or a quick scroll through workspaces costs one render.
 - It then draws what the cache holds: the entry (even at the old width)
   or `…` while the first render is in flight.

@@ -132,6 +132,12 @@ pub trait DetailModule: Send + Sync {
         ""
     }
 
+    /// Whether the module reads the repo's other workspaces in a
+    /// workspace's bar, which costs a status lookup per workspace to build.
+    fn reads_repo_workspaces(&self) -> bool {
+        false
+    }
+
     /// Which bars the module can render in. The layout editor only
     /// offers a module for bars it fits.
     fn scope(&self) -> ModuleScope {

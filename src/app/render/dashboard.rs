@@ -246,11 +246,17 @@ pub(super) fn draw_dashboard(f: &mut ratatui::Frame, app: &mut App, area: ratatu
                 );
                 // Built inline, not by a helper taking `&App`: the rows
                 // borrow `app.workspaces` while `scroll_offsets` borrows
-                // `app` mutably below.
+                // `app` mutably below. Only for a bar with a module that
+                // reads them: each row's status is a store query.
+                let wants_siblings = detail_cfg.containers().flatten().any(|id| {
+                    app.registry
+                        .get(id)
+                        .is_some_and(|m| m.reads_repo_workspaces())
+                });
                 let repo_workspaces: Vec<crate::ui::detail_modules::RepoWorkspace<'_>> = app
                     .workspaces
                     .iter()
-                    .filter(|(r, _)| r == rid)
+                    .filter(|(r, _)| wants_siblings && r == rid)
                     .map(|(_, w)| crate::ui::detail_modules::RepoWorkspace {
                         workspace: w,
                         status: app.classify_status(w),

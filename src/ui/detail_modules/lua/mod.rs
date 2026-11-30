@@ -37,6 +37,10 @@ pub struct LuaModule {
 }
 
 impl DetailModule for LuaModule {
+    fn reads_repo_workspaces(&self) -> bool {
+        true
+    }
+
     fn actions(&self) -> &[ActionDef] {
         &self.actions
     }

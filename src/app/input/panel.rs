@@ -170,12 +170,19 @@ impl Panel {
             Self::GlobalSettings => {
                 app.modal = Some(Modal::GlobalSettings { selected: 0 });
             }
-            // Edits the selection's repo override when it sets a layout,
+            // On a repo header, edits that repo's own header bar. Else
+            // edits the selection's repo override when it sets a layout,
             // else the global layout; works with nothing selected too.
             Self::DetailBarLayout => {
-                use crate::app::detail_bar_layout::layout_for;
+                use crate::app::detail_bar_layout::{LayoutScope, layout_for, stored_layout};
                 let repo = app.selected_repo();
-                let (scope, rows) = layout_for(app, repo);
+                let (scope, rows) = match app.selected_target() {
+                    Some(crate::app::SelectionTarget::Repo(id)) => {
+                        let scope = LayoutScope::RepoHeader(id);
+                        (scope, stored_layout(app, scope))
+                    }
+                    _ => layout_for(app, repo),
+                };
                 let label = crate::app::detail_bar_layout::scope_label(app, scope);
                 let mut ed = crate::ui::modal::LayoutEditor::new(scope, label, rows);
                 ed.repo = repo

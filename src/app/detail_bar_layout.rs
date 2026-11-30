@@ -14,6 +14,10 @@
 //! `repos.detail_bar_widths`); every other repo shares the global
 //! `detail_bar_height` and `detail_bar_widths` settings. Row and
 //! container edits reshape the widths of the scope they edit.
+//!
+//! A repo header's bar is a third kind of scope ([`LayoutScope::RepoHeader`]):
+//! always the repo's own, with no global layout behind it, stored in
+//! `repos.repo_bar_config` / `repo_bar_height` / `repo_bar_widths`.
 
 use super::App;
 use crate::config::detail_bar_config::{DetailBarConfig, DetailBarOverride};
@@ -29,6 +33,9 @@ pub enum LayoutScope {
     /// A repo whose `detail_bar_config` override sets `rows` (or the
     /// legacy `containers`).
     Repo(RepoId),
+    /// A repo header's own bar (`repos.repo_bar_config`), separate from
+    /// the workspace bar.
+    RepoHeader(RepoId),
 }
 
 /// How a layout edit reshapes the dragged column widths, so a column
@@ -77,11 +84,13 @@ pub(crate) fn scope_of(app: &App, repo: Option<RepoId>) -> LayoutScope {
     }
 }
 
-/// The scope of the bar the dashboard shows: the selected workspace's
-/// repo, or global when no workspace is selected (as
-/// `resolve_dashboard_detail_cfg` resolves the config).
+/// The scope of the bar the dashboard shows: a selected repo header's
+/// own bar, else the selected workspace's repo, or global when no
+/// workspace is selected (as `resolve_dashboard_detail_cfg` resolves the
+/// config).
 pub(crate) fn bar_scope(app: &App) -> LayoutScope {
     let repo = match app.selected_target() {
+        Some(crate::app::SelectionTarget::Repo(id)) => return LayoutScope::RepoHeader(id),
         Some(crate::app::SelectionTarget::Workspace(ws)) => app
             .workspaces
             .iter()
@@ -90,6 +99,14 @@ pub(crate) fn bar_scope(app: &App) -> LayoutScope {
         _ => None,
     };
     scope_of(app, repo)
+}
+
+/// The kind of bar `scope` lays out, for filtering the module menu.
+pub(crate) fn bar_kind(scope: LayoutScope) -> crate::ui::detail_modules::BarKind {
+    match scope {
+        LayoutScope::RepoHeader(_) => crate::ui::detail_modules::BarKind::Repo,
+        LayoutScope::Global | LayoutScope::Repo(_) => crate::ui::detail_modules::BarKind::Workspace,
+    }
 }
 
 /// The layout the editor should open on for `repo` (the selection's
@@ -106,6 +123,10 @@ pub(crate) fn scope_label(app: &App, scope: LayoutScope) -> String {
         LayoutScope::Repo(id) => {
             repo_of(app, id).map_or_else(|| "repo".to_string(), |r| format!("repo {}", r.name))
         }
+        LayoutScope::RepoHeader(id) => repo_of(app, id).map_or_else(
+            || "repo header".to_string(),
+            |r| format!("repo header {}", r.name),
+        ),
     }
 }
 
@@ -118,6 +139,7 @@ pub(crate) fn dragged_height(app: &App, scope: LayoutScope) -> Option<u16> {
     match scope {
         LayoutScope::Global => app.dashboard.detail_height,
         LayoutScope::Repo(id) => repo_of(app, id).and_then(|r| r.detail_bar_height),
+        LayoutScope::RepoHeader(id) => repo_of(app, id).and_then(|r| r.repo_bar_height),
     }
 }
 
@@ -127,6 +149,9 @@ pub(crate) fn dragged_widths(app: &App, scope: LayoutScope) -> Option<Vec<Vec<u1
         LayoutScope::Global => app.dashboard.detail_widths.clone(),
         LayoutScope::Repo(id) => repo_of(app, id)
             .and_then(|r| r.detail_bar_widths.as_deref())
+            .and_then(DetailBarConfig::parse_row_widths),
+        LayoutScope::RepoHeader(id) => repo_of(app, id)
+            .and_then(|r| r.repo_bar_widths.as_deref())
             .and_then(DetailBarConfig::parse_row_widths),
     }
 }
@@ -154,6 +179,15 @@ pub(crate) fn set_dragged_height(
             repo.detail_bar_height = Some(height);
             if persist {
                 app.store.set_repo_detail_bar_height(id, Some(height))?;
+            }
+        }
+        LayoutScope::RepoHeader(id) => {
+            let Some(repo) = app.repos.iter_mut().find(|r| r.id == id) else {
+                return Ok(());
+            };
+            repo.repo_bar_height = Some(height);
+            if persist {
+                app.store.set_repo_bar_height(id, Some(height))?;
             }
         }
     }
@@ -193,6 +227,16 @@ pub(crate) fn set_dragged_widths(
                     .set_repo_detail_bar_widths(id, repo.detail_bar_widths.as_deref())?;
             }
         }
+        LayoutScope::RepoHeader(id) => {
+            let Some(repo) = app.repos.iter_mut().find(|r| r.id == id) else {
+                return Ok(());
+            };
+            repo.repo_bar_widths = raw;
+            if persist {
+                app.store
+                    .set_repo_bar_widths(id, repo.repo_bar_widths.as_deref())?;
+            }
+        }
     }
     Ok(())
 }
@@ -214,6 +258,22 @@ pub(crate) fn stored_layout(app: &App, scope: LayoutScope) -> Rows {
         }
         LayoutScope::Global => {
             crate::config::detail_bar_config::resolve_global_only(&app.store).rows
+        }
+        // An empty layout opens as one empty container, so the editor has
+        // somewhere to put the first module.
+        LayoutScope::RepoHeader(id) => {
+            let fresh = app.store.repos().ok();
+            let repos = fresh.as_ref().unwrap_or(&app.repos);
+            let rows = repos
+                .iter()
+                .find(|r| r.id == id)
+                .map(|r| crate::config::detail_bar_config::resolve_repo_bar(r).rows)
+                .unwrap_or_default();
+            if rows.is_empty() {
+                crate::config::detail_bar_config::empty_repo_bar_rows()
+            } else {
+                rows
+            }
         }
     }
 }
@@ -250,6 +310,12 @@ pub(crate) fn save_layout(
                 .and_then(|r| r.detail_bar_config.clone());
             let raw = with_layout::<DetailBarOverride>(stored.as_deref(), &layout, REPO_FIX)?;
             app.store.set_repo_detail_bar_config(id, Some(&raw))?;
+            app.repos = app.store.repos()?;
+        }
+        LayoutScope::RepoHeader(id) => {
+            let stored = repo_of(app, id).and_then(|r| r.repo_bar_config.clone());
+            let raw = with_layout::<DetailBarOverride>(stored.as_deref(), &layout, REPO_BAR_FIX)?;
+            app.store.set_repo_bar_config(id, Some(&raw))?;
             app.repos = app.store.repos()?;
         }
     }
@@ -302,6 +368,8 @@ pub(crate) fn reload_repos(app: &mut App) {
 
 /// Where to repair a repo override the editor can't parse.
 const REPO_FIX: &str = "the repo's detail_bar_config (s on the dashboard)";
+/// Where to repair a repo header bar config the editor can't parse.
+const REPO_BAR_FIX: &str = "the repo's repo_bar_config (s on the dashboard)";
 
 /// A repo override `stored` with its layout (`rows`, `containers`)
 /// removed: `None` when nothing else is left.

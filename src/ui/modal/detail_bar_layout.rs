@@ -83,8 +83,9 @@ pub fn render_detail_bar_layout(
     theme: &Theme,
 ) {
     let hint_rows: u16 = if ed.menu.is_some() { 1 } else { 2 };
+    let kind = crate::app::detail_bar_layout::bar_kind(ed.scope);
     let content_h = match ed.menu {
-        Some(_) => 1 + registry.ids().count(),
+        Some(_) => 1 + registry.ids_for(kind).count().max(1),
         None => ed.rows.iter().map(row_height).sum(),
     };
     let inner = panel_frame(
@@ -132,7 +133,7 @@ pub fn render_detail_bar_layout(
         match (ed.repo.is_some(), ed.scope) {
             (true, LayoutScope::Global) => structure.push(("R", "repo layout")),
             (true, LayoutScope::Repo(_)) => structure.push(("R", "use global")),
-            (false, _) => {}
+            (_, LayoutScope::RepoHeader(_)) | (false, _) => {}
         }
         vec![
             crate::ui::drawer::hint_line(MODULE_HINTS, theme),
@@ -240,7 +241,8 @@ fn row_lines(
     lines
 }
 
-/// Every registered module, marked by where it sits.
+/// Every registered module that fits the bar being edited, marked by
+/// where it sits.
 fn menu_lines(
     ed: &LayoutEditor,
     sel: usize,
@@ -265,12 +267,17 @@ fn menu_lines(
         format!("  Modules for container {}", col + 1)
     };
     let mut lines = vec![Line::from(Span::styled(heading, theme.header_style()))];
-    let title_w = registry
-        .modules()
-        .map(|m| m.title().width())
-        .max()
-        .unwrap_or(0);
-    for (i, m) in registry.modules().enumerate() {
+    let kind = crate::app::detail_bar_layout::bar_kind(ed.scope);
+    let fits = || registry.modules().filter(move |m| m.scope().fits(kind));
+    if fits().next().is_none() {
+        lines.push(Line::from(Span::styled(
+            "  No modules fit this bar yet: give a Lua module scope = \"repo\" or \"both\"",
+            theme.dim_style(),
+        )));
+        return lines;
+    }
+    let title_w = fits().map(|m| m.title().width()).max().unwrap_or(0);
+    for (i, m) in fits().enumerate() {
         let placed = crate::config::detail_bar_layout::find(&ed.rows, m.id());
         let (mark, place) = match placed {
             Some((r, c, _)) if (r, c) == (row, col) => ("[x]", String::new()),

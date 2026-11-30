@@ -193,13 +193,7 @@ async fn repo_with_layout_override_edits_that_override() {
     app.store
         .set_repo_detail_bar_config(rid, Some(r#"{"containers": [["processes"]]}"#))
         .unwrap();
-    app.refresh().unwrap();
-    let idx = app
-        .selectable
-        .iter()
-        .position(|t| matches!(t, SelectionTarget::Repo(r) if *r == rid))
-        .unwrap();
-    app.select_index(idx);
+    select_new_workspace(&mut app, rid);
     open(&mut app).await;
     assert_eq!(editor(&app).scope_label, "repo demo");
     press(&mut app, KeyCode::Char('d')).await;
@@ -343,8 +337,35 @@ async fn legacy_containers_open_as_one_row_and_save_as_rows() {
     assert_eq!(v["rows"], serde_json::json!([[["agents"]], [[]]]));
 }
 
-/// An app with one repo `demo`, its header selected.
-fn app_with_repo() -> (App, crate::data::store::RepoId) {
+/// Add a Ready workspace `w` to repo `rid` and select it.
+fn select_new_workspace(app: &mut App, rid: crate::data::store::RepoId) {
+    use crate::data::store::{NewWorkspace, WorkspaceState};
+    let ws = app
+        .store
+        .insert_workspace(&NewWorkspace {
+            repo_id: rid,
+            name: "w",
+            branch: "demo/w",
+            worktree_path: &PathBuf::from("/tmp/wsx-test/w"),
+            yolo: false,
+            agent: crate::pty::session::AgentKind::Claude,
+            shared: false,
+        })
+        .unwrap();
+    app.store
+        .set_workspace_state(ws, WorkspaceState::Ready)
+        .unwrap();
+    app.refresh().unwrap();
+    let idx = app
+        .selectable
+        .iter()
+        .position(|t| *t == SelectionTarget::Workspace(ws))
+        .unwrap();
+    app.select_index(idx);
+}
+
+/// An app with one repo `demo` and its header selected.
+fn app_with_repo_header() -> (App, crate::data::store::RepoId) {
     let mut app = app();
     let rid = app
         .store
@@ -358,6 +379,111 @@ fn app_with_repo() -> (App, crate::data::store::RepoId) {
         .unwrap();
     app.select_index(idx);
     (app, rid)
+}
+
+/// An app with one repo `demo`, a workspace in it selected.
+fn app_with_repo() -> (App, crate::data::store::RepoId) {
+    let (mut app, rid) = app_with_repo_header();
+    select_new_workspace(&mut app, rid);
+    (app, rid)
+}
+
+/// A module for a repo header's bar.
+struct RepoModule;
+impl crate::ui::detail_modules::DetailModule for RepoModule {
+    fn id(&self) -> &str {
+        "repo_mod"
+    }
+    fn title(&self) -> &str {
+        "REPO MOD"
+    }
+    fn scope(&self) -> crate::ui::detail_modules::ModuleScope {
+        crate::ui::detail_modules::ModuleScope::Repo
+    }
+    fn lines(
+        &self,
+        _ctx: &crate::ui::detail_modules::DetailContext<'_>,
+        _width: u16,
+    ) -> Vec<ratatui::text::Line<'static>> {
+        Vec::new()
+    }
+}
+
+#[tokio::test]
+async fn b_on_a_repo_header_edits_its_own_empty_layout() {
+    let (mut app, rid) = app_with_repo_header();
+    app.registry.register(Box::new(RepoModule));
+    open(&mut app).await;
+    assert_eq!(editor(&app).scope_label, "repo header demo");
+    assert_eq!(
+        editor(&app).scope,
+        crate::app::detail_bar_layout::LayoutScope::RepoHeader(rid)
+    );
+    assert_eq!(editor(&app).rows, ids(&[&[]]));
+
+    // The menu offers only modules that fit a repo header: the repo
+    // module is its first (and only) entry.
+    press(&mut app, KeyCode::Char('a')).await;
+    press(&mut app, KeyCode::Enter).await;
+    let repo = app.repos.iter().find(|r| r.id == rid).unwrap();
+    let cfg = crate::config::detail_bar_config::resolve_repo_bar(repo);
+    assert_eq!(cfg.rows, ids(&[&["repo_mod"]]));
+    assert!(cfg.has_body());
+    // Neither the workspace layout nor the repo's override changed.
+    assert_eq!(repo.detail_bar_config, None);
+    assert!(
+        app.store
+            .get_setting("detail_bar_config")
+            .unwrap()
+            .is_none()
+    );
+}
+
+#[tokio::test]
+async fn a_repo_header_layout_has_no_r_toggle_and_resets_to_empty() {
+    let (mut app, rid) = app_with_repo_header();
+    app.registry.register(Box::new(RepoModule));
+    open(&mut app).await;
+    press(&mut app, KeyCode::Char('a')).await;
+    press(&mut app, KeyCode::Enter).await;
+    press(&mut app, KeyCode::Esc).await;
+
+    press(&mut app, KeyCode::Char('R')).await;
+    assert!(
+        editor(&app)
+            .notice
+            .as_deref()
+            .unwrap()
+            .contains("always its own")
+    );
+    assert_eq!(editor(&app).scope_label, "repo header demo");
+
+    press(&mut app, KeyCode::Char('r')).await;
+    assert_eq!(editor(&app).rows, ids(&[&[]]));
+    let repo = app.repos.iter().find(|r| r.id == rid).unwrap();
+    assert!(!crate::config::detail_bar_config::resolve_repo_bar(repo).has_body());
+}
+
+#[tokio::test]
+async fn the_repo_header_menu_says_when_no_module_fits() {
+    let (mut app, _) = app_with_repo_header();
+    open(&mut app).await;
+    press(&mut app, KeyCode::Char('a')).await;
+    let ed = editor(&app).clone();
+    let mut term = ratatui::Terminal::new(ratatui::backend::TestBackend::new(100, 20)).unwrap();
+    term.draw(|f| {
+        crate::ui::modal::render_detail_bar_layout(f, f.area(), &ed, &app.registry, &app.theme);
+    })
+    .unwrap();
+    let text: String = term
+        .backend()
+        .buffer()
+        .content()
+        .iter()
+        .map(|c| c.symbol())
+        .collect();
+    assert!(text.contains("No modules fit this bar yet"), "{text}");
+    assert!(!text.contains("SESSION SUMMARY"), "{text}");
 }
 
 fn repo_rows(app: &App, rid: crate::data::store::RepoId) -> Rows {

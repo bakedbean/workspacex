@@ -14,6 +14,9 @@ use mlua::{Lua, Table};
 use std::path::{Path, PathBuf};
 
 /// What a module renders from (and its actions run with).
+// Built once per render request (seconds apart) and moved to the worker,
+// never stored in bulk, so the size gap between variants doesn't matter.
+#[allow(clippy::large_enum_variant)]
 #[derive(Debug, Clone, PartialEq, Eq)]
 pub enum Snapshot {
     Workspace(WorkspaceSnapshot),

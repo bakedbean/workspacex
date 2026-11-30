@@ -12,10 +12,11 @@
 --   (umask 077; printf 'Authorization: Bearer <key>\n' > ~/.config/wsx/ellocharlie-header)
 --
 -- Needs `curl` and `jq`. Shows open conversations that aren't snoozed,
--- spam or archived, newest message first, each as three wrapped lines:
--- number, company, who started it, the comment count and how long ago it
--- started; the first comment; and the last comment with who wrote it. A
--- conversation whose customer spoke last has its number highlighted.
+-- spam or archived, most recently started first, each as three wrapped
+-- lines with a blank line between conversations: number, company, who
+-- started it, the comment count and how long ago it started; the first
+-- comment; and the last comment with who wrote it. A conversation whose
+-- customer spoke last has its number highlighted.
 
 local API = "https://app.ellocharlie.com/api/v1"
 local APP = "https://app.ellocharlie.com"
@@ -28,7 +29,7 @@ local CONVERSATIONS = [[
   .data
   | map(select((.isArchived | not) and (.isSpam | not)
                and (.snoozedUntil == null or (.snoozedUntil | time) < now)))
-  | sort_by(.lastMessageAt // "") | reverse
+  | sort_by(.createdAt // "") | reverse
   | .[]
   | [
       .id,
@@ -281,7 +282,8 @@ return {
         lines[#lines + 1] = row
       end
     end
-    for _, c in ipairs(convos) do
+    for i, c in ipairs(convos) do
+      if i > 1 then lines[#lines + 1] = "" end
       local d = details[c.id]
       local starter = d and d.starter ~= "" and d.starter or c.visitor
       local head = { { c.num, c.waiting and "attention" or "code" } }

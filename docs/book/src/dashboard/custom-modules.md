@@ -69,7 +69,7 @@ A line given as a table can carry an `id`, a string or number, which makes it se
 
 ## Interactive modules
 
-A module with an `actions` table can take the keyboard. Press `Tab` on the dashboard to focus it (`Tab` visits each interactive module in the bar, then the reply input; a repo header's bar has no reply input, so there `Tab` goes back to the list). While it has focus, its selected line is highlighted, its title lists its keys, `j`/`k` move between lines that have an `id`, and `esc` returns to the workspace list. Other keys do nothing, so a stray letter can't start a dashboard command.
+A module with an `actions` table can take the keyboard. Press `Tab` on the dashboard to focus it (`Tab` visits each interactive module in the bar, then the reply input; a repo header's bar has no reply input, so there `Tab` moves on to the PM pane, or back to the list). While it has focus, its selected line is highlighted, its title lists its keys, `j`/`k` move between lines that have an `id`, and `esc` returns to the workspace list. Other keys do nothing, so a stray letter can't start a dashboard command.
 
 ```lua
 actions = {

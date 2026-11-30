@@ -408,8 +408,15 @@ async fn a_repo_header_bar_takes_focus_and_runs_actions_with_the_repo_ctx() {
         |app| app.handle_module_events(&shared),
     );
 
-    // Past the last module there is no reply input: back to the list.
+    // Past the last module there is no reply input: back to the list,
+    // or on to the PM pane when it shows.
+    fx.app.pm_visible = false;
     fx.key(KeyCode::Tab).await;
     assert!(matches!(fx.app.focus, PaneFocus::Dashboard));
     assert_eq!(fx.app.detail_module_focus, None);
+    fx.app.pm_visible = true;
+    fx.key(KeyCode::Tab).await;
+    assert!(matches!(fx.app.focus, PaneFocus::DetailModule));
+    fx.key(KeyCode::Tab).await;
+    assert!(matches!(fx.app.focus, PaneFocus::ProjectManager));
 }

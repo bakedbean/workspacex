@@ -1,7 +1,7 @@
 //! Keyboard focus on interactive detail bar modules: Lua modules with
 //! an `actions` table. Tab moves focus through them between the
 //! workspace list and the reply input (a repo header's bar has no reply
-//! input, so there Tab goes back to the list); while one has focus, keys
+//! input, so there Tab goes on to the PM pane, or back to the list); while one has focus, keys
 //! move its cursor over selectable lines and run its actions.
 //!
 //! See `docs/superpowers/specs/2026-11-29-lua-module-actions-design.md`.
@@ -151,9 +151,12 @@ pub(crate) fn handle_key(app: &mut App, k: KeyEvent) -> bool {
             if !app.focus_module_after(Some(&id)) {
                 app.detail_module_focus = None;
                 // Past the last module: the reply input, which only the
-                // workspace bar has.
+                // workspace bar has; from a repo header's bar, on to the PM
+                // pane as Tab on the header goes without a bar, else back
+                // to the list.
                 app.focus = match target {
                     BarTarget::Workspace(_) => PaneFocus::DetailBarReply,
+                    BarTarget::Repo(_) if app.pm_visible => PaneFocus::ProjectManager,
                     BarTarget::Repo(_) => PaneFocus::Dashboard,
                 };
             }

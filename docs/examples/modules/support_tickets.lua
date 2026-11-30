@@ -12,17 +12,19 @@
 --   (umask 077; printf 'Authorization: Bearer <key>\n' > ~/.config/wsx/ellocharlie-header)
 --
 -- Needs `curl` and `jq`. Shows open conversations that aren't snoozed,
--- spam or archived, most recently started first, each as three wrapped
--- lines with a blank line between conversations: number, company, who
--- started it, the comment count, when it started and who it's assigned to;
--- the first comment; and the last comment with who wrote it. A conversation
--- whose customer spoke last has its number highlighted.
+-- spam or archived, most recently started first, under two headers that
+-- always show with their counts: "My Conversations" (assigned to the API
+-- key's user) and "Open Conversations" (all the rest). Each shows as three
+-- wrapped lines with a blank line between conversations: number, company,
+-- who started it, the comment count, when it started and who it's assigned
+-- to; the first comment; and the last comment with who wrote it. A
+-- conversation whose customer spoke last has its number highlighted.
 
 local API = "https://app.ellocharlie.com/api/v1"
 local APP = "https://app.ellocharlie.com"
 local HEADER = (os.getenv("HOME") or "") .. "/.config/wsx/ellocharlie-header"
 local EVERY = 120 -- seconds between fetches (the API allows 100 a minute)
-local SHOWN = 20 -- conversations listed
+local SHOWN = 20 -- conversations listed under "Open Conversations"; yours are all shown
 
 local CONVERSATIONS = [[
   def time: sub("\\.[0-9]+"; "") | fromdateiso8601;
@@ -46,7 +48,6 @@ local CONVERSATIONS = [[
     ]
   | @tsv
 ]]
-
 -- One conversation's comments, summarized: count, who started it, the
 -- first comment, and the last comment's author, sender type and text.
 -- Comments are capped so a parallel job's line stays one atomic write.
@@ -73,12 +74,13 @@ local MESSAGES = [[
 ]]
 local TRANSCRIPT_MAX = 8000 -- bytes kept from the end of a transcript
 
-local convos, by_id, fetched_at, err = {}, {}, 0, nil
+local mine, others, others_total, by_id, fetched_at, err = {}, {}, 0, {}, 0, nil
 local details = {} -- id -> comment summary, kept while lastMessageAt holds
 local pending, loaded = false, false
 local opener -- "open" on macOS, "xdg-open" elsewhere; set on first use
 local names = {} -- user id -> name, for assignees
 local workspace -- the ElloCharlie workspace's address, from /me
+local me -- the API key's user id, from /me
 
 -- GET `path` and run `filter` over it; returns jq's output or nil and an
 -- error. Not `curl | jq`: without pipefail a failed curl would look like
@@ -97,11 +99,20 @@ end
 -- Where a conversation opens in the browser, as the ElloCharlie app links
 -- it. The path needs the workspace's address: the app redirects a bare
 -- /helpdesk there and drops the query on the way.
+-- Look up the workspace address and the key's user once. On failure both
+-- stay nil and the next caller tries again.
+local function whoami()
+  if workspace and me then return end
+  local out = get("/me", '[.data.workspace.slug // "", .data.user.id // ""] | @tsv')
+  local line = out and out:match("[^\n]+")
+  if not line then return end
+  local slug, user = line:match("^([^\t]*)\t([^\t]*)$")
+  if slug and slug ~= "" then workspace = slug end
+  if user and user ~= "" then me = user end
+end
+
 local function link(id)
-  if not workspace then
-    local out = get("/me", ".data.workspace.slug // empty")
-    workspace = out and out:match("[^\n]+")
-  end
+  whoami()
   if not workspace then return nil end
   return APP .. "/" .. workspace .. "/helpdesk?conversation=" .. id
 end
@@ -166,16 +177,21 @@ end
 local function fetch()
   local out, e = get("/conversations?status=open&limit=200", CONVERSATIONS)
   if not out then return nil, e end
-  local list, index, stale, stamps, unknown = {}, {}, {}, {}, false
+  whoami()
+  local yours, rest, index, stale, stamps, unknown = {}, {}, {}, {}, {}, false
+  local total = 0 -- all of the rest, including those past SHOWN
   for line in out:gmatch("[^\n]+") do
     local id, num, company, visitor, waiting, stamp, age, assignee, ai, subject = fields(line, 10)
-    if id and id ~= "" and #list < SHOWN then
+    local is_mine = me ~= nil and assignee == me
+    if id and id ~= "" and not is_mine then total = total + 1 end
+    if id and id ~= "" and (is_mine or #rest < SHOWN) then
       local c = {
         id = id, num = num, company = company, visitor = visitor,
         waiting = waiting ~= "", subject = subject, age = tonumber(age), stamp = stamp,
-        assignee = assignee, ai = ai ~= "",
+        assignee = assignee, ai = ai ~= "", mine = is_mine,
       }
       if assignee ~= "" and names[assignee] == nil then unknown = true end
+      local list = is_mine and yours or rest
       list[#list + 1] = c
       index[id] = c
       stamps[id] = stamp
@@ -188,12 +204,12 @@ local function fetch()
   fetch_details(stale, stamps)
   if unknown then
     local assignees = {}
-    for _, c in ipairs(list) do
+    for _, c in pairs(index) do
       if c.assignee ~= "" then assignees[#assignees + 1] = c.assignee end
     end
     fetch_names(assignees)
   end
-  return list, index
+  return yours, rest, index, total
 end
 
 local function len(text) return utf8.len(text) or #text end
@@ -319,12 +335,12 @@ return {
     if pending then
       pending = false
       fetched_at = os.time()
-      local list, index = fetch()
+      local yours, rest, index, total = fetch()
       loaded = true
-      if list then
-        convos, by_id, err = list, index, nil
+      if yours then
+        mine, others, others_total, by_id, err = yours, rest, total, index, nil
       else
-        err = index
+        err = rest
       end
     elseif os.time() - fetched_at >= EVERY then
       pending = true
@@ -344,40 +360,54 @@ return {
         lines[#lines + 1] = row
       end
     end
-    for i, c in ipairs(convos) do
-      if i > 1 then lines[#lines + 1] = "" end
-      -- A summary from before the last message is stale: its fetch failed,
-      -- and it's kept only to compare stamps on the next refresh.
-      local d = details[c.id]
-      if d and d.stamp ~= c.stamp then d = nil end
-      local starter = d and d.starter ~= "" and d.starter or c.visitor
-      local head = { { c.num, c.waiting and "attention" or "code" } }
-      if c.company ~= "" then head[#head + 1] = { " " .. c.company, "header" } end
-      if starter ~= "" and starter ~= c.company then
-        head[#head + 1] = { " " .. starter, "thinking" }
-      end
-      if d then head[#head + 1] = { " · " .. pluralize_comments(d.count), "dim" } end
-      if c.age then head[#head + 1] = { " · started " .. ago(c.age), "dim" } end
-      if c.assignee ~= "" then
-        head[#head + 1] = { " · assigned to " .. (names[c.assignee] or "a former teammate"), "path" }
-      elseif c.ai then
-        head[#head + 1] = { " · assigned to AI", "path" }
-      else
-        head[#head + 1] = { " · unassigned", "warn" }
-      end
-      add(wrap(head, width, "", "  "), c.id)
-
-      if d then
-        add(wrap({ { "▸ ", "dim" }, { d.first } }, width, "  ", "    ", COMMENT_ROWS))
-        if d.count > 1 then
-          add(wrap({ { "◂ ", "dim" }, { d.last_who .. ":", d.last_visitor and "attention" or "thinking" },
-            { " " .. d.last } }, width, "  ", "    ", COMMENT_ROWS))
+    -- A count past what's listed reads "20 of 37".
+    local function section(title, shown, total)
+      if #lines > 0 then lines[#lines + 1] = "" end
+      local count = total > shown and shown .. " of " .. total or tostring(total)
+      lines[#lines + 1] = { { fit(title .. " (" .. count .. ")", width), "header" } }
+    end
+    local function show(list)
+      for i, c in ipairs(list) do
+        if i > 1 then lines[#lines + 1] = "" end
+        -- A summary from before the last message is stale: its fetch failed,
+        -- and it's kept only to compare stamps on the next refresh.
+        local d = details[c.id]
+        if d and d.stamp ~= c.stamp then d = nil end
+        local starter = d and d.starter ~= "" and d.starter or c.visitor
+        local head = { { c.num, c.waiting and "attention" or "code" } }
+        if c.company ~= "" then head[#head + 1] = { " " .. c.company, "header" } end
+        if starter ~= "" and starter ~= c.company then
+          head[#head + 1] = { " " .. starter, "thinking" }
         end
-      elseif c.subject ~= "" then
-        add(wrap({ { "▸ ", "dim" }, { c.subject, "dim" } }, width, "  ", "    ", COMMENT_ROWS))
+        if d then head[#head + 1] = { " · " .. pluralize_comments(d.count), "dim" } end
+        if c.age then head[#head + 1] = { " · started " .. ago(c.age), "dim" } end
+        if c.mine then
+          head[#head + 1] = { " · assigned to you", "path" }
+        elseif c.assignee ~= "" then
+          head[#head + 1] = { " · assigned to " .. (names[c.assignee] or "a former teammate"), "path" }
+        elseif c.ai then
+          head[#head + 1] = { " · assigned to AI", "path" }
+        else
+          head[#head + 1] = { " · unassigned", "warn" }
+        end
+        add(wrap(head, width, "", "  "), c.id)
+
+        if d then
+          add(wrap({ { "▸ ", "dim" }, { d.first } }, width, "  ", "    ", COMMENT_ROWS))
+          if d.count > 1 then
+            add(wrap({ { "◂ ", "dim" }, { d.last_who .. ":", d.last_visitor and "attention" or "thinking" },
+              { " " .. d.last } }, width, "  ", "    ", COMMENT_ROWS))
+          end
+        elseif c.subject ~= "" then
+          add(wrap({ { "▸ ", "dim" }, { c.subject, "dim" } }, width, "  ", "    ", COMMENT_ROWS))
+        end
       end
     end
-    if #lines == 0 then lines[1] = { { fit("no open conversations", width), "ok" } } end
+
+    section("My Conversations", #mine, #mine)
+    show(mine)
+    section("Open Conversations", #others, others_total)
+    show(others)
     return lines
   end,
 

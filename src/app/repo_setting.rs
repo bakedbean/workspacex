@@ -13,10 +13,12 @@ pub enum RepoSettingField {
     PinnedCommands,
     RelatedRepos,
     DetailBarConfig,
+    /// The repo header's own detail bar (`repos.repo_bar_config`).
+    RepoBarConfig,
 }
 
 impl RepoSettingField {
-    pub const ALL: [Self; 9] = [
+    pub const ALL: [Self; 10] = [
         Self::RepoName,
         Self::BranchPrefix,
         Self::BaseBranch,
@@ -26,6 +28,7 @@ impl RepoSettingField {
         Self::PinnedCommands,
         Self::RelatedRepos,
         Self::DetailBarConfig,
+        Self::RepoBarConfig,
     ];
 
     pub fn label(self) -> &'static str {
@@ -39,6 +42,7 @@ impl RepoSettingField {
             Self::PinnedCommands => "pinned_commands",
             Self::RelatedRepos => "related_repos",
             Self::DetailBarConfig => "detail_bar_config",
+            Self::RepoBarConfig => "repo_bar_config",
         }
     }
 }
@@ -112,6 +116,31 @@ pub(crate) fn apply_repo_setting(
                 // forget the sizes dragged for the layout it had, so a
                 // layout written later starts with automatic sizes.
                 app.store.set_repo_detail_bar(repo_id, value, None, None)
+            }
+        }
+        RepoSettingField::RepoBarConfig => {
+            // Same shape as detail_bar_config; every field optional.
+            let has_layout = if trimmed.is_empty() {
+                false
+            } else {
+                match serde_json::from_str::<crate::config::detail_bar_config::DetailBarOverride>(
+                    trimmed,
+                ) {
+                    Ok(ovr) => ovr.rows.is_some(),
+                    Err(e) => {
+                        return Err(crate::error::Error::UserInput(format!(
+                            "repo_bar_config is not valid JSON: {e}"
+                        )));
+                    }
+                }
+            };
+            let value = (!trimmed.is_empty()).then_some(trimmed);
+            if has_layout {
+                app.store.set_repo_bar_config(repo_id, value)
+            } else {
+                // No layout, no bar: forget the sizes dragged for the one
+                // it had.
+                app.store.set_repo_bar(repo_id, value, None, None)
             }
         }
     }

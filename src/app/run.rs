@@ -214,6 +214,13 @@ fn repo_edit_seed(
                 .unwrap_or_else(|| "{}\n".to_string());
             (raw, "json")
         }
+        RepoSettingField::RepoBarConfig => {
+            let raw = repo
+                .repo_bar_config
+                .clone()
+                .unwrap_or_else(|| "{}\n".to_string());
+            (raw, "json")
+        }
     }
 }
 

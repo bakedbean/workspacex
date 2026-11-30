@@ -726,6 +726,41 @@ mod tests {
     }
 
     #[test]
+    fn the_repo_bar_drawer_field_validates_and_forgets_sizes_without_a_layout() {
+        use crate::app::RepoSettingField::RepoBarConfig as Field;
+        use crate::app::repo_setting::apply_repo_setting;
+        let (mut app, rid) = app();
+        let load = |app: &App| {
+            let repos = app.store.repos().unwrap();
+            repos.into_iter().find(|r| r.id == rid).unwrap()
+        };
+        apply_repo_setting(&mut app, rid, Field, r#"{"containers": [["m"], []]}"#).unwrap();
+        app.refresh().unwrap();
+        let scope = LayoutScope::RepoHeader(rid);
+        set_dragged_height(&mut app, scope, 12, true).unwrap();
+        set_dragged_widths(&mut app, scope, vec![vec![2, 1]], true).unwrap();
+        assert_eq!(load(&app).repo_bar_height, Some(12));
+        // The workspace bar's columns are untouched.
+        assert_eq!(load(&app).detail_bar_config, None);
+        assert_eq!(load(&app).detail_bar_height, None);
+
+        let err = apply_repo_setting(&mut app, rid, Field, "{not json").unwrap_err();
+        assert!(err.to_string().contains("repo_bar_config"), "{err}");
+        assert_eq!(load(&app).repo_bar_height, Some(12));
+
+        apply_repo_setting(&mut app, rid, Field, r#"{"bottom_rule": false}"#).unwrap();
+        let r = load(&app);
+        assert_eq!(
+            r.repo_bar_config.as_deref(),
+            Some(r#"{"bottom_rule": false}"#)
+        );
+        assert_eq!((r.repo_bar_height, r.repo_bar_widths), (None, None));
+
+        apply_repo_setting(&mut app, rid, Field, "").unwrap();
+        assert_eq!(load(&app).repo_bar_config, None);
+    }
+
+    #[test]
     fn the_drawer_forgets_sizes_when_the_layout_goes() {
         use crate::app::RepoSettingField::DetailBarConfig as Field;
         use crate::app::repo_setting::apply_repo_setting;

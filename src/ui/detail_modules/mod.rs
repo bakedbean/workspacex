@@ -1,5 +1,6 @@
 //! Detail-bar modules. Pluggable units that render into a container
-//! slot in the workspace detail bar. The host (chrome layer in
+//! slot in a detail bar: the workspace bar, or a repo header's bar. A
+//! module's [`ModuleScope`] says which bars it can render in. The host (chrome layer in
 //! `src/ui/dashboard/detail.rs`) iterates over configured container
 //! IDs, looks each up in the `Registry`, and dispatches `render`.
 //!
@@ -45,6 +46,74 @@ pub struct DetailContext<'a> {
     pub theme: &'a Theme,
 }
 
+/// The kind of bar a module renders in.
+#[derive(Debug, Clone, Copy, PartialEq, Eq, Hash)]
+pub enum BarKind {
+    /// The bar under a selected workspace.
+    Workspace,
+    /// The bar under a selected repo header.
+    Repo,
+}
+
+/// Which bars a module can render in.
+#[derive(Debug, Clone, Copy, PartialEq, Eq, Default)]
+pub enum ModuleScope {
+    /// Only the workspace bar: every built-in, and a Lua module that
+    /// doesn't say otherwise.
+    #[default]
+    Workspace,
+    /// Only a repo header's bar.
+    Repo,
+    /// Either bar.
+    Both,
+}
+
+impl ModuleScope {
+    /// Whether a module of this scope can render in a `bar` bar.
+    pub fn fits(self, bar: BarKind) -> bool {
+        matches!(
+            (self, bar),
+            (Self::Both, _) | (Self::Workspace, BarKind::Workspace) | (Self::Repo, BarKind::Repo)
+        )
+    }
+}
+
+/// What a bar is showing: a workspace, or a repo (its header). Keys a
+/// module's per-subject state: render caches, selectable lines, actions.
+#[derive(Debug, Clone, Copy, PartialEq, Eq, Hash)]
+pub enum BarTarget {
+    Workspace(crate::data::store::WorkspaceId),
+    Repo(crate::data::store::RepoId),
+}
+
+impl BarTarget {
+    pub fn kind(self) -> BarKind {
+        match self {
+            Self::Workspace(_) => BarKind::Workspace,
+            Self::Repo(_) => BarKind::Repo,
+        }
+    }
+}
+
+/// One of the repo's workspaces, as a repo header's bar sees it.
+#[derive(Debug, Clone, Copy)]
+pub struct RepoWorkspace<'a> {
+    pub workspace: &'a Workspace,
+    pub status: Status,
+    pub pr_number: Option<u32>,
+    pub lifecycle: Option<BranchLifecycle>,
+    pub ago_secs: Option<u64>,
+}
+
+/// What a module rendering in a repo header's bar gets: the repo and its
+/// workspaces. Built once per draw, only while a repo header is selected.
+pub struct RepoContext<'a> {
+    pub repo: &'a Repo,
+    /// The repo's workspaces, in dashboard order.
+    pub workspaces: &'a [RepoWorkspace<'a>],
+    pub theme: &'a Theme,
+}
+
 pub trait DetailModule: Send + Sync {
     /// Stable identifier used in config JSON. Lowercase snake_case.
     fn id(&self) -> &str;
@@ -57,6 +126,23 @@ pub trait DetailModule: Send + Sync {
     /// module menu.
     fn description(&self) -> &str {
         ""
+    }
+
+    /// Which bars the module can render in. The layout editor only
+    /// offers a module for bars it fits.
+    fn scope(&self) -> ModuleScope {
+        ModuleScope::Workspace
+    }
+
+    /// The module's lines and selectable `(line index, id)` pairs in a
+    /// repo header's bar. Only called when [`scope`](Self::scope) fits
+    /// [`BarKind::Repo`].
+    fn repo_lines_and_ids(
+        &self,
+        _ctx: &RepoContext<'_>,
+        _width: u16,
+    ) -> (Vec<ratatui::text::Line<'static>>, Vec<(usize, String)>) {
+        (Vec::new(), Vec::new())
     }
 
     /// Produce the module's content lines. The container will paint
@@ -83,21 +169,16 @@ pub trait DetailModule: Send + Sync {
         &[]
     }
 
-    /// The selectable lines of the module's current body for workspace
-    /// `ws`, as `(line index, id)` in line order. Must not block.
-    fn selectable(&self, _ws: crate::data::store::WorkspaceId) -> Vec<(usize, String)> {
+    /// The selectable lines of the module's current body for `target`,
+    /// as `(line index, id)` in line order. Must not block.
+    fn selectable(&self, _target: BarTarget) -> Vec<(usize, String)> {
         Vec::new()
     }
 
     /// Run the action bound to `key` on the line with id `id`. Must not
     /// block: the action runs later, off the UI thread. Refused when `id`
-    /// isn't in the module's current body for `ws`.
-    fn invoke(
-        &self,
-        _ws: crate::data::store::WorkspaceId,
-        _key: lua::ActionKey,
-        _id: &str,
-    ) -> Result<(), String> {
+    /// isn't in the module's current body for `target`.
+    fn invoke(&self, _target: BarTarget, _key: lua::ActionKey, _id: &str) -> Result<(), String> {
         Err("this module has no actions".into())
     }
 }
@@ -172,6 +253,14 @@ impl Registry {
     /// Registered modules, in registration order.
     pub fn modules(&self) -> impl Iterator<Item = &dyn DetailModule> + '_ {
         self.order.iter().filter_map(|id| self.get(id))
+    }
+
+    /// Ids of the modules that fit a `bar` bar, in registration order:
+    /// what the layout editor's menu offers for it.
+    pub fn ids_for(&self, bar: BarKind) -> impl Iterator<Item = &str> + '_ {
+        self.modules()
+            .filter(move |m| m.scope().fits(bar))
+            .map(|m| m.id())
     }
 }
 
@@ -294,6 +383,60 @@ mod tests {
         ) -> Vec<ratatui::text::Line<'static>> {
             Vec::new()
         }
+    }
+
+    struct ScopedModule {
+        id: &'static str,
+        scope: ModuleScope,
+    }
+    impl DetailModule for ScopedModule {
+        fn id(&self) -> &str {
+            self.id
+        }
+        fn title(&self) -> &str {
+            self.id
+        }
+        fn scope(&self) -> ModuleScope {
+            self.scope
+        }
+        fn lines(
+            &self,
+            _ctx: &DetailContext<'_>,
+            _width: u16,
+        ) -> Vec<ratatui::text::Line<'static>> {
+            Vec::new()
+        }
+    }
+
+    #[test]
+    fn scopes_fit_their_bars() {
+        use BarKind::{Repo, Workspace};
+        assert!(ModuleScope::Workspace.fits(Workspace));
+        assert!(!ModuleScope::Workspace.fits(Repo));
+        assert!(ModuleScope::Repo.fits(Repo));
+        assert!(!ModuleScope::Repo.fits(Workspace));
+        assert!(ModuleScope::Both.fits(Repo));
+        assert!(ModuleScope::Both.fits(Workspace));
+    }
+
+    #[test]
+    fn ids_for_lists_the_modules_that_fit_a_bar() {
+        let mut reg = Registry::new();
+        register_builtins(&mut reg);
+        for (id, scope) in [
+            ("r", ModuleScope::Repo),
+            ("b", ModuleScope::Both),
+            ("w", ModuleScope::Workspace),
+        ] {
+            reg.register(Box::new(ScopedModule { id, scope }));
+        }
+        assert_eq!(
+            reg.ids_for(BarKind::Repo).collect::<Vec<_>>(),
+            vec!["r", "b"]
+        );
+        let ws: Vec<_> = reg.ids_for(BarKind::Workspace).collect();
+        assert!(ws.contains(&"session_summary") && ws.contains(&"b") && ws.contains(&"w"));
+        assert!(!ws.contains(&"r"));
     }
 
     #[test]

@@ -8,7 +8,7 @@ mod runtime;
 mod spans;
 mod worker;
 
-use super::{DetailContext, DetailModule, Registry};
+use super::{BarTarget, DetailContext, DetailModule, ModuleScope, Registry, RepoContext};
 use context::Snapshot;
 use ratatui::text::{Line, Span};
 use std::collections::HashMap;
@@ -32,6 +32,7 @@ pub struct LuaModule {
     description: String,
     interval: Duration,
     actions: Vec<ActionDef>,
+    scope: ModuleScope,
     worker: Worker,
 }
 
@@ -39,16 +40,29 @@ impl DetailModule for LuaModule {
     fn actions(&self) -> &[ActionDef] {
         &self.actions
     }
-    fn selectable(&self, ws: crate::data::store::WorkspaceId) -> Vec<(usize, String)> {
-        self.worker.selectable(ws)
+    fn scope(&self) -> ModuleScope {
+        self.scope
     }
-    fn invoke(
+    fn selectable(&self, target: BarTarget) -> Vec<(usize, String)> {
+        self.worker.selectable(target)
+    }
+    fn invoke(&self, target: BarTarget, key: ActionKey, id: &str) -> Result<(), String> {
+        self.worker.invoke(target, key, id)
+    }
+    fn repo_lines_and_ids(
         &self,
-        ws: crate::data::store::WorkspaceId,
-        key: ActionKey,
-        id: &str,
-    ) -> Result<(), String> {
-        self.worker.invoke(ws, key, id)
+        ctx: &RepoContext<'_>,
+        width: u16,
+    ) -> (Vec<Line<'static>>, Vec<(usize, String)>) {
+        let fingerprint = context::repo_fingerprint(ctx);
+        let cached = self.worker.view(
+            BarTarget::Repo(ctx.repo.id),
+            width,
+            fingerprint,
+            self.interval,
+            || Snapshot::from_repo_ctx(ctx),
+        );
+        outcome_lines(cached.map(|c| c.outcome), width, ctx.theme)
     }
     fn id(&self) -> &str {
         &self.id
@@ -72,16 +86,28 @@ impl DetailModule for LuaModule {
         // allocation) and lets a change in the dashboard's data trigger a
         // render before `interval` is up.
         let fingerprint = context::fingerprint(ctx);
-        let cached = self
-            .worker
-            .view(ctx.workspace.id, width, fingerprint, self.interval, || {
-                Snapshot::from_ctx(ctx)
-            });
-        match cached.map(|c| c.outcome) {
-            None => (loading_lines(ctx.theme), Vec::new()),
-            Some(Ok(r)) => (spans::to_lines(&r.body, ctx.theme), r.ids.clone()),
-            Some(Err(msg)) => (error_lines(&msg, width, ctx.theme), Vec::new()),
-        }
+        let cached = self.worker.view(
+            BarTarget::Workspace(ctx.workspace.id),
+            width,
+            fingerprint,
+            self.interval,
+            || Snapshot::from_ctx(ctx),
+        );
+        outcome_lines(cached.map(|c| c.outcome), width, ctx.theme)
+    }
+}
+
+/// A cached render as lines and selectable ids: `…` while the first
+/// render runs, the error when it failed.
+fn outcome_lines(
+    outcome: Option<worker::Outcome>,
+    width: u16,
+    theme: &crate::ui::theme::Theme,
+) -> (Vec<Line<'static>>, Vec<(usize, String)>) {
+    match outcome {
+        None => (loading_lines(theme), Vec::new()),
+        Some(Ok(r)) => (spans::to_lines(&r.body, theme), r.ids.clone()),
+        Some(Err(msg)) => (error_lines(&msg, width, theme), Vec::new()),
     }
 }
 
@@ -121,6 +147,22 @@ impl PlaceholderModule {
 impl DetailModule for PlaceholderModule {
     fn id(&self) -> &str {
         &self.id
+    }
+    /// The file's scope isn't known until it loads; show the placeholder
+    /// (and its load error) in either bar.
+    fn scope(&self) -> ModuleScope {
+        ModuleScope::Both
+    }
+    fn repo_lines_and_ids(
+        &self,
+        ctx: &RepoContext<'_>,
+        width: u16,
+    ) -> (Vec<Line<'static>>, Vec<(usize, String)>) {
+        let lines = match &self.error {
+            None => loading_lines(ctx.theme),
+            Some(e) => error_lines(e, width, ctx.theme),
+        };
+        (lines, Vec::new())
     }
     fn title(&self) -> &str {
         &self.title
@@ -352,6 +394,7 @@ impl UserModules {
                         description: def.description,
                         interval: def.interval,
                         actions: def.actions,
+                        scope: def.scope,
                         worker,
                     })
                 }

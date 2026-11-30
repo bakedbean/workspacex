@@ -146,7 +146,8 @@ pub(crate) fn handle_key(app: &mut App, k: KeyEvent) -> bool {
         app.focus = PaneFocus::Dashboard;
         return true;
     };
-    let lines = module.selectable(ws);
+    let target = crate::ui::detail_modules::BarTarget::Workspace(ws);
+    let lines = module.selectable(target);
     let cur = cursor_index(&lines, app.module_cursor.get(&id).map(String::as_str));
     let last = lines.len().saturating_sub(1);
     let moved = match k.code {
@@ -167,7 +168,7 @@ pub(crate) fn handle_key(app: &mut App, k: KeyEvent) -> bool {
             let Some(i) = cur else {
                 return true;
             };
-            if let Err(e) = module.invoke(ws, key, &lines[i].1) {
+            if let Err(e) = module.invoke(target, key, &lines[i].1) {
                 let msg = format!("{id}: {e}");
                 app.set_module_notice(msg);
             }

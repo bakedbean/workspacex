@@ -5,6 +5,8 @@
 -- the `pr-<number>` one an earlier Enter created. With neither, Enter creates
 -- `pr-<number>`, tagged "review", whose agent gets the PR's description and
 -- changed files as its first prompt. `o` opens the PR in the browser.
+-- Matching is a heuristic: a workspace counts once wsx has seen its PR, and
+-- any `pr-<number>` workspace counts whatever its branch.
 --
 -- Copy to ~/.config/wsx/modules/unreviewed_prs.lua and add "unreviewed_prs"
 -- to a container, in a workspace's bar or a repo header's bar. Needs `gh`,
@@ -36,7 +38,8 @@ local PROMPT = [[
   + "\n\nCheck it out with `gh pr checkout \(.number)`; `gh pr diff \(.number)` shows the diff."
 ]]
 
--- Repo path -> { at, prs, err }. Keyed by repo so the module can sit in
+-- Repo path -> { at, fetched, prs, err }: `at` is the last attempt,
+-- `fetched` when `prs` (and their ages) came in. Keyed by repo so the module can sit in
 -- several repos' bars without showing one repo's PRs in another's.
 local cache = {}
 
@@ -54,7 +57,7 @@ local function workspace_for(ctx, num)
 end
 
 local function fetch()
-  local r = wsx.exec({
+  local ok, r = pcall(wsx.exec, {
     "gh", "pr", "list",
     "--state", "open",
     "--search", SEARCH,
@@ -62,6 +65,7 @@ local function fetch()
     "--json", "number,title,author,createdAt",
     "--jq", ROWS,
   }, { timeout = 20 })
+  if not ok then return nil, "couldn't run gh (is it installed?)" end
   if r.timed_out then return nil, "gh didn't answer in time" end
   if r.code ~= 0 then return nil, (r.stderr:match("[^\n]+") or "gh failed") end
   local prs = {}
@@ -110,16 +114,22 @@ return {
     local key = ctx.repo and ctx.repo.path or ""
     local c = cache[key]
     if not c or os.time() - c.at >= EVERY then
+      local now = os.time()
       local prs, err = fetch()
       -- On a failed fetch, keep showing the last list under the error.
-      c = { at = os.time(), prs = prs or (c and c.prs) or {}, err = err }
+      c = {
+        at = now,
+        fetched = prs and now or (c and c.fetched) or now,
+        prs = prs or (c and c.prs) or {},
+        err = err,
+      }
       cache[key] = c
     end
 
     local lines = {}
     if c.err then lines[#lines + 1] = { { fit(c.err, width), "err" } } end
     -- Ages count from the fetch, so add the time since then.
-    local since = os.time() - c.at
+    local since = os.time() - c.fetched
     for _, pr in ipairs(c.prs) do
       local num = "#" .. pr.num .. " "
       local age = pr.age + since
@@ -159,7 +169,7 @@ return {
         local r = wsx.exec({ "gh", "pr", "view", id, "--json",
           "number,title,author,url,body,headRefName,baseRefName,files,additions,deletions",
           "--jq", PROMPT }, { timeout = 20 })
-        local prompt = r.code == 0 and r.stdout or nil
+        local prompt = r.code == 0 and not r.timed_out and r.stdout or nil
         if not prompt or prompt == "" then
           -- Fall back to what the list knows.
           local pr
@@ -180,7 +190,9 @@ return {
       label = "open",
       run = function(ctx, id)
         local r = wsx.exec({ "gh", "pr", "view", id, "--web" }, { timeout = 15 })
-        if r.code ~= 0 then error(r.stderr:match("[^\n]+") or "gh couldn't open #" .. id) end
+        if r.code ~= 0 or r.timed_out then
+          error(r.stderr:match("[^\n]+") or "gh couldn't open #" .. id)
+        end
       end,
     },
   },

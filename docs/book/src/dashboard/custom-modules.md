@@ -108,7 +108,7 @@ The workspace is created after the action finishes, and is then selected. When t
 
 ### `wsx.open_workspace`
 
-Inside an action, `wsx.open_workspace({ name = ..., repo = ... })` selects a workspace and opens it, as `Enter` on its row does. `repo` defaults to the repo the module rendered for. It happens after the action finishes. A workspace that doesn't exist (by then) shows an error in the footer. An action can open one workspace. To open a workspace if there is one and create it otherwise, look it up in [`ctx.workspaces`](#the-ctx-table) first.
+Inside an action, `wsx.open_workspace({ name = ..., repo = ... })` opens a workspace, as `Enter` on its row does: it attaches to the workspace's agent, starting it if it isn't running, and selects the row when the dashboard lists it. `repo` defaults to the repo the module rendered for. It happens after the action finishes, and not at all if the action fails. A workspace that doesn't exist (by then) shows an error in the footer. An action can open one workspace. To open a workspace if there is one and create it otherwise, look it up in [`ctx.workspaces`](#the-ctx-table) first.
 
 ## The `ctx` table
 
@@ -130,7 +130,7 @@ In a workspace's bar:
 | `ctx.recap`         | `{ goal, state, next }` from `wsx recap set`                                                      |
 | `ctx.procs`         | `{ { pid, command }, ... }`, [tracked processes](process-tracking.md)                             |
 | `ctx.ago_secs`      | Seconds since the workspace's last activity                                                       |
-| `ctx.workspaces`    | All of the repo's workspaces, this one included, as in [a repo header's bar](#in-a-repo-headers-bar) |
+| `ctx.workspaces`    | All of the repo's active (not archived) workspaces, this one included, as in [a repo header's bar](#in-a-repo-headers-bar) |
 
 ### In a repo header's bar
 
@@ -164,7 +164,7 @@ Modules get Lua's `string`, `table`, `math`, `utf8` and `coroutine` libraries, a
 Each module loads and runs on its own thread, never in the middle of drawing the screen, so a slow module can't slow the dashboard down. While a file loads, and while the module renders for the first time, the bar shows `…`. When you edit a file, the previous version keeps showing until the new one has loaded. After that it shows the last result until a new one arrives. wsx renders a module again:
 
 - once `interval` has passed,
-- when the workspace's dashboard data changes: its status, diff or git counts, commits, PR, recap or processes, or the name, branch, status or PR of one of the repo's workspaces. This happens at most once a second, so a module showing that data keeps pace with the built-in modules whatever its `interval`,
+- when the workspace's dashboard data changes: its status, diff or git counts, commits, PR, recap or processes, or one of the repo's workspaces is added or removed, or changes its name, branch, status or PR. This happens at most once a second, so a module showing that data keeps pace with the built-in modules whatever its `interval`,
 - when you select another workspace (or repo header),
 - in a repo header's bar, when one of the repo's workspaces is added or removed, or changes its name, branch, status or PR, and
 - when the column's width changes.

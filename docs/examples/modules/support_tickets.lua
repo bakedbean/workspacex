@@ -104,6 +104,21 @@ end
 -- Fetch the comment summaries of the conversations in `ids`, PARALLEL at
 -- a time, into `details`. A conversation whose fetch fails is left out
 -- and tried again on the next refresh.
+-- Undo jq's @tsv escaping in one field: \\ becomes \, and an escaped tab
+-- or line break becomes a space. One pass, so "\\n" stays a literal \n.
+local TSV_ESCAPES = { ["\\"] = "\\", t = " ", n = " ", r = " " }
+local function unescape(field)
+  return (field:gsub("\\(.)", function(c) return TSV_ESCAPES[c] or "\\" .. c end))
+end
+
+-- Split one @tsv line into `n` unescaped fields, or nil if it has fewer.
+local function fields(line, n)
+  local out = {}
+  for f in (line .. "\t"):gmatch("([^\t]*)\t") do out[#out + 1] = unescape(f) end
+  if #out < n then return nil end
+  return table.unpack(out, 1, n)
+end
+
 local function fetch_details(ids, stamps)
   if #ids == 0 then return end
   local inner = 'out=$(curl -sSf -H @"$1" "$2/conversations/$4/messages") || exit 0; '
@@ -115,8 +130,7 @@ local function fetch_details(ids, stamps)
   local ok, r = pcall(wsx.exec, argv, { timeout = 30 })
   if not ok or r.timed_out and r.stdout == "" then return end
   for line in r.stdout:gmatch("[^\n]+") do
-    local id, count, starter, first, last_who, last_type, last = line:match(
-      "^([^\t]*)\t([^\t]*)\t([^\t]*)\t([^\t]*)\t([^\t]*)\t([^\t]*)\t?(.*)$")
+    local id, count, starter, first, last_who, last_type, last = fields(line, 7)
     if id and stamps[id] then
       details[id] = {
         stamp = stamps[id], count = tonumber(count) or 0, starter = starter, first = first,
@@ -131,12 +145,11 @@ local function fetch()
   if not out then return nil, e end
   local list, index, stale, stamps = {}, {}, {}, {}
   for line in out:gmatch("[^\n]+") do
-    local id, num, company, visitor, waiting, stamp, age, subject = line:match(
-      "^([^\t]*)\t([^\t]*)\t([^\t]*)\t([^\t]*)\t([^\t]*)\t([^\t]*)\t([^\t]*)\t?(.*)$")
+    local id, num, company, visitor, waiting, stamp, age, subject = fields(line, 8)
     if id and id ~= "" and #list < SHOWN then
       local c = {
         id = id, num = num, company = company, visitor = visitor,
-        waiting = waiting ~= "", subject = subject, age = tonumber(age),
+        waiting = waiting ~= "", subject = subject, age = tonumber(age), stamp = stamp,
       }
       list[#list + 1] = c
       index[id] = c
@@ -178,6 +191,11 @@ end
 -- dropped and the last kept row ends in "…". Words wider than a row are
 -- split. Returns rows of spans, ready to use as render lines.
 local function wrap(spans, width, first, rest, max)
+  -- An indent that leaves no room for text would let words run past the
+  -- edge, so drop it when the column is that narrow.
+  width = math.max(width, 1)
+  if len(first) >= width then first = "" end
+  if len(rest) >= width then rest = "" end
   local words, gap = {}, false
   for _, sp in ipairs(spans) do
     local text, pos = sp[1], 1
@@ -282,9 +300,9 @@ return {
 
     local lines = {}
     if pending and not loaded then
-      return { { { "⟳ loading conversations…", "dim" } } }
+      return { { { fit("⟳ loading conversations…", width), "dim" } } }
     end
-    if pending then lines[#lines + 1] = { { "⟳ refreshing…", "dim" } } end
+    if pending then lines[#lines + 1] = { { fit("⟳ refreshing…", width), "dim" } } end
     if err then lines[#lines + 1] = { { fit(err, width), "err" } } end
     local function add(rows, id)
       for i, row in ipairs(rows) do
@@ -296,7 +314,10 @@ return {
     end
     for i, c in ipairs(convos) do
       if i > 1 then lines[#lines + 1] = "" end
+      -- A summary from before the last message is stale: its fetch failed,
+      -- and it's kept only to compare stamps on the next refresh.
       local d = details[c.id]
+      if d and d.stamp ~= c.stamp then d = nil end
       local starter = d and d.starter ~= "" and d.starter or c.visitor
       local head = { { c.num, c.waiting and "attention" or "code" } }
       if c.company ~= "" then head[#head + 1] = { " " .. c.company, "header" } end
@@ -317,7 +338,7 @@ return {
         add(wrap({ { "▸ ", "dim" }, { c.subject, "dim" } }, width, "  ", "    ", COMMENT_ROWS))
       end
     end
-    if #lines == 0 then lines[1] = { { "no open conversations", "ok" } } end
+    if #lines == 0 then lines[1] = { { fit("no open conversations", width), "ok" } } end
     return lines
   end,
 

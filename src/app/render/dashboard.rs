@@ -244,6 +244,21 @@ pub(super) fn draw_dashboard(f: &mut ratatui::Frame, app: &mut App, area: ratatu
                     &mut app.detail_scroll_last_target,
                     Some(crate::ui::detail_modules::BarTarget::Workspace(ws.id)),
                 );
+                // Built inline, not by a helper taking `&App`: the rows
+                // borrow `app.workspaces` while `scroll_offsets` borrows
+                // `app` mutably below.
+                let repo_workspaces: Vec<crate::ui::detail_modules::RepoWorkspace<'_>> = app
+                    .workspaces
+                    .iter()
+                    .filter(|(r, _)| r == rid)
+                    .map(|(_, w)| crate::ui::detail_modules::RepoWorkspace {
+                        workspace: w,
+                        status: app.classify_status(w),
+                        pr_number: app.pr_number.get(&w.id).copied(),
+                        lifecycle: app.pr_lifecycle.get(&w.id).copied(),
+                        ago_secs: workspace_age_secs(app, w.id, now_ms),
+                    })
+                    .collect();
                 let mut inputs = crate::ui::dashboard::detail::DetailInputs {
                     repo,
                     workspace: ws,
@@ -277,6 +292,7 @@ pub(super) fn draw_dashboard(f: &mut ratatui::Frame, app: &mut App, area: ratatu
                     reply_draft: &app.dashboard.reply_draft,
                     reply_focused: matches!(app.focus, crate::ui::PaneFocus::DetailBarReply),
                     events_scanned: app.workspace_events_scanned.contains(&ws.id),
+                    repo_workspaces: &repo_workspaces,
                     config: &detail_cfg,
                     registry: &app.registry,
                     pinned: &pinned,

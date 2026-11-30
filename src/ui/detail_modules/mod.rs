@@ -43,6 +43,9 @@ pub struct DetailContext<'a> {
     pub status: Status,
     pub ago_secs: Option<u64>,
     pub events_scanned: bool,
+    /// All of the repo's workspaces, oldest first, as
+    /// [`RepoContext::workspaces`]. Lua modules see them as `ctx.workspaces`.
+    pub repo_workspaces: &'a [RepoWorkspace<'a>],
     pub theme: &'a Theme,
 }
 
@@ -357,6 +360,7 @@ pub(crate) mod tests_helpers {
             status: Status::Idle,
             ago_secs: None,
             events_scanned: false,
+            repo_workspaces: &[],
             theme,
         }
     }

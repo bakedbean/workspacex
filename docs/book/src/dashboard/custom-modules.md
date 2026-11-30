@@ -126,6 +126,7 @@ In a workspace's bar:
 | `ctx.recap`         | `{ goal, state, next }` from `wsx recap set`                                                      |
 | `ctx.procs`         | `{ { pid, command }, ... }`, [tracked processes](process-tracking.md)                             |
 | `ctx.ago_secs`      | Seconds since the workspace's last activity                                                       |
+| `ctx.workspaces`    | All of the repo's workspaces, this one included, as in [a repo header's bar](#in-a-repo-headers-bar) |
 
 ### In a repo header's bar
 
@@ -158,7 +159,7 @@ Modules get Lua's `string`, `table`, `math`, `utf8` and `coroutine` libraries, a
 Each module loads and runs on its own thread, never in the middle of drawing the screen, so a slow module can't slow the dashboard down. While a file loads, and while the module renders for the first time, the bar shows `…`. When you edit a file, the previous version keeps showing until the new one has loaded. After that it shows the last result until a new one arrives. wsx renders a module again:
 
 - once `interval` has passed,
-- when the workspace's dashboard data changes: its status, diff or git counts, commits, PR, recap or processes. This happens at most once a second, so a module showing that data keeps pace with the built-in modules whatever its `interval`,
+- when the workspace's dashboard data changes: its status, diff or git counts, commits, PR, recap or processes, or the name, branch, status or PR of one of the repo's workspaces. This happens at most once a second, so a module showing that data keeps pace with the built-in modules whatever its `interval`,
 - when you select another workspace (or repo header),
 - in a repo header's bar, when one of the repo's workspaces is added or removed, or changes its name, branch, status or PR, and
 - when the column's width changes.

@@ -13,9 +13,9 @@
 --
 -- Needs `curl` and `jq`. Shows open conversations that aren't snoozed,
 -- spam or archived, newest message first, each as three wrapped lines:
--- number, company, who started it and the comment count; the first
--- comment; and the last comment with who wrote it. A conversation whose
--- customer spoke last has its number highlighted.
+-- number, company, who started it, the comment count and how long ago it
+-- started; the first comment; and the last comment with who wrote it. A
+-- conversation whose customer spoke last has its number highlighted.
 
 local API = "https://app.ellocharlie.com/api/v1"
 local APP = "https://app.ellocharlie.com"
@@ -38,6 +38,7 @@ local CONVERSATIONS = [[
       (if (.lastVisitorMessageAt // "") > (.lastAgentMessageAt // "")
        then "waiting" else "" end),
       (.lastMessageAt // ""),
+      (if .createdAt then (now - (.createdAt | time)) | floor else "" end),
       ((.emailSubject // .lastMessagePreview // "") | gsub("[\t\n\r]+"; " "))
     ]
   | @tsv
@@ -128,12 +129,12 @@ local function fetch()
   if not out then return nil, e end
   local list, index, stale, stamps = {}, {}, {}, {}
   for line in out:gmatch("[^\n]+") do
-    local id, num, company, visitor, waiting, stamp, subject = line:match(
-      "^([^\t]*)\t([^\t]*)\t([^\t]*)\t([^\t]*)\t([^\t]*)\t([^\t]*)\t?(.*)$")
+    local id, num, company, visitor, waiting, stamp, age, subject = line:match(
+      "^([^\t]*)\t([^\t]*)\t([^\t]*)\t([^\t]*)\t([^\t]*)\t([^\t]*)\t([^\t]*)\t?(.*)$")
     if id and id ~= "" and #list < SHOWN then
       local c = {
         id = id, num = num, company = company, visitor = visitor,
-        waiting = waiting ~= "", subject = subject,
+        waiting = waiting ~= "", subject = subject, age = tonumber(age),
       }
       list[#list + 1] = c
       index[id] = c
@@ -149,6 +150,16 @@ local function fetch()
 end
 
 local function len(text) return utf8.len(text) or #text end
+
+-- A compact age: "45s ago", "12m ago", "3h ago", "9d ago", "5w ago".
+local function ago(secs)
+  secs = math.max(0, secs)
+  if secs < 60 then return secs .. "s ago" end
+  if secs < 3600 then return secs // 60 .. "m ago" end
+  if secs < 86400 then return secs // 3600 .. "h ago" end
+  if secs < 86400 * 28 then return secs // 86400 .. "d ago" end
+  return secs // (86400 * 7) .. "w ago"
+end
 
 local function pluralize_comments(n)
   return n .. (n == 1 and " comment" or " comments")
@@ -279,6 +290,7 @@ return {
         head[#head + 1] = { " " .. starter, "thinking" }
       end
       if d then head[#head + 1] = { " · " .. pluralize_comments(d.count), "dim" } end
+      if c.age then head[#head + 1] = { " · started " .. ago(c.age), "dim" } end
       add(wrap(head, width, "", "  "), c.id)
 
       if d then

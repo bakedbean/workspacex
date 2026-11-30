@@ -420,3 +420,82 @@ async fn a_repo_header_bar_takes_focus_and_runs_actions_with_the_repo_ctx() {
     fx.key(KeyCode::Tab).await;
     assert!(matches!(fx.app.focus, PaneFocus::ProjectManager));
 }
+
+const BOTH: &str = r#"
+return {
+  title = "BOTH",
+  scope = "both",
+  interval = 3600,
+  render = function(ctx)
+    local who = ctx.kind == "repo" and ctx.repo.name or ctx.workspace.name
+    return { { id = ctx.kind, "for " .. ctx.kind .. " " .. who } }
+  end,
+  actions = {
+    enter = function(ctx, id) error("ran " .. ctx.kind .. " " .. id) end,
+  },
+}
+"#;
+
+/// A module that fits both bars renders, and acts, for whichever bar it
+/// is in, with separate state for each.
+#[tokio::test(flavor = "multi_thread", worker_threads = 2)]
+async fn a_both_scoped_module_follows_the_bar_it_is_in() {
+    let mut fx = Fixture::new();
+    std::fs::write(fx._dir.path().join("both.lua"), BOTH).unwrap();
+    let modules = fx.app.user_modules.as_mut().unwrap();
+    modules.sync(&mut fx.app.registry);
+    let repo = fx.app.repos[0].id;
+    fx.app
+        .store
+        .set_setting("detail_bar_config", r#"{"containers": [["both"]]}"#)
+        .unwrap();
+    fx.app
+        .store
+        .set_repo_bar_config(repo, Some(r#"{"containers": [["both"]]}"#))
+        .unwrap();
+    fx.app.refresh().unwrap();
+    fx.until(|fx| screen(&fx.term).contains("for workspace alpha"));
+
+    let header = fx
+        .app
+        .selectable
+        .iter()
+        .position(|t| *t == SelectionTarget::Repo(repo))
+        .unwrap();
+    fx.app.select_index(header);
+    fx.until(|fx| screen(&fx.term).contains("for repo repo"));
+    assert!(!screen(&fx.term).contains("for workspace alpha"));
+
+    let shared = std::sync::Arc::new(tokio::sync::Mutex::new(
+        App::new(
+            Store::open_in_memory().unwrap(),
+            PathBuf::from("/tmp/wsx-test"),
+        )
+        .unwrap(),
+    ));
+    fx.key(KeyCode::Tab).await;
+    assert_eq!(fx.app.detail_module_focus.as_deref(), Some("both"));
+    fx.key(KeyCode::Enter).await;
+    fx.until_with(
+        |fx| screen(&fx.term).contains("ran repo repo"),
+        |app| app.handle_module_events(&shared),
+    );
+    fx.key(KeyCode::Esc).await;
+
+    // Back on the workspace, its own render (and action) is used.
+    let ws = fx
+        .app
+        .selectable
+        .iter()
+        .position(|t| matches!(t, SelectionTarget::Workspace(_)))
+        .unwrap();
+    fx.app.select_index(ws);
+    fx.until(|fx| screen(&fx.term).contains("for workspace alpha"));
+    fx.key(KeyCode::Tab).await;
+    assert_eq!(fx.app.detail_module_focus.as_deref(), Some("both"));
+    fx.key(KeyCode::Enter).await;
+    fx.until_with(
+        |fx| screen(&fx.term).contains("ran workspace workspace"),
+        |app| app.handle_module_events(&shared),
+    );
+}

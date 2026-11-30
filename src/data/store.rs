@@ -950,6 +950,74 @@ mod tests {
     }
 
     #[test]
+    fn migrate_v34_upgrades_a_v33_store_and_keeps_its_repos() {
+        let store = Store::open_in_memory().unwrap();
+        let id = store.add_repo(Path::new("/some/repo"), "demo", "").unwrap();
+        store
+            .set_repo_detail_bar(
+                id,
+                Some(r#"{"containers":[["git"]]}"#),
+                Some(11),
+                Some("2,1"),
+            )
+            .unwrap();
+        store.set_setting("detail_bar_height", "9").unwrap();
+        // Back to a v33 store: none of the repo-header columns yet.
+        for col in ["repo_bar_config", "repo_bar_height", "repo_bar_widths"] {
+            store
+                .conn()
+                .execute(&format!("ALTER TABLE repos DROP COLUMN {col}"), [])
+                .unwrap();
+        }
+        store.remigrate_from(33).unwrap();
+        let repo = store
+            .repos()
+            .unwrap()
+            .into_iter()
+            .find(|r| r.id == id)
+            .unwrap();
+        assert_eq!(
+            repo.detail_bar_config.as_deref(),
+            Some(r#"{"containers":[["git"]]}"#)
+        );
+        assert_eq!(repo.detail_bar_height, Some(11));
+        assert_eq!(repo.detail_bar_widths.as_deref(), Some("2,1"));
+        assert_eq!(repo.repo_bar_config, None);
+        assert_eq!(repo.repo_bar_height, None);
+        assert_eq!(repo.repo_bar_widths, None);
+        assert_eq!(
+            store.get_setting("detail_bar_height").unwrap().as_deref(),
+            Some("9")
+        );
+
+        // A step that stopped after adding some columns completes on rerun.
+        store
+            .conn()
+            .execute("ALTER TABLE repos DROP COLUMN repo_bar_widths", [])
+            .unwrap();
+        store.set_repo_bar_height(id, Some(7)).unwrap();
+        store.remigrate_from(33).unwrap();
+        for col in ["repo_bar_config", "repo_bar_height", "repo_bar_widths"] {
+            let n: i64 = store
+                .conn()
+                .query_row(
+                    "SELECT count(*) FROM pragma_table_info('repos') WHERE name = ?1",
+                    [col],
+                    |r| r.get(0),
+                )
+                .unwrap();
+            assert_eq!(n, 1, "{col} must exist exactly once");
+        }
+        let repo = store
+            .repos()
+            .unwrap()
+            .into_iter()
+            .find(|r| r.id == id)
+            .unwrap();
+        assert_eq!(repo.repo_bar_height, Some(7));
+    }
+
+    #[test]
     fn activity_bucket_round_trip_and_prune() {
         let store = Store::open_in_memory().unwrap();
         store.set_activity_bucket(100, 3).unwrap();

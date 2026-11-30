@@ -30,7 +30,7 @@ Then press `b`, then `a`, pick **BRANCH AGE**, and press `Enter`.
 
 The module's id is its file name without `.lua`, lowercased, with characters other than letters, digits and `_` turned into `_`. So `ci-status.lua` has the id `ci_status`. That's the name the `rows` setting uses. A file whose id matches a built-in module, such as `git.lua`, is skipped. So is a file whose id matches another custom file's: if `ci-status.lua` and `ci_status.lua` both exist, the one that sorts first by name (`ci-status.lua`) wins. The skipped file is picked up as soon as the id frees up. Skipped files are noted in the wsx log.
 
-More examples are in [`docs/examples/modules`](https://github.com/bakedbean/workspacex/tree/main/docs/examples/modules): TODO counts per file, GitHub Actions runs for the branch, and support conversations you can start workspaces from.
+More examples are in [`docs/examples/modules`](https://github.com/bakedbean/workspacex/tree/main/docs/examples/modules): TODO counts per file, GitHub Actions runs for the branch, open pull requests nobody has reviewed yet, and support conversations you can start workspaces from.
 
 ## The module table
 

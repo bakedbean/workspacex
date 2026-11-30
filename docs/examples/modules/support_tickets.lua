@@ -72,6 +72,7 @@ local TRANSCRIPT_MAX = 8000 -- bytes kept from the end of a transcript
 
 local convos, by_id, fetched_at, err = {}, {}, 0, nil
 local details = {} -- id -> comment summary, kept while lastMessageAt holds
+local pending, loaded = false, false
 local workspace -- the ElloCharlie workspace's address, from /me
 
 -- GET `path` and run `filter` over it; returns jq's output or nil and an
@@ -259,20 +260,31 @@ return {
   title = "SUPPORT",
   description = "Open ElloCharlie conversations; Enter starts a support workspace",
   scope = "both",
-  interval = EVERY,
+  -- wsx keeps a module's last output on screen while it renders, so a due
+  -- fetch first renders the "refreshing" line and runs on the next tick,
+  -- with that line showing for as long as the fetch takes.
+  interval = 1,
 
   render = function(ctx, width)
-    if os.time() - fetched_at >= EVERY then
+    if pending then
+      pending = false
       fetched_at = os.time()
       local list, index = fetch()
+      loaded = true
       if list then
         convos, by_id, err = list, index, nil
       else
         err = index
       end
+    elseif os.time() - fetched_at >= EVERY then
+      pending = true
     end
 
     local lines = {}
+    if pending and not loaded then
+      return { { { "⟳ loading conversations…", "dim" } } }
+    end
+    if pending then lines[#lines + 1] = { { "⟳ refreshing…", "dim" } } end
     if err then lines[#lines + 1] = { { fit(err, width), "err" } } end
     local function add(rows, id)
       for i, row in ipairs(rows) do

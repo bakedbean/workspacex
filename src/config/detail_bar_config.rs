@@ -8,6 +8,11 @@
 //! as `containers` (the key versions before rows used, so they read it
 //! unchanged) and a stack as `rows`; `rows` wins when both are set.
 //!
+//! A repo header has its own bar, stored apart from the workspace bar
+//! in `repos.repo_bar_config` with the same JSON shape. It has no global
+//! layout to inherit: [`resolve_repo_bar`] starts from an empty layout,
+//! and the bar only shows once a container holds a module.
+//!
 //! See `docs/superpowers/specs/2026-05-25-detail-bar-modules-design.md`.
 
 use crate::data::store::{Repo, Store};
@@ -62,6 +67,10 @@ pub struct DetailBarConfig {
     /// Draw a rule under the reply row, separating the bar from the
     /// dashboard footer below it. Costs one row.
     pub bottom_rule: bool,
+    /// Whether the bar draws the reply row. The workspace bar does; a
+    /// repo header's bar has no agent to reply to. Not stored: set by
+    /// whichever resolver built the config.
+    pub reply_row: bool,
 }
 
 /// The stored shape of [`DetailBarConfig`]: `rows`, or the legacy
@@ -87,6 +96,7 @@ impl From<RawConfig> for DetailBarConfig {
             height: raw.height,
             rows: rows_or_legacy(raw.rows, raw.containers).unwrap_or_else(default_rows),
             bottom_rule: raw.bottom_rule,
+            reply_row: true,
         }
     }
 }
@@ -168,6 +178,7 @@ impl Default for DetailBarConfig {
             height: Height::default(),
             rows: default_rows(),
             bottom_rule: default_bottom_rule(),
+            reply_row: true,
         }
     }
 }
@@ -186,6 +197,9 @@ impl DetailBarConfig {
     /// Number of always-on chrome rows (header + 2 rules + reply).
     pub const CHROME_ROWS: u16 = 4;
 
+    /// The chrome rows of a bar without a reply row (header + 2 rules).
+    pub const CHROME_ROWS_NO_REPLY: u16 = 3;
+
     /// Rows a dragged bar always leaves the workspace list above it.
     pub const LIST_MIN_ROWS: u16 = 10;
 
@@ -197,10 +211,16 @@ impl DetailBarConfig {
     /// Columns a dragged container always keeps.
     pub const CONTAINER_MIN_WIDTH: u16 = 12;
 
-    /// The chrome rows this config draws: `CHROME_ROWS`, plus one for
+    /// The chrome rows this config draws: `CHROME_ROWS` (or
+    /// `CHROME_ROWS_NO_REPLY` without the reply row), plus one for
     /// `bottom_rule`.
     pub fn chrome_rows(&self) -> u16 {
-        Self::CHROME_ROWS + u16::from(self.bottom_rule)
+        let base = if self.reply_row {
+            Self::CHROME_ROWS
+        } else {
+            Self::CHROME_ROWS_NO_REPLY
+        };
+        base + u16::from(self.bottom_rule)
     }
 
     /// True when at least one container is non-empty.
@@ -380,19 +400,35 @@ impl DetailBarConfig {
     /// containers, truncate each row to [`MAX_CONTAINERS`], reset to the
     /// default layout when no row is left. Idempotent.
     pub fn sanitize(&mut self) {
-        self.height.percent = self.height.percent.clamp(5, 80);
-        self.height.min_rows = self.height.min_rows.clamp(4, 40);
-        self.height.max_rows = self.height.max_rows.clamp(4, 60);
-        if self.height.min_rows > self.height.max_rows {
-            std::mem::swap(&mut self.height.min_rows, &mut self.height.max_rows);
-        }
-
+        self.sanitize_sizes();
         self.rows.retain(|r| !r.is_empty());
         if self.rows.is_empty() {
             tracing::warn!("detail_bar_config.rows was empty; using default layout");
             self.rows = default_rows();
             return;
         }
+        self.truncate_rows();
+    }
+
+    /// [`Self::sanitize`] for a repo header's bar: the same clamps, but
+    /// an empty layout stays empty (no bar) rather than taking the
+    /// workspace bar's default modules.
+    pub fn sanitize_repo_bar(&mut self) {
+        self.sanitize_sizes();
+        self.rows.retain(|r| !r.is_empty());
+        self.truncate_rows();
+    }
+
+    fn sanitize_sizes(&mut self) {
+        self.height.percent = self.height.percent.clamp(5, 80);
+        self.height.min_rows = self.height.min_rows.clamp(4, 40);
+        self.height.max_rows = self.height.max_rows.clamp(4, 60);
+        if self.height.min_rows > self.height.max_rows {
+            std::mem::swap(&mut self.height.min_rows, &mut self.height.max_rows);
+        }
+    }
+
+    fn truncate_rows(&mut self) {
         for (i, row) in self.rows.iter_mut().enumerate() {
             if row.len() > MAX_CONTAINERS {
                 tracing::warn!(
@@ -564,6 +600,39 @@ pub fn resolve(repo: &Repo, store: &Store) -> DetailBarConfig {
     cfg
 }
 
+/// The layout a repo header's bar starts from: one empty container, so
+/// the layout editor has somewhere to put the first module. Draws no bar.
+pub fn empty_repo_bar_rows() -> Rows {
+    vec![vec![Vec::new()]]
+}
+
+/// Resolve `repo`'s header bar config from `repos.repo_bar_config` alone
+/// (there is no global repo-header layout). Fields left out take the
+/// workspace bar's defaults, except the layout, which is empty; malformed
+/// JSON logs a warning and reads as unset. The result never draws a reply
+/// row; it has a body (and so a bar) only once a container holds a module.
+pub fn resolve_repo_bar(repo: &Repo) -> DetailBarConfig {
+    let mut cfg = DetailBarConfig {
+        rows: Vec::new(),
+        reply_row: false,
+        ..DetailBarConfig::default()
+    };
+    if let Some(raw) = repo.repo_bar_config.as_deref() {
+        match serde_json::from_str::<DetailBarOverride>(raw) {
+            Ok(ovr) => cfg = cfg.with_override(&ovr),
+            Err(e) => {
+                tracing::warn!(
+                    error = %e,
+                    repo = %repo.name,
+                    "repo_bar_config: parse failed; ignoring"
+                );
+            }
+        }
+    }
+    cfg.sanitize_repo_bar();
+    cfg
+}
+
 #[cfg(test)]
 mod tests {
     use super::*;
@@ -609,6 +678,40 @@ mod tests {
                 vec!["processes".to_string(), "recent_files".to_string()],
             ]]
         );
+    }
+
+    #[test]
+    fn a_repo_without_a_repo_bar_has_no_body() {
+        let repo = test_repo(Some(r#"{"rows":[[["git"]]]}"#));
+        let cfg = resolve_repo_bar(&repo);
+        assert!(cfg.rows.is_empty());
+        assert!(!cfg.has_body());
+        assert!(!cfg.reply_row);
+        assert_eq!(cfg.chrome_rows(), DetailBarConfig::CHROME_ROWS_NO_REPLY + 1);
+    }
+
+    #[test]
+    fn a_repo_bar_reads_only_its_own_column() {
+        let mut repo = test_repo(None);
+        repo.repo_bar_config = Some(r#"{"containers":[["mine"],[]],"bottom_rule":false}"#.into());
+        let cfg = resolve_repo_bar(&repo);
+        assert_eq!(cfg.rows, vec![vec![vec!["mine".to_string()], vec![]]]);
+        assert!(cfg.has_body());
+        assert!(!cfg.bottom_rule);
+        assert_eq!(cfg.chrome_rows(), DetailBarConfig::CHROME_ROWS_NO_REPLY);
+    }
+
+    #[test]
+    fn an_empty_repo_bar_layout_stays_empty() {
+        let mut repo = test_repo(None);
+        repo.repo_bar_config = Some(r#"{"containers":[[]]}"#.into());
+        let cfg = resolve_repo_bar(&repo);
+        assert_eq!(cfg.rows, empty_repo_bar_rows());
+        assert!(!cfg.has_body());
+        repo.repo_bar_config = Some(r#"{"rows":[]}"#.into());
+        assert!(resolve_repo_bar(&repo).rows.is_empty());
+        repo.repo_bar_config = Some("not json".into());
+        assert!(!resolve_repo_bar(&repo).has_body());
     }
 
     #[test]

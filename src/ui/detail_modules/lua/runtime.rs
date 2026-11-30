@@ -1048,6 +1048,38 @@ mod tests {
     }
 
     #[test]
+    fn the_repo_overview_example_renders_a_repo() {
+        use super::super::context::{RepoSnapshot, RepoWorkspaceSnapshot};
+        let root = Path::new(env!("CARGO_MANIFEST_DIR"));
+        let source =
+            std::fs::read_to_string(root.join("docs/examples/modules/repo_overview.lua")).unwrap();
+        let (def, rt) = Runtime::load("repo_overview", &source).unwrap();
+        assert_eq!(def.scope, crate::ui::detail_modules::ModuleScope::Repo);
+        let snap = Snapshot::Repo(RepoSnapshot {
+            repo_name: "wsx".into(),
+            repo_path: root.to_path_buf(),
+            base_branch: Some("main".into()),
+            workspaces: vec![RepoWorkspaceSnapshot {
+                name: "fix-login".into(),
+                branch: "b/fix-login".into(),
+                worktree: root.to_path_buf(),
+                status: "question",
+                pr_number: Some(12),
+                pr_state: Some("open"),
+                ago_secs: None,
+            }],
+        });
+        let rendered = rt.render(&snap, 60).unwrap();
+        let out = texts(&rendered);
+        assert!(
+            out.iter()
+                .any(|l| l.contains("fix-login") && l.contains("#12 open")),
+            "{out:?}"
+        );
+        assert_eq!(rendered.ids.len(), 1);
+    }
+
+    #[test]
     fn the_todos_example_renders_this_repo() {
         let path = Path::new(env!("CARGO_MANIFEST_DIR")).join("docs/examples/modules/todos.lua");
         let (_, rt) = Runtime::load("todos", &std::fs::read_to_string(path).unwrap()).unwrap();

@@ -2,6 +2,8 @@
 
 The detail bar runs along the bottom of the dashboard and shows more about the selected workspace: its recap, recent chat, processes, and changed files. It ends in a reply input, so you can answer an agent without attaching.
 
+A repo header can have a bar of its own too, with its own layout and modules: see [Repo header bars](#repo-header-bars).
+
 ## Layout
 
 The bar's body is one or more rows stacked top to bottom. Each row holds 1–4 equal-width columns, called containers, and each container stacks one or more modules. The default layout is a single row of three containers. Add as many rows as you like; they share the body's height evenly, with a rule between each pair. A row whose containers are all empty takes no space in the bar until you put a module in it. The modules are:
@@ -70,25 +72,41 @@ Press `b` on the dashboard to open the layout editor. It shows the bar's rows on
 | `o` / `O`          | Add a row with one empty container below / above the focused row |
 | `D`                | Delete the focused row and its modules (one row always stays)  |
 | `[` / `]`          | Move the focused row up / down                                 |
-| `r`                | Reset to the default layout                                    |
-| `R`                | Give the selected repo its own layout, or (twice) go back to the global one |
+| `r`                | Reset to the default layout (for a repo header's bar, to empty) |
+| `R`                | Give the selected repo its own layout, or (twice) go back to the global one (not for a repo header's bar) |
 | `esc` / `b`        | Close                                                          |
 
-The module menu lists every module with a description. `[x]` marks the modules already in the focused container, and `in 2` marks a module that sits in another container (`in 1.2`, row 1 container 2, once there's more than one row). Press `enter` to add the highlighted module to the focused container. If it sits in another container, it moves, since a module shows once. If it's already in the focused container, `enter` takes it out. `d` removes it from wherever it sits. The menu stays open so you can add several modules; `esc` goes back to the containers.
+The module menu lists every module that fits the bar you're editing, with a description: the built-in modules are for workspaces only, and a [custom module](custom-modules.md) says which bars it fits with `scope`. `[x]` marks the modules already in the focused container, and `in 2` marks a module that sits in another container (`in 1.2`, row 1 container 2, once there's more than one row). Press `enter` to add the highlighted module to the focused container. If it sits in another container, it moves, since a module shows once. If it's already in the focused container, `enter` takes it out. `d` removes it from wherever it sits. The menu stays open so you can add several modules; `esc` goes back to the containers.
 
-The editor changes the selected repo's own layout when it has one (the title then reads `repo <name>`). Otherwise it changes the global layout, which every repo without its own layout shows. See [Per-repo layouts](#per-repo-layouts) for `R`. The editor rewrites only the layout (a single row under `containers`, several under `rows`), so the other fields stay as you wrote them. If the stored JSON doesn't parse, the editor shows an error instead of saving; fix the JSON with `wsx config edit detail_bar_config` or the repo's `s` drawer.
+With a repo header selected, the editor changes that repo header's bar (the title reads `repo header <name>`); see [Repo header bars](#repo-header-bars). With a workspace selected, the editor changes its repo's own layout when it has one (the title then reads `repo <name>`). Otherwise it changes the global layout, which every repo without its own layout shows. See [Per-repo layouts](#per-repo-layouts) for `R`. The editor rewrites only the layout (a single row under `containers`, several under `rows`), so the other fields stay as you wrote them. If the stored JSON doesn't parse, the editor shows an error instead of saving; fix the JSON with `wsx config edit detail_bar_config` or the repo's `s` drawer.
 
 Adding, deleting, or swapping containers and rows keeps the widths you dragged for the others, in the layout you're editing. `r` also forgets that layout's dragged widths, so the default layout starts evenly split.
 
 ## Per-repo layouts
 
-To give a repo modules of its own, select the repo or one of its workspaces, press `b`, then `R`. The repo gets its own layout, starting as a copy of the global one, and the title changes to `repo <name>`. From then on the editor's changes reach that repo alone, and changes to the global layout no longer reach it.
+To give a repo's workspaces modules of their own, select one of the repo's workspaces, press `b`, then `R`. The repo gets its own layout, starting as a copy of the global one, and the title changes to `repo <name>`. From then on the editor's changes reach that repo alone, and changes to the global layout no longer reach it.
 
 A repo with its own layout also keeps its own dragged sizes: the bar height you drag (the top edge) and the column widths (the lines between containers) are saved on the repo. `R` starts the repo with the global sizes. Repos without their own layout share the global `detail_bar_height` and `detail_bar_widths` settings, so a drag in one reaches them all.
 
 To go back, press `R` in the repo's editor, then `R` again to confirm (any other key cancels). The repo drops its layout and its dragged sizes and shows the global layout again. Other fields of its override, such as `visible`, stay.
 
 A repo that had a layout in its override before this version starts with automatic sizes (it used the global ones before); drag its bar once to set them. Versions of wsx before per-repo sizes ignore them: they show and drag the global sizes for every repo, and pick the repo's own sizes back up after you upgrade again.
+
+Before repo header bars, `b` on a repo header edited the workspace layout. It now edits the repo header's own bar; select a workspace to edit the workspace layout.
+
+## Repo header bars
+
+A repo header has its own bar, separate from the workspace bar: its own layout, its own modules and its own dragged sizes. There is no global repo header layout; every repo starts with an empty one, and a repo header shows no bar until its layout holds a module.
+
+To set one up, select the repo header and press `b`. The editor opens on one empty container (the title reads `repo header <name>`). Every editor key works as it does for the workspace bar, except that `R` does nothing (a repo header's layout is always its own) and `r` empties the layout again, which hides the bar. The module menu lists only modules that fit a repo header. None of the built-in modules do, so the menu stays empty until you add a [custom module](custom-modules.md) with `scope = "repo"` (or `"both"`). [`docs/examples/modules/repo_overview.lua`](https://github.com/bakedbean/workspacex/tree/main/docs/examples/modules) is one to start from: the main checkout's branch and state, and the repo's workspaces.
+
+Once a container holds a module, the bar shows whenever the repo header is selected. Its first row names the repo, counts its workspaces, and shows its base branch; below it are the rows of modules. It has no reply input and no pinned commands, since there's no agent to talk to. A module whose scope doesn't fit the bar (a built-in placed there by hand, say) shows `only for workspaces` instead of its content.
+
+Drag the bar's top edge and the lines between its containers as you would the workspace bar's. The sizes are saved on the repo (`repo_bar_height` and `repo_bar_widths`) and never affect the workspace bar. `Tab` focuses the bar's [interactive modules](custom-modules.md#interactive-modules) in turn and then returns to the list, as there's no reply input to move to. With no interactive module in the bar, `Tab` goes to the PM pane as before. In the [repo focus view](repo-focus.md) the bar doesn't show.
+
+The bar is stored in the repo's `repo_bar_config`, a JSON value shaped like `detail_bar_config` (see [Configuring](#configuring)). To edit it by hand, press `s` on the dashboard, select `repo_bar_config` and press `enter`. Fields you leave out take the workspace bar's defaults, except the layout, which is empty. `d` on the row clears it, which hides the bar and forgets its dragged sizes, and so does saving a value without `containers` or `rows`.
+
+Versions of wsx before repo header bars ignore `repo_bar_config` and its sizes.
 
 ## Replying
 
@@ -158,5 +176,7 @@ wsx config set detail_bar_config '{"visible": false}'
 ## Per-repo override
 
 To change the bar for one repo, press `s` on the dashboard, select `detail_bar_config`, and press `enter`. `$EDITOR` opens on the repo's override. Write only the fields you want to change, for example `{ "visible": false }`. Press `d` on the row to clear the override.
+
+A repo header's own bar is set in the drawer's `repo_bar_config` row instead: see [Repo header bars](#repo-header-bars).
 
 `visible`, `height`, and `bottom_rule` override field by field. `rows` (or `containers`) replaces the global layout; it's what `R` in the editor writes, and a repo whose override sets it has [its own layout](#per-repo-layouts) and dragged sizes. Setting it by hand starts the repo with automatic sizes. Removing it, or clearing the override with `d`, returns the repo to the global layout and sizes and forgets the sizes dragged for its own layout.

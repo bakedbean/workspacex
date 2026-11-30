@@ -400,8 +400,13 @@ mod tests {
     use crate::data::store::WorkspaceId;
     use crate::ui::detail_modules::tests_helpers::stub_context;
 
+    /// The stub workspace, rooted in a directory that exists: an action
+    /// that gets to run `wsx.exec` must be able to start its program
+    /// there (the stub's own `/wt` doesn't exist).
     fn snap() -> Snapshot {
-        Snapshot::from_ctx(&stub_context())
+        let mut s = super::super::context::WorkspaceSnapshot::from_ctx(&stub_context());
+        s.worktree = std::env::temp_dir();
+        Snapshot::Workspace(s)
     }
 
     fn spawn(name: &str, src: &'static str) -> Result<(ModuleDef, Worker), String> {

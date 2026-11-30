@@ -1,7 +1,8 @@
 # Dashboard workspace detail bar — manual test
 
 Verifies the detail bar appears for workspace selections, collapses
-for repo selections, stacks with the project-manager digest pane, and
+for repo selections (unless the repo header has a layout of its own),
+stacks with the project-manager digest pane, and
 accepts an inline reply that lands in the selected workspace's PTY.
 
 ## Setup
@@ -111,3 +112,39 @@ wsx
     widths included. Press `s` on A and open `detail_bar_config`.
     Expected: no `rows` or `containers` key is left (and the override
     is gone if that was all it held).
+
+13. **Repo header shows no bar by default.** Select a repo header.
+    Expected: no detail bar, as before. Press `b`. Expected: the title
+    reads `repo header <name>`, the layout is one empty container, and
+    the second hint line has no `R` entry. Press `a`. Expected: the menu
+    says no modules fit this bar yet, and lists no built-in modules.
+    Press `esc` twice.
+
+14. **Repo header bar with a module.** Copy
+    `docs/examples/modules/repo_overview.lua` to
+    `~/.config/wsx/modules/`. Select repo A's header, press `b`, `a`,
+    then `enter` on REPO. Expected: the bar appears behind the editor,
+    its first row reading `A · N workspaces` (plus `· base <branch>`
+    when A sets one), and REPO showing A's checkout branch and state and
+    A's workspaces. Press `b`. Select one of A's workspaces. Expected:
+    the workspace bar shows its own layout, without REPO. Select B's
+    header. Expected: no bar (B has no layout of its own). Select A's
+    header again. Expected: A's bar is back.
+
+15. **Repo header bar sizes and editor keys.** With A's header bar
+    showing, press `b` and `n` to add a second container, then `esc`.
+    Drag the bar's top edge and the separator between the two
+    containers. Select a workspace in A, then go back to A's header.
+    Expected: A's header bar keeps its dragged height and widths, and
+    the workspace bar's sizes didn't change. Press `b` and `R`.
+    Expected: the notice says a repo header's layout is always its own.
+    Press `r`. Expected: the layout is one empty container again and the
+    bar disappears. Restart wsx after dragging. Expected: sizes persist.
+
+16. **Repo header bar in the drawer.** Press `s` on A and open
+    `repo_bar_config`. Expected: it holds A's layout (`containers` or
+    `rows`). Change it to `{"containers": [["repo_overview"]],
+    "bottom_rule": false}` and save. Expected: A's header bar shows one
+    container and no rule under it. Press `d` on the row. Expected: A's
+    header bar is gone, and `b` on A's header opens on one empty
+    container. `detail_bar_config` is unchanged throughout.

@@ -9,13 +9,13 @@
 use super::context::Snapshot;
 use super::runtime::{ActionKey, CreateRequest, ModuleDef, Runtime};
 use super::spans::Rendered;
-use crate::data::store::WorkspaceId;
+use crate::ui::detail_modules::BarTarget;
 use std::collections::{HashMap, VecDeque};
 use std::sync::mpsc::{Receiver, Sender, TryRecvError};
 use std::sync::{Arc, Condvar, Mutex, MutexGuard};
 use std::time::{Duration, Instant};
 
-/// Workspaces whose last render is kept; the oldest is evicted past it.
+/// Bar targets whose last render is kept; the oldest is evicted past it.
 const MAX_ENTRIES: usize = 32;
 /// Least time between renders triggered by a change in the dashboard's
 /// data (rather than by `interval`), so data that changes every poll
@@ -64,14 +64,14 @@ pub struct Cached {
 }
 
 struct Request {
-    key: WorkspaceId,
+    key: BarTarget,
     width: u16,
     fingerprint: u64,
     snap: Snapshot,
 }
 
 struct ActionRequest {
-    key: WorkspaceId,
+    key: BarTarget,
     action: ActionKey,
     id: String,
     snap: Arc<Snapshot>,
@@ -81,10 +81,10 @@ struct ActionRequest {
 struct State {
     pending: Option<Request>,
     actions: VecDeque<ActionRequest>,
-    in_flight: Option<(WorkspaceId, u16)>,
-    entries: HashMap<WorkspaceId, Entry>,
+    in_flight: Option<(BarTarget, u16)>,
+    entries: HashMap<BarTarget, Entry>,
     /// Entry keys, oldest render first.
-    order: VecDeque<WorkspaceId>,
+    order: VecDeque<BarTarget>,
     closed: bool,
 }
 
@@ -178,7 +178,7 @@ impl Worker {
         Loading { rx, started }
     }
 
-    /// The cached render for workspace `key`, first asking the thread
+    /// The cached render for `key`, first asking the thread
     /// for a new one when there is none at this `width`, when it is older
     /// than `interval`, or when the dashboard data it was rendered from
     /// has changed (`fingerprint` differs) and it is at least
@@ -187,7 +187,7 @@ impl Worker {
     /// outside the lock.
     pub fn view(
         &self,
-        key: WorkspaceId,
+        key: BarTarget,
         width: u16,
         fingerprint: u64,
         interval: Duration,
@@ -240,8 +240,8 @@ impl Worker {
     }
 
     /// The selectable `(line, id)` pairs of the cached render for
-    /// workspace `key`. Never asks for a render.
-    pub fn selectable(&self, key: WorkspaceId) -> Vec<(usize, String)> {
+    /// `key`. Never asks for a render.
+    pub fn selectable(&self, key: BarTarget) -> Vec<(usize, String)> {
         let st = lock(&self.shared);
         match st.entries.get(&key).map(|e| &e.outcome) {
             Some(Ok(r)) => r.ids.clone(),
@@ -249,11 +249,11 @@ impl Worker {
         }
     }
 
-    /// Queue `action` on the line with id `id` for workspace `key`,
-    /// with the snapshot that workspace last rendered from. The id must be
+    /// Queue `action` on the line with id `id` for `key`,
+    /// with the snapshot `key` last rendered from. The id must be
     /// in that same render: the caller read it under an earlier lock, and
     /// a render may have replaced the entry since.
-    pub fn invoke(&self, key: WorkspaceId, action: ActionKey, id: &str) -> Result<(), String> {
+    pub fn invoke(&self, key: BarTarget, action: ActionKey, id: &str) -> Result<(), String> {
         let mut st = lock(&self.shared);
         let Some(entry) = st.entries.get(&key) else {
             return Err("the module hasn't rendered yet".into());
@@ -301,7 +301,7 @@ fn act(name: &str, rt: &Runtime, shared: &Shared, events: &Sender<ModuleEvent>, 
                 let repo = request
                     .repo
                     .clone()
-                    .unwrap_or_else(|| a.snap.repo_name.clone());
+                    .unwrap_or_else(|| a.snap.repo_name().to_string());
                 let _ = events.send(ModuleEvent::Create {
                     module: name.to_string(),
                     repo,
@@ -397,10 +397,16 @@ fn run(name: &str, rt: &Runtime, shared: &Shared, events: &Sender<ModuleEvent>) 
 #[cfg(test)]
 mod tests {
     use super::*;
+    use crate::data::store::WorkspaceId;
     use crate::ui::detail_modules::tests_helpers::stub_context;
 
+    /// The stub workspace, rooted in a directory that exists: an action
+    /// that gets to run `wsx.exec` must be able to start its program
+    /// there (the stub's own `/wt` doesn't exist).
     fn snap() -> Snapshot {
-        Snapshot::from_ctx(&stub_context())
+        let mut s = super::super::context::WorkspaceSnapshot::from_ctx(&stub_context());
+        s.worktree = std::env::temp_dir();
+        Snapshot::Workspace(s)
     }
 
     fn spawn(name: &str, src: &'static str) -> Result<(ModuleDef, Worker), String> {
@@ -428,7 +434,13 @@ mod tests {
     fn wait_for(w: &Worker, key: i64, width: u16, done: impl Fn(&Cached) -> bool) -> String {
         let deadline = Instant::now() + Duration::from_secs(10);
         loop {
-            let got = w.view(WorkspaceId(key), width, 0, Duration::from_secs(3600), snap);
+            let got = w.view(
+                BarTarget::Workspace(WorkspaceId(key)),
+                width,
+                0,
+                Duration::from_secs(3600),
+                snap,
+            );
             if let Some(c) = got.filter(|c| done(c)) {
                 return text(&c.outcome);
             }
@@ -521,7 +533,7 @@ mod tests {
         )
         .wait()
         .unwrap();
-        let key = WorkspaceId(1);
+        let key = BarTarget::Workspace(WorkspaceId(1));
         assert!(
             w.invoke(key, ActionKey::Enter, "a").is_err(),
             "no render yet"
@@ -578,7 +590,7 @@ mod tests {
         )
         .wait()
         .unwrap();
-        let key = WorkspaceId(1);
+        let key = BarTarget::Workspace(WorkspaceId(1));
         wait_for(&w, 1, 20, |_| true);
         for _ in 0..3 {
             w.invoke(key, ActionKey::Enter, "a").unwrap();
@@ -610,7 +622,13 @@ mod tests {
         // Zero interval: every view asks again.
         let deadline = Instant::now() + Duration::from_secs(10);
         loop {
-            let got = w.view(WorkspaceId(1), 20, 0, Duration::ZERO, snap);
+            let got = w.view(
+                BarTarget::Workspace(WorkspaceId(1)),
+                20,
+                0,
+                Duration::ZERO,
+                snap,
+            );
             if got.is_some_and(|c| text(&c.outcome) != "1") {
                 break;
             }
@@ -629,7 +647,7 @@ mod tests {
         .unwrap();
         let hour = Duration::from_secs(3600);
         let view = |fp: u64| {
-            w.view(WorkspaceId(1), 20, fp, hour, snap)
+            w.view(BarTarget::Workspace(WorkspaceId(1)), 20, fp, hour, snap)
                 .map(|c| text(&c.outcome))
         };
         let deadline = Instant::now() + Duration::from_secs(10);
@@ -663,6 +681,9 @@ mod tests {
         }
         let st = lock(&w.shared);
         assert_eq!(st.entries.len(), MAX_ENTRIES);
-        assert!(!st.entries.contains_key(&WorkspaceId(0)));
+        assert!(
+            !st.entries
+                .contains_key(&BarTarget::Workspace(WorkspaceId(0)))
+        );
     }
 }

@@ -18,7 +18,7 @@ use crate::error::Result;
 
 /// The `user_version` the last step of `migrate()` sets. Bump it with each
 /// new step.
-pub(crate) const SCHEMA_VERSION: i64 = 33;
+pub(crate) const SCHEMA_VERSION: i64 = 34;
 
 impl Store {
     pub(crate) fn migrate(&self) -> Result<()> {
@@ -275,6 +275,15 @@ impl Store {
             self.add_column_if_missing("repos", "detail_bar_height", "detail_bar_height INTEGER")?;
             self.add_column_if_missing("repos", "detail_bar_widths", "detail_bar_widths TEXT")?;
             self.conn().execute("PRAGMA user_version = 33", [])?;
+        }
+        if v < 34 {
+            // The repo header's own detail bar: its layout (JSON shaped
+            // like `detail_bar_config`) and dragged sizes. There is no
+            // global repo-header layout; NULL means the repo has none.
+            self.add_column_if_missing("repos", "repo_bar_config", "repo_bar_config TEXT")?;
+            self.add_column_if_missing("repos", "repo_bar_height", "repo_bar_height INTEGER")?;
+            self.add_column_if_missing("repos", "repo_bar_widths", "repo_bar_widths TEXT")?;
+            self.conn().execute("PRAGMA user_version = 34", [])?;
         }
         debug_assert_eq!(
             self.conn()

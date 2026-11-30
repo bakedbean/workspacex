@@ -557,8 +557,10 @@ pub(in crate::app::input) async fn handle_key_dashboard(
         // the key (e.g. arrow nav). `handle_detail_bar_reply_key` has
         // already cleared the draft and reset focus when bailing out.
     }
-    // Tab when focus is on Dashboard: workspace selection → DetailBarReply;
-    // repo selection with PM visible → ProjectManager.
+    // Tab when focus is on Dashboard: workspace selection → its bar's
+    // first interactive module, else DetailBarReply; a repo header whose
+    // own bar has an interactive module → that module; otherwise, with
+    // PM visible → ProjectManager.
     if matches!(app.focus, crate::ui::PaneFocus::Dashboard) && k.code == KeyCode::Tab {
         // Treat Tab as a "never mind" for any armed z-leader so it
         // doesn't unexpectedly eat the next dashboard key after the
@@ -570,6 +572,10 @@ pub(in crate::app::input) async fn handle_key_dashboard(
             if !app.focus_module_after(None) {
                 app.focus = crate::ui::PaneFocus::DetailBarReply;
             }
+        } else if matches!(app.selected_target(), Some(SelectionTarget::Repo(_)))
+            && app.focus_module_after(None)
+        {
+            // Focus moved into the repo header's bar.
         } else if app.pm_visible {
             app.focus = crate::ui::PaneFocus::ProjectManager;
         }

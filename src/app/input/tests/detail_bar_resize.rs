@@ -302,3 +302,85 @@ async fn a_scope_change_cancels_the_drag() {
     );
     assert_eq!(app.dashboard.detail_height, None);
 }
+
+/// The app with its repo header selected and a header bar of its own.
+fn app_on_repo_header() -> (App, crate::data::store::RepoId) {
+    let mut app = app();
+    let rid = app.selected_repo().expect("a repo is selected");
+    app.store
+        .set_repo_bar_config(rid, Some(r#"{"containers": [["git"]]}"#))
+        .unwrap();
+    app.refresh().unwrap();
+    draw(&mut app);
+    let idx = app
+        .selectable
+        .iter()
+        .position(|t| *t == SelectionTarget::Repo(rid))
+        .expect("repo header target present");
+    app.select_index(idx);
+    draw(&mut app);
+    (app, rid)
+}
+
+/// A repo header's bar drags to a height of its own, which neither the
+/// workspace bar nor the global setting picks up.
+#[tokio::test]
+async fn a_repo_header_bar_keeps_its_own_height() {
+    let (mut app, rid) = app_on_repo_header();
+    let before = bar(&app);
+    let shared = shared_app();
+    for (kind, row) in [
+        (MouseEventKind::Down(MouseButton::Left), before.y),
+        (MouseEventKind::Drag(MouseButton::Left), before.y - 3),
+        (MouseEventKind::Up(MouseButton::Left), before.y - 3),
+    ] {
+        handle_mouse(&mut app, &shared, left(kind, row)).await;
+    }
+    draw(&mut app);
+    assert_eq!(bar(&app).height, before.height + 3);
+    let repos = app.store.repos().unwrap();
+    let repo = repos.iter().find(|r| r.id == rid).unwrap();
+    assert_eq!(repo.repo_bar_height, Some(before.height + 3));
+    assert_eq!(repo.detail_bar_height, None);
+    assert_eq!(app.dashboard.detail_height, None);
+    assert_eq!(
+        app.store
+            .get_setting(DetailBarConfig::HEIGHT_SETTING)
+            .unwrap(),
+        None
+    );
+}
+
+/// Moving from a repo header to a workspace mid-drag cancels the drag:
+/// neither bar takes the height.
+#[tokio::test]
+async fn leaving_the_repo_header_mid_drag_cancels_it() {
+    let (mut app, rid) = app_on_repo_header();
+    let before = bar(&app);
+    let shared = shared_app();
+    handle_mouse(
+        &mut app,
+        &shared,
+        left(MouseEventKind::Down(MouseButton::Left), before.y),
+    )
+    .await;
+    assert!(app.dashboard.detail_resize.is_some());
+    let idx = app
+        .selectable
+        .iter()
+        .position(|t| matches!(t, SelectionTarget::Workspace(_)))
+        .unwrap();
+    app.select_index(idx);
+    handle_mouse(
+        &mut app,
+        &shared,
+        left(MouseEventKind::Drag(MouseButton::Left), before.y - 3),
+    )
+    .await;
+    assert!(app.dashboard.detail_resize.is_none());
+    let repos = app.store.repos().unwrap();
+    let repo = repos.iter().find(|r| r.id == rid).unwrap();
+    assert_eq!(repo.repo_bar_height, None);
+    assert_eq!(repo.detail_bar_height, None);
+    assert_eq!(app.dashboard.detail_height, None);
+}

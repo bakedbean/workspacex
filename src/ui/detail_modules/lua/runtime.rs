@@ -52,6 +52,9 @@ pub struct ModuleDef {
     pub interval: Duration,
     /// The module's actions: Enter first, then by key.
     pub actions: Vec<ActionDef>,
+    /// Which bars the module renders in: `scope = "workspace"` (the
+    /// default), `"repo"` or `"both"`.
+    pub scope: crate::ui::detail_modules::ModuleScope,
 }
 
 /// The key that triggers a module action.
@@ -185,7 +188,7 @@ impl Runtime {
             return Err(format!("the module has no `{}` action", key.label()));
         };
         let ctx = snap.to_lua(&self.lua).map_err(|e| describe(&e))?;
-        *self.cwd.borrow_mut() = Some(snap.worktree.clone());
+        *self.cwd.borrow_mut() = Some(snap.cwd().to_path_buf());
         *self.outbox.borrow_mut() = Some(Vec::new());
         self.deadline.set(Some(Instant::now() + RENDER_BUDGET));
         let ret = f.call::<Value>((ctx, id));
@@ -200,7 +203,7 @@ impl Runtime {
     /// Call `render(ctx, width)` and parse what it returns.
     pub fn render(&self, snap: &Snapshot, width: u16) -> Result<Rendered, String> {
         let ctx = snap.to_lua(&self.lua).map_err(|e| describe(&e))?;
-        *self.cwd.borrow_mut() = Some(snap.worktree.clone());
+        *self.cwd.borrow_mut() = Some(snap.cwd().to_path_buf());
         self.deadline.set(Some(Instant::now() + RENDER_BUDGET));
         let ret = self.render.call::<Value>((ctx, width));
         // Parse inside the budget: reading the returned tables can run
@@ -268,6 +271,7 @@ fn read_module(
             })
             .collect(),
         title: opt_string(&module, "title")?,
+        scope: read_scope(&module)?,
         description: opt_string(&module, "description")?.unwrap_or_default(),
         interval: match module.get::<Value>("interval").map_err(|e| describe(&e))? {
             Value::Nil => DEFAULT_INTERVAL,
@@ -283,6 +287,19 @@ fn read_module(
     };
     let actions = actions.into_iter().map(|(k, _, f)| (k, f)).collect();
     Ok((def, render, actions))
+}
+
+/// Read the optional `scope`: which bars the module renders in.
+fn read_scope(module: &Table) -> Result<crate::ui::detail_modules::ModuleScope, String> {
+    use crate::ui::detail_modules::ModuleScope;
+    match opt_string(module, "scope")?.as_deref() {
+        None | Some("workspace") => Ok(ModuleScope::Workspace),
+        Some("repo") => Ok(ModuleScope::Repo),
+        Some("both") => Ok(ModuleScope::Both),
+        Some(other) => Err(format!(
+            "`scope` must be \"workspace\", \"repo\" or \"both\", got \"{other}\""
+        )),
+    }
 }
 
 /// Read the optional `actions` table: key → function, or key →
@@ -683,9 +700,9 @@ mod tests {
     use crate::ui::detail_modules::tests_helpers::stub_context;
 
     fn snap_in(dir: &Path) -> Snapshot {
-        let mut s = Snapshot::from_ctx(&stub_context());
+        let mut s = super::super::context::WorkspaceSnapshot::from_ctx(&stub_context());
         s.worktree = dir.to_path_buf();
-        s
+        Snapshot::Workspace(s)
     }
 
     fn texts(r: &Rendered) -> Vec<String> {
@@ -693,6 +710,49 @@ mod tests {
             .iter()
             .map(|l| l.iter().map(|s| s.text.as_str()).collect())
             .collect()
+    }
+
+    #[test]
+    fn scope_defaults_to_workspace_and_is_checked() {
+        use crate::ui::detail_modules::ModuleScope;
+        let load = |scope: &str| {
+            Runtime::load(
+                "m",
+                &format!("return {{ {scope} render = function() return {{}} end }}"),
+            )
+            .map(|(def, _)| def.scope)
+        };
+        assert_eq!(load(""), Ok(ModuleScope::Workspace));
+        assert_eq!(load("scope = 'workspace',"), Ok(ModuleScope::Workspace));
+        assert_eq!(load("scope = 'repo',"), Ok(ModuleScope::Repo));
+        assert_eq!(load("scope = 'both',"), Ok(ModuleScope::Both));
+        let err = load("scope = 'repos',").unwrap_err();
+        assert!(err.contains("`scope` must be"), "{err}");
+    }
+
+    #[test]
+    fn a_repo_snapshot_runs_commands_in_the_repo_checkout() {
+        use super::super::context::RepoSnapshot;
+        let dir = tempfile::tempdir().unwrap();
+        std::fs::write(dir.path().join("marker.txt"), "x").unwrap();
+        let (_, rt) = Runtime::load(
+            "m",
+            r#"return { scope = "repo", render = function(ctx)
+                local r = wsx.exec({"ls"})
+                return { ctx.kind .. " " .. ctx.repo.name .. " " .. r.stdout:gsub("%s+$", "") }
+            end }"#,
+        )
+        .unwrap();
+        let snap = Snapshot::Repo(RepoSnapshot {
+            repo_name: "demo".into(),
+            repo_path: dir.path().to_path_buf(),
+            base_branch: None,
+            workspaces: Vec::new(),
+        });
+        assert_eq!(
+            texts(&rt.render(&snap, 40).unwrap()),
+            vec!["repo demo marker.txt"]
+        );
     }
 
     #[test]
@@ -985,6 +1045,38 @@ mod tests {
             seen += 1;
         }
         assert!(seen >= 2);
+    }
+
+    #[test]
+    fn the_repo_overview_example_renders_a_repo() {
+        use super::super::context::{RepoSnapshot, RepoWorkspaceSnapshot};
+        let root = Path::new(env!("CARGO_MANIFEST_DIR"));
+        let source =
+            std::fs::read_to_string(root.join("docs/examples/modules/repo_overview.lua")).unwrap();
+        let (def, rt) = Runtime::load("repo_overview", &source).unwrap();
+        assert_eq!(def.scope, crate::ui::detail_modules::ModuleScope::Repo);
+        let snap = Snapshot::Repo(RepoSnapshot {
+            repo_name: "wsx".into(),
+            repo_path: root.to_path_buf(),
+            base_branch: Some("main".into()),
+            workspaces: vec![RepoWorkspaceSnapshot {
+                name: "fix-login".into(),
+                branch: "b/fix-login".into(),
+                worktree: root.to_path_buf(),
+                status: "question",
+                pr_number: Some(12),
+                pr_state: Some("open"),
+                ago_secs: None,
+            }],
+        });
+        let rendered = rt.render(&snap, 60).unwrap();
+        let out = texts(&rendered);
+        assert!(
+            out.iter()
+                .any(|l| l.contains("fix-login") && l.contains("#12 open")),
+            "{out:?}"
+        );
+        assert_eq!(rendered.ids.len(), 1);
     }
 
     #[test]

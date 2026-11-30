@@ -132,6 +132,15 @@ pub struct Repo {
     /// `detail_bar_widths` setting), used while this repo has its own
     /// layout; `None` splits each row evenly.
     pub detail_bar_widths: Option<String>,
+    /// The repo header's own detail bar layout (JSON shaped like
+    /// `detail_bar_config`). Separate from the workspace bar; `None`
+    /// means the repo header shows no bar.
+    pub repo_bar_config: Option<String>,
+    /// The repo header bar's dragged height; `None` sizes it automatically.
+    pub repo_bar_height: Option<u16>,
+    /// The repo header bar's dragged column widths (`a,b;c,d`); `None`
+    /// splits each row evenly.
+    pub repo_bar_widths: Option<String>,
     /// Dashboard hide rules, parsed from the `hide_rules` column.
     pub hide_rules: crate::data::hide_rules::HideRules,
     pub created_at: i64,
@@ -863,6 +872,46 @@ mod tests {
     }
 
     #[test]
+    fn repo_bar_columns_round_trip_apart_from_the_workspace_bar() {
+        let store = Store::open_in_memory().unwrap();
+        let id = store.add_repo(Path::new("/some/repo"), "demo", "").unwrap();
+        let repo = |store: &Store| {
+            store
+                .repos()
+                .unwrap()
+                .into_iter()
+                .find(|r| r.id == id)
+                .unwrap()
+        };
+        assert_eq!(repo(&store).repo_bar_config, None);
+        assert_eq!(repo(&store).repo_bar_height, None);
+        assert_eq!(repo(&store).repo_bar_widths, None);
+
+        store
+            .set_repo_bar_config(id, Some(r#"{"containers":[["x"]]}"#))
+            .unwrap();
+        store.set_repo_bar_height(id, Some(12)).unwrap();
+        store.set_repo_bar_widths(id, Some("3,1")).unwrap();
+        let r = repo(&store);
+        assert_eq!(
+            r.repo_bar_config.as_deref(),
+            Some(r#"{"containers":[["x"]]}"#)
+        );
+        assert_eq!(r.repo_bar_height, Some(12));
+        assert_eq!(r.repo_bar_widths.as_deref(), Some("3,1"));
+        // The workspace bar's columns are untouched.
+        assert_eq!(r.detail_bar_config, None);
+        assert_eq!(r.detail_bar_height, None);
+        assert_eq!(r.detail_bar_widths, None);
+
+        store.set_repo_bar(id, None, None, None).unwrap();
+        let r = repo(&store);
+        assert_eq!(r.repo_bar_config, None);
+        assert_eq!(r.repo_bar_height, None);
+        assert_eq!(r.repo_bar_widths, None);
+    }
+
+    #[test]
     fn hide_rules_column_round_trips() {
         use crate::data::hide_rules::{HideRule, HideRules, PrCriterion};
         let store = Store::open_in_memory().unwrap();
@@ -898,6 +947,74 @@ mod tests {
             )
             .unwrap();
         assert_eq!(n, 1, "hide_rules column must exist exactly once");
+    }
+
+    #[test]
+    fn migrate_v34_upgrades_a_v33_store_and_keeps_its_repos() {
+        let store = Store::open_in_memory().unwrap();
+        let id = store.add_repo(Path::new("/some/repo"), "demo", "").unwrap();
+        store
+            .set_repo_detail_bar(
+                id,
+                Some(r#"{"containers":[["git"]]}"#),
+                Some(11),
+                Some("2,1"),
+            )
+            .unwrap();
+        store.set_setting("detail_bar_height", "9").unwrap();
+        // Back to a v33 store: none of the repo-header columns yet.
+        for col in ["repo_bar_config", "repo_bar_height", "repo_bar_widths"] {
+            store
+                .conn()
+                .execute(&format!("ALTER TABLE repos DROP COLUMN {col}"), [])
+                .unwrap();
+        }
+        store.remigrate_from(33).unwrap();
+        let repo = store
+            .repos()
+            .unwrap()
+            .into_iter()
+            .find(|r| r.id == id)
+            .unwrap();
+        assert_eq!(
+            repo.detail_bar_config.as_deref(),
+            Some(r#"{"containers":[["git"]]}"#)
+        );
+        assert_eq!(repo.detail_bar_height, Some(11));
+        assert_eq!(repo.detail_bar_widths.as_deref(), Some("2,1"));
+        assert_eq!(repo.repo_bar_config, None);
+        assert_eq!(repo.repo_bar_height, None);
+        assert_eq!(repo.repo_bar_widths, None);
+        assert_eq!(
+            store.get_setting("detail_bar_height").unwrap().as_deref(),
+            Some("9")
+        );
+
+        // A step that stopped after adding some columns completes on rerun.
+        store
+            .conn()
+            .execute("ALTER TABLE repos DROP COLUMN repo_bar_widths", [])
+            .unwrap();
+        store.set_repo_bar_height(id, Some(7)).unwrap();
+        store.remigrate_from(33).unwrap();
+        for col in ["repo_bar_config", "repo_bar_height", "repo_bar_widths"] {
+            let n: i64 = store
+                .conn()
+                .query_row(
+                    "SELECT count(*) FROM pragma_table_info('repos') WHERE name = ?1",
+                    [col],
+                    |r| r.get(0),
+                )
+                .unwrap();
+            assert_eq!(n, 1, "{col} must exist exactly once");
+        }
+        let repo = store
+            .repos()
+            .unwrap()
+            .into_iter()
+            .find(|r| r.id == id)
+            .unwrap();
+        assert_eq!(repo.repo_bar_height, Some(7));
     }
 
     #[test]

@@ -126,7 +126,8 @@ impl Store {
                     setup_script, archive_script, pinned_commands, \
                     related_repos, base_branch, detail_bar_config, \
                     created_at, sort_order, hide_rules, \
-                    detail_bar_height, detail_bar_widths \
+                    detail_bar_height, detail_bar_widths, \
+                    repo_bar_config, repo_bar_height, repo_bar_widths \
              FROM repos ORDER BY sort_order, id",
         )?;
         let rows = stmt.query_map([], |r| {
@@ -146,6 +147,11 @@ impl Store {
                     .get::<_, Option<i64>>(14)?
                     .and_then(|h| u16::try_from(h).ok()),
                 detail_bar_widths: r.get(15)?,
+                repo_bar_config: r.get(16)?,
+                repo_bar_height: r
+                    .get::<_, Option<i64>>(17)?
+                    .and_then(|h| u16::try_from(h).ok()),
+                repo_bar_widths: r.get(18)?,
                 created_at: r.get(11)?,
                 sort_order: r.get(12)?,
                 hide_rules: crate::data::hide_rules::HideRules::parse(
@@ -373,6 +379,50 @@ impl Store {
         Ok(())
     }
 
+    /// Store the repo header bar's layout config; `None` clears it.
+    pub fn set_repo_bar_config(&self, id: RepoId, value: Option<&str>) -> Result<()> {
+        self.conn().execute(
+            "UPDATE repos SET repo_bar_config = ?1 WHERE id = ?2",
+            rusqlite::params![value, id.0],
+        )?;
+        Ok(())
+    }
+
+    /// Store the repo header bar's dragged height; `None` clears it.
+    pub fn set_repo_bar_height(&self, id: RepoId, height: Option<u16>) -> Result<()> {
+        self.conn().execute(
+            "UPDATE repos SET repo_bar_height = ?1 WHERE id = ?2",
+            rusqlite::params![height, id.0],
+        )?;
+        Ok(())
+    }
+
+    /// Store the repo header bar's dragged column widths; `None` clears
+    /// them.
+    pub fn set_repo_bar_widths(&self, id: RepoId, widths: Option<&str>) -> Result<()> {
+        self.conn().execute(
+            "UPDATE repos SET repo_bar_widths = ?1 WHERE id = ?2",
+            rusqlite::params![widths, id.0],
+        )?;
+        Ok(())
+    }
+
+    /// Store the repo header bar's config and dragged sizes in one write.
+    pub fn set_repo_bar(
+        &self,
+        id: RepoId,
+        config: Option<&str>,
+        height: Option<u16>,
+        widths: Option<&str>,
+    ) -> Result<()> {
+        self.conn().execute(
+            "UPDATE repos SET repo_bar_config = ?1, repo_bar_height = ?2, \
+                              repo_bar_widths = ?3 WHERE id = ?4",
+            rusqlite::params![config, height, widths, id.0],
+        )?;
+        Ok(())
+    }
+
     pub fn set_repo_hide_rules(
         &self,
         id: RepoId,
@@ -454,6 +504,9 @@ mod settings_tests {
             detail_bar_config: None,
             detail_bar_height: None,
             detail_bar_widths: None,
+            repo_bar_config: None,
+            repo_bar_height: None,
+            repo_bar_widths: None,
             hide_rules: Default::default(),
             created_at: 0,
             sort_order: 0,

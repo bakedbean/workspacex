@@ -59,7 +59,7 @@ Every key in the wsx TUI, grouped by where you press it. Capital letters mean `S
 | `K` / `J` on a repo | Move the repo up / down (saved)                        |
 | `s`                | Repo settings                                           |
 | `,`                | [Global settings](../configuration/settings.md#global-settings-drawer) |
-| `b`                | [Arrange the detail bar's modules](detail-bar.md#arranging-modules) |
+| `b`                | [Arrange the detail bar's modules](detail-bar.md#arranging-modules); on a repo header, [its own bar](detail-bar.md#repo-header-bars) |
 | `F`                | [Hide rules](tags-and-hiding.md#hiding-workspaces) for the repo |
 | `H`                | [Remote hosts](../integrations/shared-workspaces.md)    |
 | `p`                | Toggle the [digest](project-manager-digest.md)          |

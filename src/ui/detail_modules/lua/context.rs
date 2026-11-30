@@ -1,18 +1,160 @@
 //! The `ctx` table a Lua module's `render` receives: an owned snapshot of
-//! the borrowed [`DetailContext`], built only when a render is requested
-//! (not every frame) and handed to the module's worker thread.
+//! the borrowed [`DetailContext`] (a workspace's bar) or [`RepoContext`]
+//! (a repo header's bar), built only when a render is requested (not
+//! every frame) and handed to the module's worker thread. `ctx.kind`
+//! says which: `"workspace"` or `"repo"`.
 //!
 //! The field set is a public contract (see the design spec): add fields,
 //! never rename or remove them.
 
 use crate::git::forge::BranchLifecycle;
 use crate::ui::dashboard::status::Status;
-use crate::ui::detail_modules::DetailContext;
+use crate::ui::detail_modules::{DetailContext, RepoContext};
 use mlua::{Lua, Table};
-use std::path::PathBuf;
+use std::path::{Path, PathBuf};
+
+/// What a module renders from (and its actions run with).
+// Built once per render request (seconds apart) and moved to the worker,
+// never stored in bulk, so the size gap between variants doesn't matter.
+#[allow(clippy::large_enum_variant)]
+#[derive(Debug, Clone, PartialEq, Eq)]
+pub enum Snapshot {
+    Workspace(WorkspaceSnapshot),
+    Repo(RepoSnapshot),
+}
+
+impl Snapshot {
+    /// A workspace bar's snapshot.
+    pub fn from_ctx(ctx: &DetailContext<'_>) -> Self {
+        Self::Workspace(WorkspaceSnapshot::from_ctx(ctx))
+    }
+
+    /// A repo header bar's snapshot.
+    pub fn from_repo_ctx(ctx: &RepoContext<'_>) -> Self {
+        Self::Repo(RepoSnapshot::from_ctx(ctx))
+    }
+
+    /// Where `wsx.exec` runs: the workspace's worktree, or the repo's
+    /// checkout.
+    pub fn cwd(&self) -> &Path {
+        match self {
+            Self::Workspace(w) => &w.worktree,
+            Self::Repo(r) => &r.repo_path,
+        }
+    }
+
+    /// The repo the snapshot belongs to: `wsx.create_workspace`'s default.
+    pub fn repo_name(&self) -> &str {
+        match self {
+            Self::Workspace(w) => &w.repo_name,
+            Self::Repo(r) => &r.repo_name,
+        }
+    }
+
+    pub fn to_lua(&self, lua: &Lua) -> mlua::Result<Table> {
+        match self {
+            Self::Workspace(w) => w.to_lua(lua),
+            Self::Repo(r) => r.to_lua(lua),
+        }
+    }
+}
+
+/// One of the repo's workspaces in a [`RepoSnapshot`].
+#[derive(Debug, Clone, PartialEq, Eq)]
+pub struct RepoWorkspaceSnapshot {
+    pub name: String,
+    pub branch: String,
+    pub worktree: PathBuf,
+    pub status: &'static str,
+    pub pr_number: Option<u32>,
+    pub pr_state: Option<&'static str>,
+    pub ago_secs: Option<u64>,
+}
+
+/// A repo header bar's `ctx`.
+#[derive(Debug, Clone, PartialEq, Eq)]
+pub struct RepoSnapshot {
+    pub repo_name: String,
+    pub repo_path: PathBuf,
+    pub base_branch: Option<String>,
+    pub workspaces: Vec<RepoWorkspaceSnapshot>,
+}
+
+impl RepoSnapshot {
+    pub fn from_ctx(ctx: &RepoContext<'_>) -> Self {
+        Self {
+            repo_name: ctx.repo.name.clone(),
+            repo_path: ctx.repo.path.clone(),
+            base_branch: ctx.repo.base_branch.clone(),
+            workspaces: ctx
+                .workspaces
+                .iter()
+                .map(|w| RepoWorkspaceSnapshot {
+                    name: w.workspace.name.clone(),
+                    branch: w.workspace.branch.clone(),
+                    worktree: w.workspace.worktree_path.clone(),
+                    status: status_name(w.status),
+                    pr_number: w.pr_number,
+                    pr_state: w.lifecycle.map(lifecycle_name),
+                    ago_secs: w.ago_secs,
+                })
+                .collect(),
+        }
+    }
+
+    pub fn to_lua(&self, lua: &Lua) -> mlua::Result<Table> {
+        let t = lua.create_table()?;
+        t.set("kind", "repo")?;
+        let repo = lua.create_table()?;
+        repo.set("name", self.repo_name.as_str())?;
+        repo.set("path", self.repo_path.to_string_lossy().as_ref())?;
+        repo.set("base_branch", self.base_branch.as_deref())?;
+        t.set("repo", repo)?;
+        let list = lua.create_table()?;
+        for (i, w) in self.workspaces.iter().enumerate() {
+            let ws = lua.create_table()?;
+            ws.set("name", w.name.as_str())?;
+            ws.set("branch", w.branch.as_str())?;
+            ws.set("path", w.worktree.to_string_lossy().as_ref())?;
+            ws.set("status", w.status)?;
+            if w.pr_number.is_some() || w.pr_state.is_some() {
+                let pr = lua.create_table()?;
+                pr.set("number", w.pr_number)?;
+                pr.set("state", w.pr_state)?;
+                ws.set("pr", pr)?;
+            }
+            ws.set("ago_secs", w.ago_secs)?;
+            list.set(i + 1, ws)?;
+        }
+        t.set("workspaces", list)?;
+        Ok(t)
+    }
+}
+
+/// [`fingerprint`] for a repo header's bar: everything the snapshot
+/// carries but the workspaces' ages.
+pub fn repo_fingerprint(ctx: &RepoContext<'_>) -> u64 {
+    use std::hash::{Hash, Hasher};
+    let mut h = std::collections::hash_map::DefaultHasher::new();
+    ctx.repo.name.hash(&mut h);
+    // Also where `wsx.exec` runs.
+    ctx.repo.path.hash(&mut h);
+    ctx.repo.base_branch.hash(&mut h);
+    ctx.workspaces.len().hash(&mut h);
+    for w in ctx.workspaces {
+        w.workspace.id.hash(&mut h);
+        w.workspace.name.hash(&mut h);
+        w.workspace.branch.hash(&mut h);
+        w.workspace.worktree_path.hash(&mut h);
+        w.status.hash(&mut h);
+        w.pr_number.hash(&mut h);
+        w.lifecycle.map(lifecycle_name).hash(&mut h);
+    }
+    h.finish()
+}
 
 #[derive(Debug, Clone, PartialEq, Eq)]
-pub struct Snapshot {
+pub struct WorkspaceSnapshot {
     pub repo_name: String,
     pub repo_path: PathBuf,
     pub workspace_name: String,
@@ -82,7 +224,7 @@ pub fn fingerprint(ctx: &DetailContext<'_>) -> u64 {
     h.finish()
 }
 
-impl Snapshot {
+impl WorkspaceSnapshot {
     pub fn from_ctx(ctx: &DetailContext<'_>) -> Self {
         Self {
             repo_name: ctx.repo.name.clone(),
@@ -123,6 +265,7 @@ impl Snapshot {
 
     pub fn to_lua(&self, lua: &Lua) -> mlua::Result<Table> {
         let t = lua.create_table()?;
+        t.set("kind", "workspace")?;
 
         let repo = lua.create_table()?;
         repo.set("name", self.repo_name.as_str())?;
@@ -231,5 +374,95 @@ mod tests {
             .eval()
             .unwrap();
         assert_eq!(out, "ws br idle 42 open nil 0");
+        let kind: String = lua.load("return ctx.kind").eval().unwrap();
+        assert_eq!(kind, "workspace");
+    }
+
+    #[test]
+    fn repo_snapshot_lists_the_repos_workspaces() {
+        use crate::ui::detail_modules::{RepoContext, RepoWorkspace};
+        let base = stub_context();
+        let workspaces = [RepoWorkspace {
+            workspace: base.workspace,
+            status: Status::Question,
+            pr_number: Some(7),
+            lifecycle: Some(BranchLifecycle::PrDraft),
+            ago_secs: Some(5),
+        }];
+        let ctx = RepoContext {
+            repo: base.repo,
+            workspaces: &workspaces,
+            theme: base.theme,
+        };
+        let snap = Snapshot::from_repo_ctx(&ctx);
+        assert_eq!(snap.cwd(), Path::new("/r"));
+        assert_eq!(snap.repo_name(), "demo");
+        let lua = Lua::new();
+        lua.globals()
+            .set("ctx", snap.to_lua(&lua).unwrap())
+            .unwrap();
+        let out: String = lua
+            .load(
+                "local w = ctx.workspaces[1] \
+                 return ctx.kind .. ' ' .. ctx.repo.name .. ' ' .. #ctx.workspaces \
+                 .. ' ' .. w.name .. ' ' .. w.status .. ' ' .. w.pr.number .. ' ' .. w.pr.state \
+                 .. ' ' .. tostring(ctx.repo.base_branch)",
+            )
+            .eval()
+            .unwrap();
+        assert_eq!(out, "repo demo 1 ws question 7 draft nil");
+    }
+
+    #[test]
+    fn repo_fingerprint_tracks_workspaces_but_not_ages() {
+        use crate::ui::detail_modules::{RepoContext, RepoWorkspace};
+        let base = stub_context();
+        let mut row = RepoWorkspace {
+            workspace: base.workspace,
+            status: Status::Idle,
+            pr_number: None,
+            lifecycle: None,
+            ago_secs: Some(1),
+        };
+        let fp = |rows: &[RepoWorkspace<'_>]| {
+            repo_fingerprint(&RepoContext {
+                repo: base.repo,
+                workspaces: rows,
+                theme: base.theme,
+            })
+        };
+        let first = fp(&[row]);
+        row.ago_secs = Some(99);
+        assert_eq!(fp(&[row]), first);
+        row.status = Status::Thinking;
+        assert_ne!(fp(&[row]), first);
+        assert_ne!(fp(&[]), first);
+    }
+
+    #[test]
+    fn repo_fingerprint_tracks_paths() {
+        use crate::ui::detail_modules::{RepoContext, RepoWorkspace};
+        let base = stub_context();
+        let fp = |repo: &crate::data::store::Repo, ws: &crate::data::store::Workspace| {
+            let rows = [RepoWorkspace {
+                workspace: ws,
+                status: Status::Idle,
+                pr_number: None,
+                lifecycle: None,
+                ago_secs: None,
+            }];
+            repo_fingerprint(&RepoContext {
+                repo,
+                workspaces: &rows,
+                theme: base.theme,
+            })
+        };
+        let first = fp(base.repo, base.workspace);
+        let mut moved_repo = base.repo.clone();
+        moved_repo.path = PathBuf::from("/elsewhere");
+        assert_ne!(fp(&moved_repo, base.workspace), first, "repo path");
+        let mut moved_ws = base.workspace.clone();
+        moved_ws.worktree_path = PathBuf::from("/elsewhere/wt");
+        assert_ne!(fp(base.repo, &moved_ws), first, "worktree path");
     }
 }

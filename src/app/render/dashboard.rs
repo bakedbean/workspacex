@@ -27,11 +27,13 @@ pub(super) fn usage_sparkline(app: &App) -> (crate::config::usage_window::UsageW
     (window, activity)
 }
 
-/// The workspace list plus, when a workspace is selected, the detail bar.
+/// The workspace list plus, when a workspace is selected, the detail bar
+/// (or, for a selected repo header with a layout of its own, its bar).
 pub(super) fn draw_dashboard(f: &mut ratatui::Frame, app: &mut App, area: ratatui::layout::Rect) {
     use crate::ui::dashboard;
     let selection_is_workspace =
         matches!(app.selected_target(), Some(SelectionTarget::Workspace(_)));
+    let selection_is_repo = matches!(app.selected_target(), Some(SelectionTarget::Repo(_)));
     let detail_cfg = resolve_dashboard_detail_cfg(app);
     // A repo with its own layout has its own dragged sizes.
     let bar_scope = crate::app::detail_bar_layout::bar_scope(app);
@@ -47,9 +49,17 @@ pub(super) fn draw_dashboard(f: &mut ratatui::Frame, app: &mut App, area: ratatu
         app.dashboard.focused_repo = None;
     }
     let reply_only = app.dashboard.focused_repo.is_some();
-    let detail_visible = selection_is_workspace
+    // A repo header's bar shows once its layout holds a module; it has no
+    // reply row, so the focus view (which keeps only that) never shows it.
+    let repo_bar_visible = selection_is_repo
+        && !reply_only
         && detail_cfg.visible
-        && (reply_only || area.height >= detail_cfg.minimum_height() + 10);
+        && detail_cfg.has_body()
+        && area.height >= detail_cfg.minimum_height() + 10;
+    let detail_visible = repo_bar_visible
+        || selection_is_workspace
+            && detail_cfg.visible
+            && (reply_only || area.height >= detail_cfg.minimum_height() + 10);
     // If the bar is hidden but focus is on the reply input,
     // bounce focus back to Dashboard and drop the draft.
     if !detail_visible && matches!(app.focus, crate::ui::PaneFocus::DetailBarReply) {
@@ -229,10 +239,10 @@ pub(super) fn draw_dashboard(f: &mut ratatui::Frame, app: &mut App, area: ratatu
                     global_pinned.as_deref(),
                     repo.pinned_commands.as_deref(),
                 );
-                crate::app::reset_detail_scroll_on_workspace_change(
+                crate::app::reset_detail_scroll_on_target_change(
                     &mut app.detail_scroll_offsets,
-                    &mut app.detail_scroll_last_workspace,
-                    Some(ws.id),
+                    &mut app.detail_scroll_last_target,
+                    Some(crate::ui::detail_modules::BarTarget::Workspace(ws.id)),
                 );
                 let mut inputs = crate::ui::dashboard::detail::DetailInputs {
                     repo,
@@ -334,6 +344,18 @@ pub(super) fn draw_dashboard(f: &mut ratatui::Frame, app: &mut App, area: ratatu
                 }
             }
         }
+    }
+    if let (Some(detail_area), Some(SelectionTarget::Repo(rid))) =
+        (detail_area, app.selected_target())
+    {
+        draw_repo_bar(
+            f,
+            app,
+            detail_area,
+            rid,
+            &detail_cfg,
+            column_weights.as_deref(),
+        );
     }
     // Render footer below detail/PM so the spec order
     // list / detail / pm / footer is respected.
@@ -730,10 +752,91 @@ pub(super) fn build_row_inputs(
     }
 }
 
-/// Resolve the detail-bar config for the current selection. When a
-/// workspace is selected, uses its repo's override; otherwise uses
-/// global-only (no repo override applies when no repo is in focus).
+/// Draw repo `rid`'s header bar into `area` and record what the mouse and
+/// module focus need from it, as the workspace bar does.
+fn draw_repo_bar(
+    f: &mut ratatui::Frame,
+    app: &mut App,
+    area: ratatui::layout::Rect,
+    rid: crate::data::store::RepoId,
+    cfg: &DetailBarConfig,
+    column_weights: Option<&[Vec<u16>]>,
+) {
+    let Some(repo) = app.repos.iter().find(|r| r.id == rid) else {
+        return;
+    };
+    crate::app::reset_detail_scroll_on_target_change(
+        &mut app.detail_scroll_offsets,
+        &mut app.detail_scroll_last_target,
+        Some(crate::ui::detail_modules::BarTarget::Repo(rid)),
+    );
+    let now_ms = crate::util::time::now_ms();
+    let workspaces: Vec<crate::ui::detail_modules::RepoWorkspace<'_>> = app
+        .workspaces
+        .iter()
+        .filter(|(r, _)| *r == rid)
+        .map(|(_, ws)| crate::ui::detail_modules::RepoWorkspace {
+            workspace: ws,
+            status: app.classify_status(ws),
+            pr_number: app.pr_number.get(&ws.id).copied(),
+            lifecycle: app.pr_lifecycle.get(&ws.id).copied(),
+            ago_secs: workspace_age_secs(app, ws.id, now_ms),
+        })
+        .collect();
+    let mut inputs = crate::ui::dashboard::detail::RepoBarInputs {
+        repo,
+        workspaces: &workspaces,
+        config: cfg,
+        registry: &app.registry,
+        scroll_offsets: &mut app.detail_scroll_offsets,
+        column_weights,
+        module_focus: matches!(app.focus, crate::ui::PaneFocus::DetailModule)
+            .then_some(app.detail_module_focus.as_deref())
+            .flatten()
+            .map(|id| crate::ui::dashboard::detail::ModuleFocus {
+                id,
+                cursor: app.module_cursor.get(id).map(String::as_str),
+            }),
+    };
+    let out = crate::ui::dashboard::detail::render_repo_bar(f, area, &mut inputs, &app.theme);
+    if app.dashboard.detail_resize.is_some() && area.height > 1 {
+        // The rule under the header is the drag handle, as on the
+        // workspace bar.
+        let rule = ratatui::layout::Rect {
+            y: area.y + 1,
+            height: 1,
+            ..area
+        };
+        f.buffer_mut().set_style(rule, app.theme.selected_style());
+    }
+    if let Some(sep) = app
+        .dashboard
+        .detail_column_resize
+        .and_then(|p| out.columns.get(p.row)?.get(p.right.wrapping_sub(1)))
+    {
+        let sep = ratatui::layout::Rect {
+            x: sep.x + sep.width,
+            width: 1,
+            ..*sep
+        };
+        f.buffer_mut().set_style(sep, app.theme.selected_style());
+    }
+    app.detail_columns = out.columns;
+    app.detail_drawn_slots = Some(out.container_rects.iter().map(Option::is_some).collect());
+    app.detail_container_rects = out.container_rects;
+}
+
+/// Resolve the detail-bar config for the current selection. A selected
+/// repo header gets its own bar's config (`repo_bar_config`, no global
+/// layout). When a workspace is selected, uses its repo's override;
+/// otherwise uses global-only (no repo override applies when no repo is
+/// in focus).
 pub(crate) fn resolve_dashboard_detail_cfg(app: &App) -> DetailBarConfig {
+    if let Some(SelectionTarget::Repo(rid)) = app.selected_target() {
+        if let Some(repo) = app.repos.iter().find(|r| r.id == rid) {
+            return crate::config::detail_bar_config::resolve_repo_bar(repo);
+        }
+    }
     if let Some(SelectionTarget::Workspace(ws_id)) = app.selected_target() {
         if let Some((rid, _)) = app.workspaces.iter().find(|(_, w)| w.id == ws_id) {
             if let Some(repo) = app.repos.iter().find(|r| r.id == *rid) {
@@ -1556,5 +1659,161 @@ mod setup_log_hint_tests {
         app.selectable = vec![SelectionTarget::Repo(repo_id)];
         app.select_index(0);
         assert!(!selected_badge_offers_setup_log(&app));
+    }
+}
+
+#[cfg(test)]
+mod repo_bar_tests {
+    use super::*;
+    use crate::data::store::{NewWorkspace, Store};
+    use crate::ui::detail_modules::{DetailContext, DetailModule, ModuleScope, RepoContext};
+    use ratatui::Terminal;
+    use ratatui::backend::TestBackend;
+    use ratatui::text::Line;
+    use std::path::{Path, PathBuf};
+
+    /// A repo-header module that names the repo and counts its workspaces.
+    struct RepoModule;
+    impl DetailModule for RepoModule {
+        fn id(&self) -> &str {
+            "repo_mod"
+        }
+        fn title(&self) -> &str {
+            "REPO MOD"
+        }
+        fn scope(&self) -> ModuleScope {
+            ModuleScope::Repo
+        }
+        fn lines(&self, _ctx: &DetailContext<'_>, _width: u16) -> Vec<Line<'static>> {
+            Vec::new()
+        }
+        fn repo_lines_and_ids(
+            &self,
+            ctx: &RepoContext<'_>,
+            _width: u16,
+        ) -> (Vec<Line<'static>>, Vec<(usize, String)>) {
+            let line = format!("hello {} has {}", ctx.repo.name, ctx.workspaces.len());
+            (vec![Line::from(line)], Vec::new())
+        }
+    }
+
+    fn app() -> (
+        App,
+        crate::data::store::RepoId,
+        crate::data::store::WorkspaceId,
+    ) {
+        let store = Store::open_in_memory().unwrap();
+        let repo = store.add_repo(Path::new("/tmp/r"), "demo", "x").unwrap();
+        let ws = store
+            .insert_workspace(&NewWorkspace {
+                repo_id: repo,
+                name: "a",
+                branch: "x/a",
+                worktree_path: Path::new("/tmp/r/a"),
+                yolo: false,
+                agent: crate::pty::session::AgentKind::Claude,
+                shared: false,
+            })
+            .unwrap();
+        let mut app = App::new(store, PathBuf::from("/tmp/wsx-test")).unwrap();
+        app.registry.register(Box::new(RepoModule));
+        app.dashboard.folded.insert(repo.0 as u64, false);
+        (app, repo, ws)
+    }
+
+    fn draw(app: &mut App) -> String {
+        let mut term = Terminal::new(TestBackend::new(120, 40)).unwrap();
+        term.draw(|f| super::super::draw_for_test(f, app)).unwrap();
+        let buf = term.backend().buffer().clone();
+        (0..buf.area.height)
+            .map(|y| {
+                (0..buf.area.width)
+                    .map(|x| buf[(x, y)].symbol())
+                    .collect::<String>()
+            })
+            .collect::<Vec<_>>()
+            .join("\n")
+    }
+
+    fn select(app: &mut App, target: SelectionTarget) {
+        draw(app);
+        let idx = app.selectable.iter().position(|t| *t == target).unwrap();
+        app.select_index(idx);
+    }
+
+    fn set_repo_bar(app: &mut App, repo: crate::data::store::RepoId, raw: &str) {
+        app.store.set_repo_bar_config(repo, Some(raw)).unwrap();
+        app.refresh().unwrap();
+    }
+
+    #[test]
+    fn a_repo_header_without_its_own_layout_shows_no_bar() {
+        let (mut app, repo, _) = app();
+        select(&mut app, SelectionTarget::Repo(repo));
+        let screen = draw(&mut app);
+        assert!(!screen.contains("REPO MOD"), "{screen}");
+        assert!(app.detail_container_rects.is_empty());
+        assert!(app.detail_bar_drag.is_none());
+
+        // A layout of only empty containers still draws nothing.
+        set_repo_bar(&mut app, repo, r#"{"containers":[[]]}"#);
+        let screen = draw(&mut app);
+        assert!(app.detail_container_rects.is_empty(), "{screen}");
+    }
+
+    #[test]
+    fn a_repo_header_with_modules_shows_its_own_bar() {
+        let (mut app, repo, _) = app();
+        set_repo_bar(&mut app, repo, r#"{"containers":[["repo_mod"]]}"#);
+        select(&mut app, SelectionTarget::Repo(repo));
+        let screen = draw(&mut app);
+        assert!(screen.contains("REPO MOD"), "{screen}");
+        assert!(screen.contains("hello demo has 1"), "{screen}");
+        assert!(screen.contains("demo · 1 workspace"), "{screen}");
+        assert_eq!(app.detail_container_rects.iter().flatten().count(), 1);
+        assert!(app.detail_bar_drag.is_some(), "the bar can be dragged");
+        assert_eq!(
+            crate::app::detail_bar_layout::bar_scope(&app),
+            crate::app::detail_bar_layout::LayoutScope::RepoHeader(repo)
+        );
+    }
+
+    #[test]
+    fn workspaces_keep_their_own_bar() {
+        let (mut app, repo, ws) = app();
+        set_repo_bar(&mut app, repo, r#"{"containers":[["repo_mod"]]}"#);
+        select(&mut app, SelectionTarget::Workspace(ws));
+        let screen = draw(&mut app);
+        assert!(!screen.contains("REPO MOD"), "{screen}");
+        assert!(screen.contains("SESSION SUMMARY"), "{screen}");
+    }
+
+    #[test]
+    fn a_workspace_module_in_a_repo_bar_says_it_does_not_fit() {
+        let (mut app, repo, _) = app();
+        set_repo_bar(&mut app, repo, r#"{"containers":[["repo_mod"],["git"]]}"#);
+        select(&mut app, SelectionTarget::Repo(repo));
+        let screen = draw(&mut app);
+        assert!(screen.contains("only for workspaces"), "{screen}");
+    }
+
+    #[test]
+    fn repo_bar_sizes_are_its_own() {
+        use crate::app::detail_bar_layout::{
+            LayoutScope, dragged_height, set_dragged_height, set_dragged_widths,
+        };
+        let (mut app, repo, _) = app();
+        set_repo_bar(&mut app, repo, r#"{"containers":[["repo_mod"],[]]}"#);
+        let scope = LayoutScope::RepoHeader(repo);
+        set_dragged_height(&mut app, scope, 14, true).unwrap();
+        set_dragged_widths(&mut app, scope, vec![vec![3, 1]], true).unwrap();
+        app.refresh().unwrap();
+        let r = app.repos.iter().find(|r| r.id == repo).unwrap();
+        assert_eq!(r.repo_bar_height, Some(14));
+        assert_eq!(r.repo_bar_widths.as_deref(), Some("3,1"));
+        assert_eq!(r.detail_bar_height, None);
+        assert_eq!(r.detail_bar_widths, None);
+        assert_eq!(dragged_height(&app, LayoutScope::Global), None);
+        assert_eq!(dragged_height(&app, scope), Some(14));
     }
 }

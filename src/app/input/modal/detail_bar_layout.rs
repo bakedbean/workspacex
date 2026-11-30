@@ -4,8 +4,8 @@
 
 use crate::app::App;
 use crate::app::detail_bar_layout::{
-    LayoutScope, WidthsEdit, drop_layout, fork_layout, save_layout, scope_label, scope_of,
-    stored_layout,
+    LayoutScope, WidthsEdit, bar_kind, drop_layout, fork_layout, save_layout, scope_label,
+    scope_of, stored_layout,
 };
 use crate::config::detail_bar_config::DetailBarConfig;
 use crate::config::detail_bar_layout::{self as ops, Pos, Rows};
@@ -126,7 +126,13 @@ fn layout_keys(app: &mut App, k: KeyEvent, ed: &mut LayoutEditor) -> bool {
             });
         }
         KeyCode::Char('r') => {
-            let default = DetailBarConfig::default().rows;
+            // A repo header's bar has no default modules: reset empties it.
+            let default = match ed.scope {
+                LayoutScope::RepoHeader(_) => {
+                    crate::config::detail_bar_config::empty_repo_bar_rows()
+                }
+                LayoutScope::Global | LayoutScope::Repo(_) => DetailBarConfig::default().rows,
+            };
             apply(app, ed, WidthsEdit::Clear, "", |r| {
                 *r = default;
                 Some((0, 0, 0))
@@ -141,6 +147,10 @@ fn layout_keys(app: &mut App, k: KeyEvent, ed: &mut LayoutEditor) -> bool {
 /// one), or, pressed twice in repo scope, drop it and edit the global
 /// layout again.
 fn toggle_scope(app: &mut App, ed: &mut LayoutEditor, confirming: bool) {
+    if let LayoutScope::RepoHeader(_) = ed.scope {
+        ed.notice = Some("a repo header's layout is always its own".into());
+        return;
+    }
     let Some((repo, name)) = ed.repo.clone() else {
         ed.notice = Some("select a repo or workspace to give it its own layout".into());
         return;
@@ -161,6 +171,7 @@ fn toggle_scope(app: &mut App, ed: &mut LayoutEditor, confirming: bool) {
             ed.notice = Some(format!("{name} uses the global layout again"));
             (LayoutScope::Global, rows)
         }),
+        LayoutScope::RepoHeader(_) => return,
     };
     match result {
         Ok((scope, rows)) => {
@@ -181,7 +192,11 @@ fn toggle_scope(app: &mut App, ed: &mut LayoutEditor, confirming: bool) {
 
 /// Keys over the module menu. Returns `true` to close the editor.
 fn menu_keys(app: &mut App, k: KeyEvent, ed: &mut LayoutEditor, sel: usize) -> bool {
-    let ids: Vec<String> = app.registry.ids().map(str::to_string).collect();
+    let ids: Vec<String> = app
+        .registry
+        .ids_for(bar_kind(ed.scope))
+        .map(str::to_string)
+        .collect();
     let Some(id) = ids.get(sel).map(String::as_str) else {
         ed.menu = None;
         return false;
@@ -252,7 +267,7 @@ fn apply(
         Err(e) => {
             let target = match ed.scope {
                 LayoutScope::Global => "global".to_string(),
-                LayoutScope::Repo(_) => ed.scope_label.clone(),
+                LayoutScope::Repo(_) | LayoutScope::RepoHeader(_) => ed.scope_label.clone(),
             };
             ed.notice = Some(format!("could not save the {target} layout: {e}"));
             ed.rows = stored_layout(app, ed.scope);

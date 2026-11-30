@@ -3,6 +3,10 @@
 //! 1–4 containers side by side, each container holding one or more
 //! modules from `crate::ui::detail_modules`), and an inline reply input.
 //!
+//! A selected repo header gets its own bar ([`render_repo_bar`]): a
+//! header strip naming the repo over the same body of rows, without the
+//! reply input or pinned commands.
+//!
 //! See `docs/superpowers/specs/2026-05-25-detail-bar-modules-design.md`.
 
 use crate::activity::events::WorkspaceEvents;
@@ -212,7 +216,36 @@ pub fn render(
         .into_iter()
         .find_map(|(rect, hit)| (hit == crate::ui::bar::segment::Hit::Pr).then_some(rect));
 
-    let (container_rects, columns) = render_body_region(f, body_region, inputs, theme);
+    let (container_rects, columns) = {
+        let mut body = BodyInputs {
+            config: inputs.config,
+            registry: inputs.registry,
+            scroll_offsets: &mut *inputs.scroll_offsets,
+            column_weights: inputs.column_weights,
+            module_focus: inputs.module_focus,
+            subject: Subject::Workspace(crate::ui::detail_modules::DetailContext {
+                repo: inputs.repo,
+                workspace: inputs.workspace,
+                events: inputs.events,
+                recap: inputs.recap,
+                procs: inputs.procs,
+                subagents: inputs.subagents,
+                diff: inputs.diff,
+                diff_per_file: inputs.diff_per_file,
+                git_status: inputs.git_status,
+                ahead_of_base: inputs.ahead_of_base,
+                commits: inputs.commits,
+                lifecycle: inputs.lifecycle,
+                pr_title: inputs.pr_title,
+                pr_number: inputs.pr_number,
+                status: inputs.status,
+                ago_secs: inputs.ago_secs,
+                events_scanned: inputs.events_scanned,
+                theme,
+            }),
+        };
+        render_body_region(f, body_region, &mut body, theme)
+    };
 
     // The detail bar's PR chip, diff count, and procs count live in the header
     // strip and row (above/elsewhere), so the chip row here carries pinned
@@ -328,6 +361,151 @@ fn draw_reply_row(
         .collect()
 }
 
+/// What a repo header's bar draws from. Borrowed for one draw call.
+pub struct RepoBarInputs<'a> {
+    pub repo: &'a Repo,
+    /// All of the repo's workspaces, oldest first (see
+    /// [`crate::ui::detail_modules::RepoContext::workspaces`]).
+    pub workspaces: &'a [crate::ui::detail_modules::RepoWorkspace<'a>],
+    pub config: &'a DetailBarConfig,
+    pub registry: &'a crate::ui::detail_modules::Registry,
+    /// As [`DetailInputs::scroll_offsets`].
+    pub scroll_offsets: &'a mut Vec<u16>,
+    /// As [`DetailInputs::column_weights`].
+    pub column_weights: Option<&'a [Vec<u16>]>,
+    /// As [`DetailInputs::module_focus`].
+    pub module_focus: Option<ModuleFocus<'a>>,
+}
+
+/// Render a repo header's bar into `area`: a header strip naming the
+/// repo, its workspace count and base branch, over the body of rows, and
+/// the bottom rule when the config draws one. No-op when `area` is
+/// shorter than the config's `minimum_height()`.
+pub fn render_repo_bar(
+    f: &mut Frame,
+    area: Rect,
+    inputs: &mut RepoBarInputs<'_>,
+    theme: &Theme,
+) -> DetailDrawOutput {
+    use ratatui::layout::{Constraint, Direction, Layout};
+    use ratatui::widgets::Paragraph;
+
+    let cfg = inputs.config;
+    let bottom_rule = cfg.bottom_rule;
+    let min_rows = 1 + 3 + u16::from(bottom_rule);
+    if area.height == 0 || area.height < cfg.minimum_height().max(min_rows) {
+        return DetailDrawOutput::default();
+    }
+    let mut constraints = vec![Constraint::Length(1), Constraint::Min(3)];
+    if bottom_rule {
+        constraints.push(Constraint::Length(1));
+    }
+    let chunks = Layout::default()
+        .direction(Direction::Vertical)
+        .constraints(constraints)
+        .split(area);
+    f.render_widget(
+        Paragraph::new(repo_bar_header(inputs.repo, inputs.workspaces.len(), theme)),
+        chunks[0],
+    );
+    if bottom_rule {
+        let rule = Line::from(Span::styled(
+            "─".repeat(area.width as usize),
+            theme.dim_style(),
+        ));
+        f.render_widget(Paragraph::new(rule), chunks[2]);
+    }
+    let mut body = BodyInputs {
+        config: cfg,
+        registry: inputs.registry,
+        scroll_offsets: &mut *inputs.scroll_offsets,
+        column_weights: inputs.column_weights,
+        module_focus: inputs.module_focus,
+        subject: Subject::Repo(crate::ui::detail_modules::RepoContext {
+            repo: inputs.repo,
+            workspaces: inputs.workspaces,
+            theme,
+        }),
+    };
+    let (container_rects, columns) = render_body_region(f, chunks[1], &mut body, theme);
+    DetailDrawOutput {
+        container_rects,
+        columns,
+        ..Default::default()
+    }
+}
+
+/// ` repo · 3 workspaces · base main` for a repo header's bar.
+fn repo_bar_header(repo: &Repo, workspaces: usize, theme: &Theme) -> Line<'static> {
+    let noun = if workspaces == 1 {
+        "workspace"
+    } else {
+        "workspaces"
+    };
+    let mut spans = vec![
+        Span::raw(" "),
+        Span::styled(
+            repo.name.clone(),
+            Style::default().fg(theme.path).add_modifier(Modifier::BOLD),
+        ),
+        Span::styled(format!(" · {workspaces} {noun}"), theme.dim_style()),
+    ];
+    if let Some(base) = repo.base_branch.as_deref() {
+        spans.push(Span::styled(format!(" · base {base}"), theme.dim_style()));
+    }
+    Line::from(spans)
+}
+
+/// What a bar's modules render from.
+enum Subject<'a> {
+    Workspace(crate::ui::detail_modules::DetailContext<'a>),
+    Repo(crate::ui::detail_modules::RepoContext<'a>),
+}
+
+impl Subject<'_> {
+    fn kind(&self) -> crate::ui::detail_modules::BarKind {
+        match self {
+            Self::Workspace(_) => crate::ui::detail_modules::BarKind::Workspace,
+            Self::Repo(_) => crate::ui::detail_modules::BarKind::Repo,
+        }
+    }
+
+    /// Module `m`'s body and selectable ids for this subject, or a note
+    /// when `m` can't render in this kind of bar.
+    fn lines_and_ids(
+        &self,
+        m: &dyn crate::ui::detail_modules::DetailModule,
+        width: u16,
+        theme: &Theme,
+    ) -> (Vec<Line<'static>>, Vec<(usize, String)>) {
+        if !m.scope().fits(self.kind()) {
+            let note = match self {
+                Self::Workspace(_) => "only for repo headers",
+                Self::Repo(_) => "only for workspaces",
+            };
+            return (
+                vec![Line::from(Span::styled(note, theme.dim_style()))],
+                Vec::new(),
+            );
+        }
+        match self {
+            Self::Workspace(ctx) => m.lines_and_ids(ctx, width),
+            Self::Repo(ctx) => m.repo_lines_and_ids(ctx, width),
+        }
+    }
+}
+
+/// The parts of a bar the body region draws from, shared by the
+/// workspace bar and a repo header's bar.
+struct BodyInputs<'a> {
+    config: &'a DetailBarConfig,
+    registry: &'a crate::ui::detail_modules::Registry,
+    scroll_offsets: &'a mut Vec<u16>,
+    column_weights: Option<&'a [Vec<u16>]>,
+    module_focus: Option<ModuleFocus<'a>>,
+    subject: Subject<'a>,
+}
+
 /// What [`render_body_region`] drew: each container's content rect by
 /// slot (`None` for one not drawn), and per row the full column rects
 /// of rows with two or more containers side by side.
@@ -336,7 +514,7 @@ type BodyRects = (Vec<Option<Rect>>, Vec<Vec<Rect>>);
 fn render_body_region(
     f: &mut Frame,
     area: Rect,
-    inputs: &mut DetailInputs<'_>,
+    inputs: &mut BodyInputs<'_>,
     theme: &Theme,
 ) -> BodyRects {
     use ratatui::layout::{Constraint, Direction, Layout};
@@ -438,26 +616,7 @@ fn render_body_region(
         f.render_widget(Paragraph::new(rule_line.clone()), v_chunks[i * 2 - 1]);
     }
 
-    let ctx = crate::ui::detail_modules::DetailContext {
-        repo: inputs.repo,
-        workspace: inputs.workspace,
-        events: inputs.events,
-        recap: inputs.recap,
-        procs: inputs.procs,
-        subagents: inputs.subagents,
-        diff: inputs.diff,
-        diff_per_file: inputs.diff_per_file,
-        git_status: inputs.git_status,
-        ahead_of_base: inputs.ahead_of_base,
-        commits: inputs.commits,
-        lifecycle: inputs.lifecycle,
-        pr_title: inputs.pr_title,
-        pr_number: inputs.pr_number,
-        status: inputs.status,
-        ago_secs: inputs.ago_secs,
-        events_scanned: inputs.events_scanned,
-        theme,
-    };
+    let subject = &inputs.subject;
     let registry = inputs.registry;
     let module_focus = inputs.module_focus;
     let weights = inputs.column_weights;
@@ -505,7 +664,7 @@ fn render_body_region(
                 f,
                 content,
                 ids,
-                &ctx,
+                subject,
                 registry,
                 theme,
                 &mut scroll_offsets[*slot],
@@ -564,7 +723,7 @@ fn render_container(
     f: &mut Frame,
     area: Rect,
     module_ids: &[String],
-    ctx: &crate::ui::detail_modules::DetailContext<'_>,
+    subject: &Subject<'_>,
     reg: &crate::ui::detail_modules::Registry,
     theme: &Theme,
     offset: &mut u16,
@@ -602,7 +761,7 @@ fn render_container(
                 let body_start = virtual_lines.len();
                 // Body and ids from one cache read, so the highlight is on
                 // the row the action will get.
-                let (body, lines) = m.lines_and_ids(ctx, content_width);
+                let (body, lines) = subject.lines_and_ids(m, content_width, theme);
                 let body_len = body.len();
                 virtual_lines.extend(body);
                 if let Some(fc) = focused {
@@ -2624,7 +2783,16 @@ mod tests {
                     width: 40,
                     height: 10,
                 };
-                render_container(f, area, &ids, &ctx, &reg, &theme, &mut offset, None);
+                render_container(
+                    f,
+                    area,
+                    &ids,
+                    &Subject::Workspace(ctx),
+                    &reg,
+                    &theme,
+                    &mut offset,
+                    None,
+                );
             })
             .unwrap();
         let buf = terminal.backend().buffer();
@@ -2680,7 +2848,16 @@ mod tests {
                     width: 40,
                     height: 4,
                 };
-                render_container(f, area, &ids, &ctx, &reg, &theme, &mut offset, None);
+                render_container(
+                    f,
+                    area,
+                    &ids,
+                    &Subject::Workspace(ctx),
+                    &reg,
+                    &theme,
+                    &mut offset,
+                    None,
+                );
             })
             .unwrap();
         let buf = terminal.backend().buffer();
@@ -2734,7 +2911,16 @@ mod tests {
                     width: 40,
                     height: 10,
                 };
-                render_container(f, area, &ids, &ctx, &reg, &theme, &mut offset, None);
+                render_container(
+                    f,
+                    area,
+                    &ids,
+                    &Subject::Workspace(ctx),
+                    &reg,
+                    &theme,
+                    &mut offset,
+                    None,
+                );
             })
             .unwrap();
         // Title + 1 dash line = 2 rows total. Area is 10 rows. max_offset = 0.

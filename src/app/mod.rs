@@ -78,7 +78,7 @@ pub(crate) use remote::{
 };
 pub(crate) use repo_setting::apply_repo_setting;
 pub(crate) use run::rescan_processes;
-pub(crate) use selection::reset_detail_scroll_on_workspace_change;
+pub(crate) use selection::reset_detail_scroll_on_target_change;
 pub(crate) use session::{
     attach_workspace, ensure_instance_session, ensure_workspace_session, refuse_without_worktree,
     restore_attached_state, save_layout_for, schedule_detach_refresh, toggle_workspace_shared,

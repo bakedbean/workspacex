@@ -73,6 +73,7 @@ local TRANSCRIPT_MAX = 8000 -- bytes kept from the end of a transcript
 local convos, by_id, fetched_at, err = {}, {}, 0, nil
 local details = {} -- id -> comment summary, kept while lastMessageAt holds
 local pending, loaded = false, false
+local opener -- "open" on macOS, "xdg-open" elsewhere; set on first use
 local workspace -- the ElloCharlie workspace's address, from /me
 
 -- GET `path` and run `filter` over it; returns jq's output or nil and an
@@ -374,7 +375,12 @@ return {
       run = function(ctx, id)
         local url = link(id)
         if not url then error("couldn't look up the ElloCharlie workspace address") end
-        wsx.exec({ "xdg-open", url })
+        if opener == nil then
+          local r = wsx.exec({ "uname", "-s" })
+          opener = r.stdout:match("^Darwin") and "open" or "xdg-open"
+        end
+        local r = wsx.exec({ opener, url })
+        if r.code and r.code ~= 0 then error(opener .. " couldn't open " .. url) end
       end,
     },
   },

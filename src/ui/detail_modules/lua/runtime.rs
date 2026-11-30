@@ -108,13 +108,23 @@ pub struct CreateRequest {
     pub prompt: Option<String>,
 }
 
+/// Something an action asked the dashboard to do.
+#[derive(Debug, Clone, PartialEq, Eq)]
+pub enum ModuleRequest {
+    /// `wsx.create_workspace`.
+    Create(CreateRequest),
+    /// `wsx.open_workspace`: select a workspace and attach to it. `repo`
+    /// `None` means the repo the module rendered for.
+    Open { repo: Option<String>, name: String },
+}
+
 pub struct Runtime {
     lua: Lua,
     render: Function,
     actions: Vec<(ActionKey, Function)>,
     /// `wsx.create_workspace` calls made by the running action; `None`
     /// outside actions, which is what keeps the call out of `render`.
-    outbox: Rc<RefCell<Option<Vec<CreateRequest>>>>,
+    outbox: Rc<RefCell<Option<Vec<ModuleRequest>>>>,
     /// The worktree of the workspace being rendered; `None` while the
     /// file loads, which is what keeps `wsx.exec` out of load time.
     cwd: Rc<RefCell<Option<PathBuf>>>,
@@ -176,14 +186,15 @@ impl Runtime {
     }
 
     /// Run the action bound to `key` on the line with id `id`, with the
-    /// `ctx` of `snap`. Returns the `wsx.create_workspace` requests it
-    /// made; an action that fails returns none of them.
+    /// `ctx` of `snap`. Returns the `wsx.create_workspace` and
+    /// `wsx.open_workspace` requests it made; an action that fails returns
+    /// none of them.
     pub fn run_action(
         &self,
         snap: &Snapshot,
         key: ActionKey,
         id: &str,
-    ) -> Result<Vec<CreateRequest>, String> {
+    ) -> Result<Vec<ModuleRequest>, String> {
         let Some((_, f)) = self.actions.iter().find(|(k, _)| *k == key) else {
             return Err(format!("the module has no `{}` action", key.label()));
         };
@@ -391,6 +402,27 @@ fn create_request(opts: &Table) -> mlua::Result<CreateRequest> {
     })
 }
 
+/// Read `wsx.open_workspace`'s options table.
+fn open_request(opts: &Table) -> mlua::Result<ModuleRequest> {
+    let string = |key: &str| -> mlua::Result<Option<String>> {
+        match opts.get::<Value>(key)? {
+            Value::Nil => Ok(None),
+            Value::String(s) => Ok(Some(s.to_string_lossy())),
+            other => Err(lua_err(format!(
+                "wsx.open_workspace: `{key}` must be a string, got {}",
+                other.type_name()
+            ))),
+        }
+    };
+    let name = string("name")?
+        .filter(|n| !n.trim().is_empty())
+        .ok_or_else(|| lua_err("wsx.open_workspace: `name` is required"))?;
+    Ok(ModuleRequest::Open {
+        repo: string("repo")?,
+        name: name.trim().to_string(),
+    })
+}
+
 /// Clamp a module's `interval` into `[MIN_INTERVAL, MAX_INTERVAL]`.
 /// `secs` must be finite.
 fn interval_from_secs(secs: f64) -> Duration {
@@ -413,7 +445,7 @@ fn opt_string(t: &Table, key: &str) -> Result<Option<String>, String> {
 fn sandbox(
     cwd: Rc<RefCell<Option<PathBuf>>>,
     deadline: Rc<Cell<Option<Instant>>>,
-    outbox: Rc<RefCell<Option<Vec<CreateRequest>>>>,
+    outbox: Rc<RefCell<Option<Vec<ModuleRequest>>>>,
 ) -> mlua::Result<Lua> {
     let libs = StdLib::STRING
         | StdLib::TABLE
@@ -495,6 +527,7 @@ fn sandbox(
         })?,
     )?;
 
+    let open_outbox = outbox.clone();
     wsx.set(
         "create_workspace",
         lua.create_function(move |_, opts: Table| {
@@ -505,10 +538,35 @@ fn sandbox(
                     "wsx.create_workspace is only available inside an action",
                 ));
             };
-            if queued.len() >= MAX_CREATES {
+            let creates = queued
+                .iter()
+                .filter(|r| matches!(r, ModuleRequest::Create(_)))
+                .count();
+            if creates >= MAX_CREATES {
                 return Err(lua_err(format!(
                     "wsx.create_workspace: at most {MAX_CREATES} workspaces per action"
                 )));
+            }
+            queued.push(ModuleRequest::Create(req));
+            Ok(())
+        })?,
+    )?;
+
+    wsx.set(
+        "open_workspace",
+        lua.create_function(move |_, opts: Table| {
+            let req = open_request(&opts)?;
+            let mut outbox = open_outbox.borrow_mut();
+            let Some(queued) = outbox.as_mut() else {
+                return Err(lua_err(
+                    "wsx.open_workspace is only available inside an action",
+                ));
+            };
+            if queued
+                .iter()
+                .any(|r| matches!(r, ModuleRequest::Open { .. }))
+            {
+                return Err(lua_err("wsx.open_workspace: one workspace per action"));
             }
             queued.push(req);
             Ok(())
@@ -922,12 +980,12 @@ mod tests {
             .unwrap();
         assert_eq!(
             reqs,
-            vec![CreateRequest {
+            vec![ModuleRequest::Create(CreateRequest {
                 repo: None,
                 name: Some("cs-t1".into()),
                 tags: vec!["support".into()],
                 prompt: Some("look at t1 in demo".into()),
-            }]
+            })]
         );
         assert!(
             rt.run_action(&snap_in(dir.path()), ActionKey::Char('o'), "t1")
@@ -993,6 +1051,80 @@ mod tests {
             .run_action(&snap_in(dir.path()), ActionKey::Enter, "x")
             .unwrap_err();
         assert!(e.contains("at most"), "{e}");
+    }
+
+    #[test]
+    fn an_action_queues_one_open_request() {
+        let (_, rt) = Runtime::load(
+            "open",
+            r#"return { render = function() end, actions = {
+                enter = function(ctx, id) wsx.open_workspace({ name = " pr-" .. id .. " " }) end,
+                r = function() wsx.open_workspace({ name = "a", repo = "other" }) end,
+                t = function() wsx.open_workspace({ name = "a" }) wsx.open_workspace({ name = "b" }) end,
+                n = function() wsx.open_workspace({}) end,
+            } }"#,
+        )
+        .unwrap();
+        let dir = tempfile::tempdir().unwrap();
+        let run = |k| rt.run_action(&snap_in(dir.path()), k, "12");
+        assert_eq!(
+            run(ActionKey::Enter).unwrap(),
+            vec![ModuleRequest::Open {
+                repo: None,
+                name: "pr-12".into()
+            }]
+        );
+        assert_eq!(
+            run(ActionKey::Char('r')).unwrap(),
+            vec![ModuleRequest::Open {
+                repo: Some("other".into()),
+                name: "a".into()
+            }]
+        );
+        assert!(
+            run(ActionKey::Char('t'))
+                .unwrap_err()
+                .contains("one workspace per action")
+        );
+        assert!(
+            run(ActionKey::Char('n'))
+                .unwrap_err()
+                .contains("`name` is required")
+        );
+        // An action that fails after queueing an open drops it.
+        let (_, failing) = Runtime::load(
+            "open_err",
+            r#"return { render = function() end, actions = {
+                enter = function() wsx.open_workspace({ name = "a" }) error("boom") end,
+            } }"#,
+        )
+        .unwrap();
+        assert!(
+            failing
+                .run_action(&snap_in(dir.path()), ActionKey::Enter, "1")
+                .unwrap_err()
+                .contains("boom")
+        );
+    }
+
+    #[test]
+    fn open_workspace_is_refused_outside_actions() {
+        let (_, rt) = Runtime::load(
+            "r",
+            r#"return { render = function()
+                local ok, e = pcall(wsx.open_workspace, { name = "x" })
+                return { tostring(ok), tostring(e) }
+            end }"#,
+        )
+        .unwrap();
+        let dir = tempfile::tempdir().unwrap();
+        let out = texts(&rt.render(&snap_in(dir.path()), 80).unwrap());
+        assert_eq!(out[0], "false");
+        assert!(
+            out[1].contains("only available inside an action"),
+            "{}",
+            out[1]
+        );
     }
 
     #[test]

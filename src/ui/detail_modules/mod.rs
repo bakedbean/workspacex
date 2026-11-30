@@ -43,6 +43,9 @@ pub struct DetailContext<'a> {
     pub status: Status,
     pub ago_secs: Option<u64>,
     pub events_scanned: bool,
+    /// All of the repo's workspaces, oldest first, as
+    /// [`RepoContext::workspaces`]. Lua modules see them as `ctx.workspaces`.
+    pub repo_workspaces: &'a [RepoWorkspace<'a>],
     pub theme: &'a Theme,
 }
 
@@ -127,6 +130,12 @@ pub trait DetailModule: Send + Sync {
     /// module menu.
     fn description(&self) -> &str {
         ""
+    }
+
+    /// Whether the module reads the repo's other workspaces in a
+    /// workspace's bar, which costs a status lookup per workspace to build.
+    fn reads_repo_workspaces(&self) -> bool {
+        false
     }
 
     /// Which bars the module can render in. The layout editor only
@@ -357,6 +366,7 @@ pub(crate) mod tests_helpers {
             status: Status::Idle,
             ago_secs: None,
             events_scanned: false,
+            repo_workspaces: &[],
             theme,
         }
     }

@@ -7,7 +7,7 @@
 //! through workspaces) costs one render.
 
 use super::context::Snapshot;
-use super::runtime::{ActionKey, CreateRequest, ModuleDef, Runtime};
+use super::runtime::{ActionKey, CreateRequest, ModuleDef, ModuleRequest, Runtime};
 use super::spans::Rendered;
 use crate::ui::detail_modules::BarTarget;
 use std::collections::{HashMap, VecDeque};
@@ -36,6 +36,12 @@ pub enum ModuleEvent {
         module: String,
         repo: String,
         request: CreateRequest,
+    },
+    /// `wsx.open_workspace`, with `repo` already defaulted likewise.
+    Open {
+        module: String,
+        repo: String,
+        name: String,
     },
     ActionFailed {
         module: String,
@@ -297,16 +303,21 @@ fn act(name: &str, rt: &Runtime, shared: &Shared, events: &Sender<ModuleEvent>, 
     .unwrap_or_else(|_| Err("the module crashed wsx's Lua host".into()));
     match result {
         Ok(requests) => {
+            let default_repo = || a.snap.repo_name().to_string();
             for request in requests {
-                let repo = request
-                    .repo
-                    .clone()
-                    .unwrap_or_else(|| a.snap.repo_name().to_string());
-                let _ = events.send(ModuleEvent::Create {
-                    module: name.to_string(),
-                    repo,
-                    request,
-                });
+                let event = match request {
+                    ModuleRequest::Create(request) => ModuleEvent::Create {
+                        module: name.to_string(),
+                        repo: request.repo.clone().unwrap_or_else(default_repo),
+                        request,
+                    },
+                    ModuleRequest::Open { repo, name: ws } => ModuleEvent::Open {
+                        module: name.to_string(),
+                        repo: repo.unwrap_or_else(default_repo),
+                        name: ws,
+                    },
+                };
+                let _ = events.send(event);
             }
         }
         Err(error) => {

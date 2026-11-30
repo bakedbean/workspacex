@@ -30,7 +30,7 @@ Then press `b`, then `a`, pick **BRANCH AGE**, and press `Enter`.
 
 The module's id is its file name without `.lua`, lowercased, with characters other than letters, digits and `_` turned into `_`. So `ci-status.lua` has the id `ci_status`. That's the name the `rows` setting uses. A file whose id matches a built-in module, such as `git.lua`, is skipped. So is a file whose id matches another custom file's: if `ci-status.lua` and `ci_status.lua` both exist, the one that sorts first by name (`ci-status.lua`) wins. The skipped file is picked up as soon as the id frees up. Skipped files are noted in the wsx log.
 
-More examples are in [`docs/examples/modules`](https://github.com/bakedbean/workspacex/tree/main/docs/examples/modules): TODO counts per file, GitHub Actions runs for the branch, and support conversations you can start workspaces from.
+More examples are in [`docs/examples/modules`](https://github.com/bakedbean/workspacex/tree/main/docs/examples/modules): TODO counts per file, GitHub Actions runs for the branch, open pull requests nobody has reviewed yet, and support conversations you can start workspaces from.
 
 ## The module table
 
@@ -87,7 +87,7 @@ actions = {
 }
 ```
 
-Each key is `enter` or a single character other than `j`, `k`, `g` and `G`, which move the cursor. The value is a function, or a table with `run` and a `label` to show next to the title (the key itself by default). `run(ctx, id)` gets the selected line's `id` and the `ctx` the module last rendered with in that bar (the workspace's, or in a repo header's bar the repo's). It runs on the module's thread with the same limits as `render`, and can use `wsx.exec` and `wsx.read_file`. When it fails, the error shows in the footer for a few seconds. When it finishes, the module renders again.
+Each key is `enter` or a single character other than `j`, `k`, `g` and `G`, which move the cursor. The value is a function, or a table with `run` and a `label` to show next to the title (the key itself by default). `run(ctx, id)` gets the selected line's `id` and the `ctx` the module last rendered with in that bar (the workspace's, or in a repo header's bar the repo's). It runs on the module's thread with the same limits as `render`, and can use `wsx.exec`, `wsx.read_file`, `wsx.create_workspace` and `wsx.open_workspace`. When it fails, the error shows in the footer for a few seconds. When it finishes, the module renders again.
 
 The cursor follows the `id`, not the line number, so keep ids unique and stable across renders: a refresh that reorders the list keeps the same item selected. If the selected id disappears, the cursor goes back to the first selectable line, and a key pressed in that moment does nothing and says the list changed. The action gets the id exactly as `render` returned it (a number arrives as a string). An id may be at most 1,024 bytes.
 
@@ -105,6 +105,10 @@ Inside an action, `wsx.create_workspace(opts)` creates a workspace the way `n` d
 | `repo`   | A repo name. Defaults to the repo the module rendered for              |
 
 The workspace is created after the action finishes, and is then selected. When there's a `prompt`, wsx starts the workspace's agent and sends it the prompt, as `wsx workspace create --prompt` does. A name that's taken, already being created, or that git can't use, an unknown repo, a bad tag, or a create that fails shows an error in the footer instead. If the action fails after calling `wsx.create_workspace`, nothing is created. An action can create at most 10 workspaces.
+
+### `wsx.open_workspace`
+
+Inside an action, `wsx.open_workspace({ name = ..., repo = ... })` opens a workspace, as `Enter` on its row does: it attaches to the workspace's agent, starting it if it isn't running, and selects the row when the dashboard lists it. `repo` defaults to the repo the module rendered for. It happens after the action finishes, and not at all if the action fails. A workspace that doesn't exist (by then) shows an error in the footer. An action can open one workspace. To open a workspace if there is one and create it otherwise, look it up in [`ctx.workspaces`](#the-ctx-table) first.
 
 ## The `ctx` table
 
@@ -126,6 +130,7 @@ In a workspace's bar:
 | `ctx.recap`         | `{ goal, state, next }` from `wsx recap set`                                                      |
 | `ctx.procs`         | `{ { pid, command }, ... }`, [tracked processes](process-tracking.md)                             |
 | `ctx.ago_secs`      | Seconds since the workspace's last activity                                                       |
+| `ctx.workspaces`    | All of the repo's active (not archived) workspaces, this one included, as in [a repo header's bar](#in-a-repo-headers-bar) |
 
 ### In a repo header's bar
 
@@ -145,6 +150,7 @@ Fields may be added in later versions, but none will be renamed or removed witho
 | `wsx.read_file(path)`     | Returns a file's contents, or `nil` and an error message                                          |
 | `wsx.log(msg)`            | Writes `msg` to the wsx log. `print` does the same                                                |
 | `wsx.create_workspace(opts)` | Creates a workspace. Only in an action; see [`wsx.create_workspace`](#wsxcreate_workspace)     |
+| `wsx.open_workspace(opts)` | Opens a workspace. Only in an action; see [`wsx.open_workspace`](#wsxopen_workspace)           |
 | `wsx.api_version`         | `1`                                                                                               |
 
 `wsx.exec` takes the program and its arguments as a list, such as `{ "git", "status", "--short" }`. It runs in the workspace's worktree (in a repo header's bar, the repo's checkout); `opts.cwd` names another directory, relative to that. `opts.timeout` is in seconds (default 5, at most 30). wsx never waits past the timeout: a program that runs over is killed along with everything it started, and the result has `timed_out = true` and `code = nil`. A program that exits in time but leaves background processes holding its output also gets `timed_out = true`; those processes are killed, and `code` is the program's own exit code. `stdout` and `stderr` each keep the first 1 MiB. A program that can't be started, for example because it isn't installed, raises an error, which you can catch with `pcall`.
@@ -158,7 +164,7 @@ Modules get Lua's `string`, `table`, `math`, `utf8` and `coroutine` libraries, a
 Each module loads and runs on its own thread, never in the middle of drawing the screen, so a slow module can't slow the dashboard down. While a file loads, and while the module renders for the first time, the bar shows `…`. When you edit a file, the previous version keeps showing until the new one has loaded. After that it shows the last result until a new one arrives. wsx renders a module again:
 
 - once `interval` has passed,
-- when the workspace's dashboard data changes: its status, diff or git counts, commits, PR, recap or processes. This happens at most once a second, so a module showing that data keeps pace with the built-in modules whatever its `interval`,
+- when the workspace's dashboard data changes: its status, diff or git counts, commits, PR, recap or processes, or one of the repo's workspaces is added or removed, or changes its name, branch, status or PR. This happens at most once a second, so a module showing that data keeps pace with the built-in modules whatever its `interval`,
 - when you select another workspace (or repo header),
 - in a repo header's bar, when one of the repo's workspaces is added or removed, or changes its name, branch, status or PR, and
 - when the column's width changes.

@@ -9,7 +9,7 @@
 
 use crate::git::forge::BranchLifecycle;
 use crate::ui::dashboard::status::Status;
-use crate::ui::detail_modules::{DetailContext, RepoContext};
+use crate::ui::detail_modules::{DetailContext, RepoContext, RepoWorkspace};
 use mlua::{Lua, Table};
 use std::path::{Path, PathBuf};
 
@@ -86,19 +86,7 @@ impl RepoSnapshot {
             repo_name: ctx.repo.name.clone(),
             repo_path: ctx.repo.path.clone(),
             base_branch: ctx.repo.base_branch.clone(),
-            workspaces: ctx
-                .workspaces
-                .iter()
-                .map(|w| RepoWorkspaceSnapshot {
-                    name: w.workspace.name.clone(),
-                    branch: w.workspace.branch.clone(),
-                    worktree: w.workspace.worktree_path.clone(),
-                    status: status_name(w.status),
-                    pr_number: w.pr_number,
-                    pr_state: w.lifecycle.map(lifecycle_name),
-                    ago_secs: w.ago_secs,
-                })
-                .collect(),
+            workspaces: workspace_rows(ctx.workspaces),
         }
     }
 
@@ -110,24 +98,58 @@ impl RepoSnapshot {
         repo.set("path", self.repo_path.to_string_lossy().as_ref())?;
         repo.set("base_branch", self.base_branch.as_deref())?;
         t.set("repo", repo)?;
-        let list = lua.create_table()?;
-        for (i, w) in self.workspaces.iter().enumerate() {
-            let ws = lua.create_table()?;
-            ws.set("name", w.name.as_str())?;
-            ws.set("branch", w.branch.as_str())?;
-            ws.set("path", w.worktree.to_string_lossy().as_ref())?;
-            ws.set("status", w.status)?;
-            if w.pr_number.is_some() || w.pr_state.is_some() {
-                let pr = lua.create_table()?;
-                pr.set("number", w.pr_number)?;
-                pr.set("state", w.pr_state)?;
-                ws.set("pr", pr)?;
-            }
-            ws.set("ago_secs", w.ago_secs)?;
-            list.set(i + 1, ws)?;
-        }
-        t.set("workspaces", list)?;
+        t.set("workspaces", workspaces_to_lua(lua, &self.workspaces)?)?;
         Ok(t)
+    }
+}
+
+fn workspace_rows(rows: &[RepoWorkspace<'_>]) -> Vec<RepoWorkspaceSnapshot> {
+    rows.iter()
+        .map(|w| RepoWorkspaceSnapshot {
+            name: w.workspace.name.clone(),
+            branch: w.workspace.branch.clone(),
+            worktree: w.workspace.worktree_path.clone(),
+            status: status_name(w.status),
+            pr_number: w.pr_number,
+            pr_state: w.lifecycle.map(lifecycle_name),
+            ago_secs: w.ago_secs,
+        })
+        .collect()
+}
+
+/// `ctx.workspaces`, the same in both kinds of bar.
+fn workspaces_to_lua(lua: &Lua, rows: &[RepoWorkspaceSnapshot]) -> mlua::Result<Table> {
+    let list = lua.create_table()?;
+    for (i, w) in rows.iter().enumerate() {
+        let ws = lua.create_table()?;
+        ws.set("name", w.name.as_str())?;
+        ws.set("branch", w.branch.as_str())?;
+        ws.set("path", w.worktree.to_string_lossy().as_ref())?;
+        ws.set("status", w.status)?;
+        if w.pr_number.is_some() || w.pr_state.is_some() {
+            let pr = lua.create_table()?;
+            pr.set("number", w.pr_number)?;
+            pr.set("state", w.pr_state)?;
+            ws.set("pr", pr)?;
+        }
+        ws.set("ago_secs", w.ago_secs)?;
+        list.set(i + 1, ws)?;
+    }
+    Ok(list)
+}
+
+/// Hash what `ctx.workspaces` carries but the ages.
+fn hash_workspaces(rows: &[RepoWorkspace<'_>], h: &mut impl std::hash::Hasher) {
+    use std::hash::Hash;
+    rows.len().hash(h);
+    for w in rows {
+        w.workspace.id.hash(h);
+        w.workspace.name.hash(h);
+        w.workspace.branch.hash(h);
+        w.workspace.worktree_path.hash(h);
+        w.status.hash(h);
+        w.pr_number.hash(h);
+        w.lifecycle.map(lifecycle_name).hash(h);
     }
 }
 
@@ -140,16 +162,7 @@ pub fn repo_fingerprint(ctx: &RepoContext<'_>) -> u64 {
     // Also where `wsx.exec` runs.
     ctx.repo.path.hash(&mut h);
     ctx.repo.base_branch.hash(&mut h);
-    ctx.workspaces.len().hash(&mut h);
-    for w in ctx.workspaces {
-        w.workspace.id.hash(&mut h);
-        w.workspace.name.hash(&mut h);
-        w.workspace.branch.hash(&mut h);
-        w.workspace.worktree_path.hash(&mut h);
-        w.status.hash(&mut h);
-        w.pr_number.hash(&mut h);
-        w.lifecycle.map(lifecycle_name).hash(&mut h);
-    }
+    hash_workspaces(ctx.workspaces, &mut h);
     h.finish()
 }
 
@@ -171,6 +184,8 @@ pub struct WorkspaceSnapshot {
     pub recap: Option<(Option<String>, Option<String>, Option<String>)>,
     pub procs: Vec<(i32, String)>,
     pub ago_secs: Option<u64>,
+    /// The repo's workspaces, this one included.
+    pub workspaces: Vec<RepoWorkspaceSnapshot>,
 }
 
 fn status_name(s: Status) -> &'static str {
@@ -221,6 +236,7 @@ pub fn fingerprint(ctx: &DetailContext<'_>) -> u64 {
     for p in ctx.procs {
         p.pid.hash(&mut h);
     }
+    hash_workspaces(ctx.repo_workspaces, &mut h);
     h.finish()
 }
 
@@ -260,6 +276,7 @@ impl WorkspaceSnapshot {
                 })
                 .collect(),
             ago_secs: ctx.ago_secs,
+            workspaces: workspace_rows(ctx.repo_workspaces),
         }
     }
 
@@ -330,6 +347,7 @@ impl WorkspaceSnapshot {
         }
         t.set("procs", procs)?;
         t.set("ago_secs", self.ago_secs)?;
+        t.set("workspaces", workspaces_to_lua(lua, &self.workspaces)?)?;
         Ok(t)
     }
 }
@@ -379,8 +397,32 @@ mod tests {
     }
 
     #[test]
+    fn workspace_snapshot_lists_the_repos_workspaces() {
+        let mut ctx = stub_context();
+        let rows = [RepoWorkspace {
+            workspace: ctx.workspace,
+            status: Status::Waiting,
+            pr_number: Some(9),
+            lifecycle: Some(BranchLifecycle::PrOpen),
+            ago_secs: None,
+        }];
+        let empty = fingerprint(&ctx);
+        ctx.repo_workspaces = &rows;
+        assert_ne!(fingerprint(&ctx), empty, "siblings must count");
+        let lua = Lua::new();
+        lua.globals()
+            .set("ctx", Snapshot::from_ctx(&ctx).to_lua(&lua).unwrap())
+            .unwrap();
+        let out: String = lua
+            .load("local w = ctx.workspaces[1] return #ctx.workspaces .. ' ' .. w.name .. ' ' .. w.pr.number")
+            .eval()
+            .unwrap();
+        assert_eq!(out, "1 ws 9");
+    }
+
+    #[test]
     fn repo_snapshot_lists_the_repos_workspaces() {
-        use crate::ui::detail_modules::{RepoContext, RepoWorkspace};
+        use crate::ui::detail_modules::RepoContext;
         let base = stub_context();
         let workspaces = [RepoWorkspace {
             workspace: base.workspace,
@@ -415,7 +457,7 @@ mod tests {
 
     #[test]
     fn repo_fingerprint_tracks_workspaces_but_not_ages() {
-        use crate::ui::detail_modules::{RepoContext, RepoWorkspace};
+        use crate::ui::detail_modules::RepoContext;
         let base = stub_context();
         let mut row = RepoWorkspace {
             workspace: base.workspace,
@@ -441,7 +483,7 @@ mod tests {
 
     #[test]
     fn repo_fingerprint_tracks_paths() {
-        use crate::ui::detail_modules::{RepoContext, RepoWorkspace};
+        use crate::ui::detail_modules::RepoContext;
         let base = stub_context();
         let fp = |repo: &crate::data::store::Repo, ws: &crate::data::store::Workspace| {
             let rows = [RepoWorkspace {

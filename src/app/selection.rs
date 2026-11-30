@@ -286,20 +286,21 @@ impl App {
 }
 
 /// Zero detail-bar scroll offsets and update the sentinel when the
-/// selected workspace changes. Called by `app::render::draw` before the
+/// bar's subject (a workspace or a repo header) changes. Called by
+/// `app::render::draw` before the
 /// detail bar renders. Takes the two fields by mutable reference rather
 /// than `&mut App` so the caller can hold an immutable borrow of
 /// `app.workspaces` (or another field) at the same call site — direct
 /// field access lets the borrow checker split disjoint borrows where a
 /// method on `&mut App` cannot.
-pub(crate) fn reset_detail_scroll_on_workspace_change(
+pub(crate) fn reset_detail_scroll_on_target_change<T: PartialEq>(
     offsets: &mut [u16],
-    last_workspace: &mut Option<crate::data::store::WorkspaceId>,
-    current: Option<crate::data::store::WorkspaceId>,
+    last_target: &mut Option<T>,
+    current: Option<T>,
 ) {
-    if *last_workspace != current {
+    if *last_target != current {
         offsets.iter_mut().for_each(|o| *o = 0);
-        *last_workspace = current;
+        *last_target = current;
     }
 }
 

@@ -168,7 +168,7 @@ impl App {
             attention_rects: Vec::new(),
             attention_more_rect: None,
             detail_scroll_offsets: Vec::new(),
-            detail_scroll_last_workspace: None,
+            detail_scroll_last_target: None,
             detail_container_rects: Vec::new(),
             detail_drawn_slots: None,
             detail_columns: Vec::new(),
@@ -943,10 +943,10 @@ pub struct App {
     /// wheel via `handle_mouse`, clamped on every draw to
     /// `content_height - visible_height` for the matching container.
     pub detail_scroll_offsets: Vec<u16>,
-    /// Sentinel for reset-on-workspace-switch. When the selected
-    /// workspace changes, `detail_scroll_offsets` zeroes out and this
-    /// updates. See `src/ui/dashboard/detail.rs::render`.
-    pub detail_scroll_last_workspace: Option<crate::data::store::WorkspaceId>,
+    /// Sentinel for reset-on-switch. When the bar's subject (a
+    /// workspace, or a repo header) changes, `detail_scroll_offsets`
+    /// zeroes out and this updates. See `src/ui/dashboard/detail.rs::render`.
+    pub detail_scroll_last_target: Option<crate::ui::detail_modules::BarTarget>,
     /// Rect for each rendered detail-bar container slot, populated each
     /// draw and consumed by `handle_mouse` for hit-testing wheel events.
     /// Mirrors the `chip_rects` draw-populates-input-reads pattern.

@@ -6,17 +6,17 @@
 -- Copy to ~/.config/wsx/modules/support_tickets.lua, add "support_tickets"
 -- to a container (in a workspace's bar or a repo header's bar; Enter creates
 -- the workspace in that bar's repo), and put an API key with the
--- `conversations:read` scope (Settings > API Keys) in a header file only you
--- can read, so it never shows up in `ps`:
+-- `conversations:read` and `users:read` scopes (Settings > API Keys) in a
+-- header file only you can read, so it never shows up in `ps`:
 --
 --   (umask 077; printf 'Authorization: Bearer <key>\n' > ~/.config/wsx/ellocharlie-header)
 --
 -- Needs `curl` and `jq`. Shows open conversations that aren't snoozed,
 -- spam or archived, most recently started first, each as three wrapped
 -- lines with a blank line between conversations: number, company, who
--- started it, the comment count and how long ago it started; the first
--- comment; and the last comment with who wrote it. A conversation whose
--- customer spoke last has its number highlighted.
+-- started it, the comment count, when it started and who it's assigned to;
+-- the first comment; and the last comment with who wrote it. A conversation
+-- whose customer spoke last has its number highlighted.
 
 local API = "https://app.ellocharlie.com/api/v1"
 local APP = "https://app.ellocharlie.com"
@@ -40,6 +40,8 @@ local CONVERSATIONS = [[
        then "waiting" else "" end),
       (.lastMessageAt // ""),
       (if .createdAt then (now - (.createdAt | time)) | floor else "" end),
+      (.assignedToUserId // ""),
+      (if .isAssignedToAi then "ai" else "" end),
       ((.emailSubject // .lastMessagePreview // "") | gsub("[\t\n\r]+"; " "))
     ]
   | @tsv
@@ -60,6 +62,7 @@ local SUMMARY = [[
       | @tsv
     end
 ]]
+local USERS = [[ .data[] | [.userId, (.user.name // .user.email // "")] | @tsv ]]
 local PARALLEL = 8 -- message fetches at once
 local COMMENT_ROWS = 3 -- rows a wrapped comment may take before it's cut
 -- The transcript for a new workspace's prompt, without internal notes.
@@ -74,6 +77,7 @@ local convos, by_id, fetched_at, err = {}, {}, 0, nil
 local details = {} -- id -> comment summary, kept while lastMessageAt holds
 local pending, loaded = false, false
 local opener -- "open" on macOS, "xdg-open" elsewhere; set on first use
+local names = {} -- user id -> name, for assignees
 local workspace -- the ElloCharlie workspace's address, from /me
 
 -- GET `path` and run `filter` over it; returns jq's output or nil and an
@@ -141,17 +145,37 @@ local function fetch_details(ids, stamps)
   end
 end
 
+-- Reload the workspace's user names. Called only when a conversation is
+-- assigned to someone not in `names`, so a new teammate shows up on the
+-- next refresh. An assignee /users doesn't list is stored as false, so it
+-- doesn't trigger a reload every refresh. On failure the old names stay.
+local function fetch_names(assignees)
+  local out = get("/users", USERS)
+  if not out then return end
+  local fresh = {}
+  for line in out:gmatch("[^\n]+") do
+    local id, name = fields(line, 2)
+    if id and id ~= "" and name ~= "" then fresh[id] = name end
+  end
+  for _, id in ipairs(assignees) do
+    if fresh[id] == nil then fresh[id] = false end
+  end
+  names = fresh
+end
+
 local function fetch()
   local out, e = get("/conversations?status=open&limit=200", CONVERSATIONS)
   if not out then return nil, e end
-  local list, index, stale, stamps = {}, {}, {}, {}
+  local list, index, stale, stamps, unknown = {}, {}, {}, {}, false
   for line in out:gmatch("[^\n]+") do
-    local id, num, company, visitor, waiting, stamp, age, subject = fields(line, 8)
+    local id, num, company, visitor, waiting, stamp, age, assignee, ai, subject = fields(line, 10)
     if id and id ~= "" and #list < SHOWN then
       local c = {
         id = id, num = num, company = company, visitor = visitor,
         waiting = waiting ~= "", subject = subject, age = tonumber(age), stamp = stamp,
+        assignee = assignee, ai = ai ~= "",
       }
+      if assignee ~= "" and names[assignee] == nil then unknown = true end
       list[#list + 1] = c
       index[id] = c
       stamps[id] = stamp
@@ -162,6 +186,13 @@ local function fetch()
     if not index[id] then details[id] = nil end
   end
   fetch_details(stale, stamps)
+  if unknown then
+    local assignees = {}
+    for _, c in ipairs(list) do
+      if c.assignee ~= "" then assignees[#assignees + 1] = c.assignee end
+    end
+    fetch_names(assignees)
+  end
   return list, index
 end
 
@@ -327,6 +358,13 @@ return {
       end
       if d then head[#head + 1] = { " · " .. pluralize_comments(d.count), "dim" } end
       if c.age then head[#head + 1] = { " · started " .. ago(c.age), "dim" } end
+      if c.assignee ~= "" then
+        head[#head + 1] = { " · assigned to " .. (names[c.assignee] or "a former teammate"), "path" }
+      elseif c.ai then
+        head[#head + 1] = { " · assigned to AI", "path" }
+      else
+        head[#head + 1] = { " · unassigned", "warn" }
+      end
       add(wrap(head, width, "", "  "), c.id)
 
       if d then

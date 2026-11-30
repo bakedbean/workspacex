@@ -1,30 +1,44 @@
 //! Keyboard focus on interactive detail bar modules: Lua modules with
 //! an `actions` table. Tab moves focus through them between the
-//! workspace list and the reply input; while one has focus, keys move
-//! its cursor over selectable lines and run its actions.
+//! workspace list and the reply input (a repo header's bar has no reply
+//! input, so there Tab goes back to the list); while one has focus, keys
+//! move its cursor over selectable lines and run its actions.
 //!
 //! See `docs/superpowers/specs/2026-11-29-lua-module-actions-design.md`.
 
 use super::{App, SelectionTarget};
 use crate::ui::PaneFocus;
-use crate::ui::detail_modules::cursor_index;
 use crate::ui::detail_modules::lua::ActionKey;
+use crate::ui::detail_modules::{BarTarget, cursor_index};
 use crossterm::event::{KeyCode, KeyEvent, KeyModifiers};
 
 /// How long a module notice stays in the footer.
 const NOTICE_MS: u64 = 5_000;
 
 impl App {
-    /// Ids of the interactive modules the selected workspace's detail
-    /// bar shows, row by row, left to right and top to bottom. Empty
-    /// when the selection isn't a workspace, the bar is hidden, or it
-    /// only shows the reply row (repo focus). A container the bar didn't
-    /// draw last time (its row dropped for lack of height, or hidden by
-    /// the narrow collapse) offers no stop: its module can't show focus.
+    /// What the shown detail bar is for: the selected workspace, or the
+    /// selected repo header (whose bar shows only once it has modules).
+    pub(crate) fn bar_target(&self) -> Option<BarTarget> {
+        match self.selected_target()? {
+            SelectionTarget::Workspace(ws) => Some(BarTarget::Workspace(ws)),
+            SelectionTarget::Repo(repo) => Some(BarTarget::Repo(repo)),
+            _ => None,
+        }
+    }
+
+    /// Ids of the interactive modules the selection's detail bar shows
+    /// (a workspace's, or a repo header's), row by row, left to right and
+    /// top to bottom. Empty when nothing with a bar is selected, the bar
+    /// is hidden, or it only shows the reply row (repo focus). A
+    /// container the bar didn't draw last time (its row dropped for lack
+    /// of height, or hidden by the narrow collapse) offers no stop: its
+    /// module can't show focus. A module that doesn't fit the bar offers
+    /// none either: it draws only a note there.
     pub(crate) fn interactive_modules(&self) -> Vec<String> {
-        if !matches!(self.selected_target(), Some(SelectionTarget::Workspace(_)))
-            || self.dashboard.focused_repo.is_some()
-        {
+        let Some(target) = self.bar_target() else {
+            return Vec::new();
+        };
+        if self.dashboard.focused_repo.is_some() {
             return Vec::new();
         }
         let cfg = crate::app::render::resolve_dashboard_detail_cfg(self);
@@ -49,7 +63,7 @@ impl App {
                 && self
                     .registry
                     .get(id)
-                    .is_some_and(|m| !m.actions().is_empty())
+                    .is_some_and(|m| !m.actions().is_empty() && m.scope().fits(target.kind()))
             {
                 ids.push(id.clone());
             }
@@ -79,8 +93,8 @@ impl App {
     }
 
     /// Send focus back to the workspace list when the focused module
-    /// can't take keys any more: the bar is hidden, the selection isn't
-    /// a workspace, or the module left the layout or lost its actions.
+    /// can't take keys any more: the bar is hidden, the selection has no
+    /// bar, or the module left the layout or lost its actions.
     pub(crate) fn settle_module_focus(&mut self, detail_visible: bool) {
         if !matches!(self.focus, PaneFocus::DetailModule) {
             return;
@@ -119,7 +133,7 @@ pub(crate) fn handle_key(app: &mut App, k: KeyEvent) -> bool {
     {
         return false;
     }
-    let Some(SelectionTarget::Workspace(ws)) = app.selected_target() else {
+    let Some(target) = app.bar_target() else {
         app.focus = PaneFocus::Dashboard;
         return true;
     };
@@ -136,7 +150,12 @@ pub(crate) fn handle_key(app: &mut App, k: KeyEvent) -> bool {
         KeyCode::Tab => {
             if !app.focus_module_after(Some(&id)) {
                 app.detail_module_focus = None;
-                app.focus = PaneFocus::DetailBarReply;
+                // Past the last module: the reply input, which only the
+                // workspace bar has.
+                app.focus = match target {
+                    BarTarget::Workspace(_) => PaneFocus::DetailBarReply,
+                    BarTarget::Repo(_) => PaneFocus::Dashboard,
+                };
             }
             return true;
         }
@@ -146,7 +165,6 @@ pub(crate) fn handle_key(app: &mut App, k: KeyEvent) -> bool {
         app.focus = PaneFocus::Dashboard;
         return true;
     };
-    let target = crate::ui::detail_modules::BarTarget::Workspace(ws);
     let lines = module.selectable(target);
     let cur = cursor_index(&lines, app.module_cursor.get(&id).map(String::as_str));
     let last = lines.len().saturating_sub(1);

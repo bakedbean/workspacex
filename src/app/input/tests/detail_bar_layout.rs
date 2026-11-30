@@ -342,3 +342,79 @@ async fn legacy_containers_open_as_one_row_and_save_as_rows() {
     assert!(v.get("containers").is_none(), "{raw}");
     assert_eq!(v["rows"], serde_json::json!([[["agents"]], [[]]]));
 }
+
+/// An app with one repo `demo`, its header selected.
+fn app_with_repo() -> (App, crate::data::store::RepoId) {
+    let mut app = app();
+    let rid = app
+        .store
+        .add_repo(std::path::Path::new("/tmp/r"), "demo", "")
+        .unwrap();
+    app.refresh().unwrap();
+    let idx = app
+        .selectable
+        .iter()
+        .position(|t| matches!(t, SelectionTarget::Repo(r) if *r == rid))
+        .unwrap();
+    app.select_index(idx);
+    (app, rid)
+}
+
+fn repo_rows(app: &App, rid: crate::data::store::RepoId) -> Rows {
+    let repo = app.repos.iter().find(|r| r.id == rid).unwrap();
+    crate::config::detail_bar_config::resolve(repo, &app.store).rows
+}
+
+#[tokio::test]
+async fn r_gives_the_repo_its_own_layout_and_r_twice_drops_it() {
+    let (mut app, rid) = app_with_repo();
+    open(&mut app).await;
+    assert_eq!(editor(&app).scope_label, "global");
+
+    press(&mut app, KeyCode::Char('R')).await;
+    assert_eq!(editor(&app).scope_label, "repo demo");
+    assert_eq!(
+        editor(&app).scope,
+        crate::app::detail_bar_layout::LayoutScope::Repo(rid)
+    );
+    assert_eq!(repo_rows(&app, rid), DetailBarConfig::default().rows);
+
+    // Edits now land on the repo alone.
+    press(&mut app, KeyCode::Char('d')).await;
+    assert_ne!(repo_rows(&app, rid), DetailBarConfig::default().rows);
+    assert_eq!(stored(&app), DetailBarConfig::default().rows);
+
+    // One R asks; another key cancels.
+    press(&mut app, KeyCode::Char('R')).await;
+    assert!(
+        editor(&app)
+            .notice
+            .as_deref()
+            .unwrap()
+            .contains("press R again")
+    );
+    press(&mut app, KeyCode::Char('j')).await;
+    press(&mut app, KeyCode::Char('R')).await;
+    assert_eq!(editor(&app).scope_label, "repo demo", "still the repo's");
+
+    press(&mut app, KeyCode::Char('R')).await;
+    assert_eq!(editor(&app).scope_label, "global");
+    assert_eq!(editor(&app).rows, stored(&app));
+    let repo = app.repos.iter().find(|r| r.id == rid).unwrap();
+    assert_eq!(repo.detail_bar_config, None);
+}
+
+#[tokio::test]
+async fn r_without_a_repo_explains_itself() {
+    let mut app = app();
+    open(&mut app).await;
+    press(&mut app, KeyCode::Char('R')).await;
+    assert_eq!(editor(&app).scope_label, "global");
+    assert!(
+        editor(&app)
+            .notice
+            .as_deref()
+            .unwrap()
+            .contains("select a repo")
+    );
+}

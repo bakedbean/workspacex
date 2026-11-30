@@ -5,6 +5,7 @@
 use super::*;
 use crate::app::detail_bar_layout::LayoutScope;
 use crate::config::detail_bar_layout::{Containers, Pos, Rows};
+use crate::data::store::RepoId;
 use crate::ui::detail_modules::Registry;
 use unicode_width::UnicodeWidthStr;
 
@@ -22,6 +23,12 @@ pub struct LayoutEditor {
     pub menu: Option<usize>,
     /// Feedback for the last key (a refused edit, a save error).
     pub notice: Option<String>,
+    /// The selection's repo, if any: `R` gives it its own layout, or
+    /// drops the one it has.
+    pub repo: Option<(RepoId, String)>,
+    /// `R` was pressed once in repo scope; a second `R` drops the repo's
+    /// layout, any other key cancels.
+    pub confirm_drop: bool,
 }
 
 impl LayoutEditor {
@@ -33,6 +40,8 @@ impl LayoutEditor {
             cursor: (0, 0, 0),
             menu: None,
             notice: None,
+            repo: None,
+            confirm_drop: false,
         }
     }
 }
@@ -119,9 +128,15 @@ pub fn render_detail_bar_layout(
     let hints: Vec<Line<'static>> = if ed.menu.is_some() {
         vec![crate::ui::drawer::hint_line(MENU_HINTS, theme)]
     } else {
+        let mut structure = STRUCTURE_HINTS.to_vec();
+        match (ed.repo.is_some(), ed.scope) {
+            (true, LayoutScope::Global) => structure.push(("R", "repo layout")),
+            (true, LayoutScope::Repo(_)) => structure.push(("R", "use global")),
+            (false, _) => {}
+        }
         vec![
             crate::ui::drawer::hint_line(MODULE_HINTS, theme),
-            crate::ui::drawer::hint_line(STRUCTURE_HINTS, theme),
+            crate::ui::drawer::hint_line(&structure, theme),
         ]
     };
     f.render_widget(Paragraph::new(hints), chunks[2]);
@@ -335,6 +350,17 @@ mod tests {
     /// An editor over a one-row layout.
     fn editor(containers: &[&[&str]]) -> LayoutEditor {
         LayoutEditor::new(LayoutScope::Global, "global".into(), vec![row(containers)])
+    }
+
+    #[test]
+    fn r_hint_follows_the_scope_and_needs_a_repo() {
+        let mut ed = editor(&[&["session_summary"]]);
+        assert!(!draw(&ed).contains("repo layout"), "no repo, no R");
+        ed.repo = Some((RepoId(1), "demo".into()));
+        let out = draw(&ed);
+        assert!(out.contains("R  repo layout"), "{out}");
+        ed.scope = LayoutScope::Repo(RepoId(1));
+        assert!(draw(&ed).contains("use global"));
     }
 
     #[test]

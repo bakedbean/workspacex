@@ -287,3 +287,63 @@ async fn a_second_rows_separator_resizes_only_that_row() {
         Some(format!(";{}", DetailBarConfig::format_widths(&after)))
     );
 }
+
+/// Give the selected workspace's repo its own three-container layout.
+fn own_layout(app: &mut App) -> crate::data::store::RepoId {
+    let rid = app.selected_repo().expect("a repo is selected");
+    app.store
+        .set_repo_detail_bar_config(
+            rid,
+            Some(r#"{"containers": [["session_summary"], ["recent_chat"], ["processes"]]}"#),
+        )
+        .unwrap();
+    app.refresh().unwrap();
+    draw(app);
+    rid
+}
+
+/// A repo with its own layout keeps its own widths: a drag stores them on
+/// the repo, leaves the global setting alone, and global widths don't
+/// reach its bar.
+#[tokio::test]
+async fn a_repo_with_its_own_layout_keeps_its_own_widths() {
+    let mut app = app();
+    app.dashboard.detail_widths = Some(vec![vec![2, 1, 1]]);
+    let rid = own_layout(&mut app);
+    let before = columns(&app);
+    assert!(
+        before[0].width.abs_diff(before[1].width) <= 1,
+        "the global widths don't apply to the repo"
+    );
+    let (x, y) = separator(&before, 0);
+    let shared = shared_app();
+    for kind in [
+        MouseEventKind::Down(MouseButton::Left),
+        MouseEventKind::Drag(MouseButton::Left),
+        MouseEventKind::Up(MouseButton::Left),
+    ] {
+        let at = if matches!(kind, MouseEventKind::Down(_)) {
+            x
+        } else {
+            x + 6
+        };
+        handle_mouse(&mut app, &shared, left(kind, at, y)).await;
+    }
+    draw(&mut app);
+    let after = columns(&app);
+    assert_eq!(after[0].width, before[0].width + 6);
+
+    let stored = app.store.repos().unwrap();
+    let repo = stored.iter().find(|r| r.id == rid).unwrap();
+    assert_eq!(
+        repo.detail_bar_widths,
+        Some(DetailBarConfig::format_widths(&widths(&after)))
+    );
+    assert_eq!(app.dashboard.detail_widths, Some(vec![vec![2, 1, 1]]));
+    assert_eq!(
+        app.store
+            .get_setting(DetailBarConfig::WIDTHS_SETTING)
+            .unwrap(),
+        None
+    );
+}

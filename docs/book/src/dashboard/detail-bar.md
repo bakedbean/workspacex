@@ -71,13 +71,24 @@ Press `b` on the dashboard to open the layout editor. It shows the bar's rows on
 | `D`                | Delete the focused row and its modules (one row always stays)  |
 | `[` / `]`          | Move the focused row up / down                                 |
 | `r`                | Reset to the default layout                                    |
+| `R`                | Give the selected repo its own layout, or (twice) go back to the global one |
 | `esc` / `b`        | Close                                                          |
 
 The module menu lists every module with a description. `[x]` marks the modules already in the focused container, and `in 2` marks a module that sits in another container (`in 1.2`, row 1 container 2, once there's more than one row). Press `enter` to add the highlighted module to the focused container. If it sits in another container, it moves, since a module shows once. If it's already in the focused container, `enter` takes it out. `d` removes it from wherever it sits. The menu stays open so you can add several modules; `esc` goes back to the containers.
 
-The editor changes the selected repo's override when that override sets a layout (`rows`, or the older `containers`; the title then reads `repo <name>`). Otherwise it changes the global layout. It rewrites only the layout (a single row under `containers`, several under `rows`), so the other fields stay as you wrote them. If the stored JSON doesn't parse, the editor shows an error instead of saving; fix the JSON with `wsx config edit detail_bar_config` or the repo's `s` drawer.
+The editor changes the selected repo's own layout when it has one (the title then reads `repo <name>`). Otherwise it changes the global layout, which every repo without its own layout shows. See [Per-repo layouts](#per-repo-layouts) for `R`. The editor rewrites only the layout (a single row under `containers`, several under `rows`), so the other fields stay as you wrote them. If the stored JSON doesn't parse, the editor shows an error instead of saving; fix the JSON with `wsx config edit detail_bar_config` or the repo's `s` drawer.
 
-Adding, deleting, or swapping containers and rows keeps the widths you dragged for the others. Those widths live in one `detail_bar_widths` setting shared by every repo, the same setting dragging writes, so an edit in one repo's layout reshapes them for all repos with a matching layout. `r` also forgets the dragged widths, so the default layout starts evenly split.
+Adding, deleting, or swapping containers and rows keeps the widths you dragged for the others, in the layout you're editing. `r` also forgets that layout's dragged widths, so the default layout starts evenly split.
+
+## Per-repo layouts
+
+To give a repo modules of its own, select the repo or one of its workspaces, press `b`, then `R`. The repo gets its own layout, starting as a copy of the global one, and the title changes to `repo <name>`. From then on the editor's changes reach that repo alone, and changes to the global layout no longer reach it.
+
+A repo with its own layout also keeps its own dragged sizes: the bar height you drag (the top edge) and the column widths (the lines between containers) are saved on the repo. `R` starts the repo with the global sizes. Repos without their own layout share the global `detail_bar_height` and `detail_bar_widths` settings, so a drag in one reaches them all.
+
+To go back, press `R` in the repo's editor, then `R` again to confirm (any other key cancels). The repo drops its layout and its dragged sizes and shows the global layout again. Other fields of its override, such as `visible`, stay.
+
+A repo that had a layout in its override before this version starts with automatic sizes (it used the global ones before); drag its bar once to set them. Versions of wsx before per-repo sizes ignore them: they show and drag the global sizes for every repo, and pick the repo's own sizes back up after you upgrade again.
 
 ## Replying
 
@@ -108,9 +119,9 @@ The `detail_bar_config` setting holds a JSON value. Every field is optional, and
 
 A one-row layout is stored under `containers`, the key versions of wsx before rows read, so it works the same if you go back to one. A layout of several rows is stored under `rows`, which older versions ignore: they show their default layout instead (or, for a repo override, the global layout). Delete rows down to one in the editor before downgrading to keep your layout. If an older version then edits `containers` while `rows` is still set, the newer version keeps showing `rows`; remove the `rows` key with `wsx config edit detail_bar_config` to pick up the older edit.
 
-To resize the bar by hand, drag its top edge (the header row or the rule under it) up or down. wsx remembers the dragged height across restarts in the `detail_bar_height` setting, which takes the place of `height` while it's set; unset it to go back to `height`. The bar never gets shorter than `min_rows`, and it always leaves the workspace list at least 10 rows. On a screen too short for both (counting the PM pane when it shows), the bar can't be dragged and takes its automatic size, `detail_bar_height` or not. A click on the edge without dragging changes nothing.
+To resize the bar by hand, drag its top edge (the header row or the rule under it) up or down. wsx remembers the dragged height across restarts in the `detail_bar_height` setting (on the repo instead, for a repo with [its own layout](#per-repo-layouts)), which takes the place of `height` while it's set; unset it to go back to `height`. The bar never gets shorter than `min_rows`, and it always leaves the workspace list at least 10 rows. On a screen too short for both (counting the PM pane when it shows), the bar can't be dragged and takes its automatic size, `detail_bar_height` or not. A click on the edge without dragging changes nothing.
 
-To resize the containers, drag the line between two of them left or right. Only the two containers beside that line change, in that row alone, and each keeps at least 12 columns, on any screen wide enough for every container to have 12. wsx remembers the widths across restarts in the `detail_bar_widths` setting, as proportions, so they keep the same split when the terminal is resized. Widths saved for a different number of containers are ignored, and that row's containers share the width evenly. Below 80 columns each row shows only its first non-empty container, so there's nothing to drag.
+To resize the containers, drag the line between two of them left or right. Only the two containers beside that line change, in that row alone, and each keeps at least 12 columns, on any screen wide enough for every container to have 12. wsx remembers the widths across restarts in the `detail_bar_widths` setting (on the repo instead, for a repo with its own layout), as proportions, so they keep the same split when the terminal is resized. Widths saved for a different number of containers are ignored, and that row's containers share the width evenly. Below 80 columns each row shows only its first non-empty container, so there's nothing to drag.
 
 With several rows, the bar's automatic height grows to give each row at least one line, up to `max_rows` and as long as that leaves the workspace list 10 rows. Rows that still don't fit drop off the bottom; drag the bar taller to show them. Interactive modules in a dropped row (or a container hidden on a narrow terminal) get no `Tab` stop until they show again. A click on the line without dragging changes nothing.
 
@@ -148,4 +159,4 @@ wsx config set detail_bar_config '{"visible": false}'
 
 To change the bar for one repo, press `s` on the dashboard, select `detail_bar_config`, and press `enter`. `$EDITOR` opens on the repo's override. Write only the fields you want to change, for example `{ "visible": false }`. Press `d` on the row to clear the override.
 
-`visible`, `height`, and `bottom_rule` override field by field. `rows` (or `containers`) replaces the global layout.
+`visible`, `height`, and `bottom_rule` override field by field. `rows` (or `containers`) replaces the global layout; it's what `R` in the editor writes, and a repo whose override sets it has [its own layout](#per-repo-layouts) and dragged sizes. Setting it by hand starts the repo with automatic sizes. Removing it, or clearing the override with `d`, returns the repo to the global layout and sizes and forgets the sizes dragged for its own layout.

@@ -315,6 +315,8 @@ pub struct DetailResize {
     /// The pointer has left `from_row`: until it does, the press is a
     /// click and leaves the height alone.
     pub moved: bool,
+    /// Whose height the drag sets: the bar's scope at the press.
+    pub scope: crate::app::detail_bar_layout::LayoutScope,
 }
 
 /// A press on the separator between two detail-bar containers, dragging
@@ -331,6 +333,8 @@ pub struct DetailColumnResize {
     /// The pointer has left `from_column`: until it does, the press is a
     /// click and leaves the widths alone.
     pub moved: bool,
+    /// Whose widths the drag sets: the bar's scope at the press.
+    pub scope: crate::app::detail_bar_layout::LayoutScope,
 }
 
 impl Default for DashboardState {

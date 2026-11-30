@@ -173,19 +173,15 @@ impl Panel {
             // Edits the selection's repo override when it sets a layout,
             // else the global layout; works with nothing selected too.
             Self::DetailBarLayout => {
-                use crate::app::detail_bar_layout::{LayoutScope, layout_for};
-                let (scope, rows) = layout_for(app, app.selected_repo());
-                let label = match scope {
-                    LayoutScope::Global => "global".to_string(),
-                    LayoutScope::Repo(id) => app
-                        .repos
-                        .iter()
-                        .find(|r| r.id == id)
-                        .map_or_else(|| "repo".to_string(), |r| format!("repo {}", r.name)),
-                };
-                app.modal = Some(Modal::DetailBarLayout(crate::ui::modal::LayoutEditor::new(
-                    scope, label, rows,
-                )));
+                use crate::app::detail_bar_layout::layout_for;
+                let repo = app.selected_repo();
+                let (scope, rows) = layout_for(app, repo);
+                let label = crate::app::detail_bar_layout::scope_label(app, scope);
+                let mut ed = crate::ui::modal::LayoutEditor::new(scope, label, rows);
+                ed.repo = repo
+                    .and_then(|id| app.repos.iter().find(|r| r.id == id))
+                    .map(|r| (r.id, r.name.clone()));
+                app.modal = Some(Modal::DetailBarLayout(ed));
             }
             Self::WorkspaceTags => {
                 if let Some(ws) = on.workspace(app) {

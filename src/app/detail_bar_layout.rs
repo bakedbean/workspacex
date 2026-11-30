@@ -9,9 +9,11 @@
 //! whichever of the two the layout doesn't use. Other fields, including
 //! any this version doesn't know, are kept as stored.
 //!
-//! The dragged column widths (`detail_bar_widths`) are one global
-//! setting whichever repo's bar is showing, as with dragging itself, so
-//! row and container edits reshape them in either scope.
+//! The dragged sizes follow the layout: a repo with its own layout keeps
+//! its own height and column widths (`repos.detail_bar_height` and
+//! `repos.detail_bar_widths`); every other repo shares the global
+//! `detail_bar_height` and `detail_bar_widths` settings. Row and
+//! container edits reshape the widths of the scope they edit.
 
 use super::App;
 use crate::config::detail_bar_config::{DetailBarConfig, DetailBarOverride};
@@ -60,19 +62,139 @@ pub enum WidthsEdit {
     Clear,
 }
 
+/// Where `repo`'s layout and dragged sizes live: the repo itself when its
+/// override sets a layout, else the global settings.
+pub(crate) fn scope_of(app: &App, repo: Option<RepoId>) -> LayoutScope {
+    match repo.and_then(|id| app.repos.iter().find(|r| r.id == id)) {
+        Some(repo)
+            if repo_override(repo.detail_bar_config.as_deref())
+                .rows
+                .is_some() =>
+        {
+            LayoutScope::Repo(repo.id)
+        }
+        _ => LayoutScope::Global,
+    }
+}
+
+/// The scope of the bar the dashboard shows: the selected workspace's
+/// repo, or global when no workspace is selected (as
+/// `resolve_dashboard_detail_cfg` resolves the config).
+pub(crate) fn bar_scope(app: &App) -> LayoutScope {
+    let repo = match app.selected_target() {
+        Some(crate::app::SelectionTarget::Workspace(ws)) => app
+            .workspaces
+            .iter()
+            .find(|(_, w)| w.id == ws)
+            .map(|(rid, _)| *rid),
+        _ => None,
+    };
+    scope_of(app, repo)
+}
+
 /// The layout the editor should open on for `repo` (the selection's
 /// repo, if any), and where it is stored.
 pub(crate) fn layout_for(app: &App, repo: Option<RepoId>) -> (LayoutScope, Rows) {
-    if let Some(repo) = repo.and_then(|id| app.repos.iter().find(|r| r.id == id))
-        && repo_override(repo.detail_bar_config.as_deref())
-            .rows
-            .is_some()
-    {
-        let cfg = crate::config::detail_bar_config::resolve(repo, &app.store);
-        return (LayoutScope::Repo(repo.id), cfg.rows);
+    let scope = scope_of(app, repo);
+    (scope, stored_layout(app, scope))
+}
+
+/// The editor's title for `scope`: `global`, or `repo <name>`.
+pub(crate) fn scope_label(app: &App, scope: LayoutScope) -> String {
+    match scope {
+        LayoutScope::Global => "global".to_string(),
+        LayoutScope::Repo(id) => {
+            repo_of(app, id).map_or_else(|| "repo".to_string(), |r| format!("repo {}", r.name))
+        }
     }
-    let cfg = crate::config::detail_bar_config::resolve_global_only(&app.store);
-    (LayoutScope::Global, cfg.rows)
+}
+
+fn repo_of(app: &App, id: RepoId) -> Option<&crate::data::store::Repo> {
+    app.repos.iter().find(|r| r.id == id)
+}
+
+/// The bar height dragged in `scope`, if any.
+pub(crate) fn dragged_height(app: &App, scope: LayoutScope) -> Option<u16> {
+    match scope {
+        LayoutScope::Global => app.dashboard.detail_height,
+        LayoutScope::Repo(id) => repo_of(app, id).and_then(|r| r.detail_bar_height),
+    }
+}
+
+/// The column widths dragged in `scope`, one list per row, if any.
+pub(crate) fn dragged_widths(app: &App, scope: LayoutScope) -> Option<Vec<Vec<u16>>> {
+    match scope {
+        LayoutScope::Global => app.dashboard.detail_widths.clone(),
+        LayoutScope::Repo(id) => repo_of(app, id)
+            .and_then(|r| r.detail_bar_widths.as_deref())
+            .and_then(DetailBarConfig::parse_row_widths),
+    }
+}
+
+/// Show `height` as `scope`'s dragged bar height, and store it when
+/// `persist` (a drag stores only on release).
+pub(crate) fn set_dragged_height(
+    app: &mut App,
+    scope: LayoutScope,
+    height: u16,
+    persist: bool,
+) -> Result<()> {
+    match scope {
+        LayoutScope::Global => {
+            app.dashboard.detail_height = Some(height);
+            if persist {
+                app.store
+                    .set_setting(DetailBarConfig::HEIGHT_SETTING, &height.to_string())?;
+            }
+        }
+        LayoutScope::Repo(id) => {
+            let Some(repo) = app.repos.iter_mut().find(|r| r.id == id) else {
+                return Ok(());
+            };
+            repo.detail_bar_height = Some(height);
+            if persist {
+                app.store.set_repo_detail_bar_height(id, Some(height))?;
+            }
+        }
+    }
+    Ok(())
+}
+
+/// Show `widths` as `scope`'s dragged column widths (trailing empty rows
+/// trimmed; none left forgets them), and store them when `persist`.
+pub(crate) fn set_dragged_widths(
+    app: &mut App,
+    scope: LayoutScope,
+    mut widths: Vec<Vec<u16>>,
+    persist: bool,
+) -> Result<()> {
+    while widths.last().is_some_and(Vec::is_empty) {
+        widths.pop();
+    }
+    let raw = (!widths.is_empty()).then(|| DetailBarConfig::format_row_widths(&widths));
+    match scope {
+        LayoutScope::Global => {
+            app.dashboard.detail_widths = (!widths.is_empty()).then_some(widths);
+            if persist {
+                let setting = DetailBarConfig::WIDTHS_SETTING;
+                match &raw {
+                    Some(raw) => app.store.set_setting(setting, raw)?,
+                    None => app.store.delete_setting(setting)?,
+                }
+            }
+        }
+        LayoutScope::Repo(id) => {
+            let Some(repo) = app.repos.iter_mut().find(|r| r.id == id) else {
+                return Ok(());
+            };
+            repo.detail_bar_widths = raw;
+            if persist {
+                app.store
+                    .set_repo_detail_bar_widths(id, repo.detail_bar_widths.as_deref())?;
+            }
+        }
+    }
+    Ok(())
 }
 
 /// The layout stored for `scope` now, as the bar resolves it. The
@@ -126,16 +248,89 @@ pub(crate) fn save_layout(
                 .iter()
                 .find(|r| r.id == id)
                 .and_then(|r| r.detail_bar_config.clone());
-            let raw = with_layout::<DetailBarOverride>(
-                stored.as_deref(),
-                &layout,
-                "the repo's detail_bar_config (s on the dashboard)",
-            )?;
+            let raw = with_layout::<DetailBarOverride>(stored.as_deref(), &layout, REPO_FIX)?;
             app.store.set_repo_detail_bar_config(id, Some(&raw))?;
             app.repos = app.store.repos()?;
         }
     }
-    reshape_widths(app, widths, &rows)
+    reshape_widths(app, scope, widths, &rows)
+}
+
+/// Give `repo` its own layout, starting from a copy of the global layout
+/// and the global dragged sizes, in one write. Returns the layout it now
+/// has.
+pub(crate) fn fork_layout(app: &mut App, repo: RepoId) -> Result<Rows> {
+    let mut rows = stored_layout(app, LayoutScope::Global);
+    for row in &mut rows {
+        row.truncate(crate::config::detail_bar_layout::MAX_CONTAINERS);
+    }
+    let height = dragged_height(app, LayoutScope::Global);
+    let widths =
+        dragged_widths(app, LayoutScope::Global).map(|w| DetailBarConfig::format_row_widths(&w));
+    let stored = repo_of(app, repo).and_then(|r| r.detail_bar_config.clone());
+    let layout = crate::config::detail_bar_config::LayoutKey::of(&rows);
+    let raw = with_layout::<DetailBarOverride>(stored.as_deref(), &layout, REPO_FIX)?;
+    let saved = app
+        .store
+        .set_repo_detail_bar(repo, Some(&raw), height, widths.as_deref());
+    reload_repos(app);
+    saved?;
+    Ok(rows)
+}
+
+/// Drop `repo`'s own layout and its dragged sizes, in one write, so it
+/// shows the global layout again; other fields of its override are kept.
+/// Returns the global layout.
+pub(crate) fn drop_layout(app: &mut App, repo: RepoId) -> Result<Rows> {
+    let stored = repo_of(app, repo).and_then(|r| r.detail_bar_config.clone());
+    let raw = without_layout(stored.as_deref())?;
+    let saved = app
+        .store
+        .set_repo_detail_bar(repo, raw.as_deref(), None, None);
+    reload_repos(app);
+    saved?;
+    Ok(stored_layout(app, LayoutScope::Global))
+}
+
+/// Re-read `app.repos` from the store, keeping the cache on failure.
+pub(crate) fn reload_repos(app: &mut App) {
+    match app.store.repos() {
+        Ok(repos) => app.repos = repos,
+        Err(e) => tracing::warn!(error = %e, "failed to reload repos"),
+    }
+}
+
+/// Where to repair a repo override the editor can't parse.
+const REPO_FIX: &str = "the repo's detail_bar_config (s on the dashboard)";
+
+/// A repo override `stored` with its layout (`rows`, `containers`)
+/// removed: `None` when nothing else is left.
+fn without_layout(stored: Option<&str>) -> Result<Option<String>> {
+    let mut obj = match stored.map(str::trim).filter(|s| !s.is_empty()) {
+        None => return Ok(None),
+        Some(raw) => match serde_json::from_str::<Value>(raw) {
+            Ok(Value::Object(obj)) => obj,
+            _ => {
+                return Err(Error::UserInput(format!(
+                    "the stored detail_bar_config isn't a valid JSON object; fix it with {REPO_FIX}"
+                )));
+            }
+        },
+    };
+    obj.remove("containers");
+    obj.remove("rows");
+    if obj.is_empty() {
+        return Ok(None);
+    }
+    let value = Value::Object(obj);
+    if let Err(e) = serde_json::from_value::<DetailBarOverride>(value.clone()) {
+        return Err(Error::UserInput(format!(
+            "the stored detail_bar_config is invalid ({e}); fix it with {REPO_FIX}"
+        )));
+    }
+    serde_json::to_string_pretty(&value)
+        .map(Some)
+        .map_err(|e| Error::UserInput(format!("detail_bar_config: {e}")))
 }
 
 /// `stored` (a JSON object, or nothing) with its layout replaced by
@@ -190,11 +385,11 @@ fn repo_override(raw: Option<&str>) -> DetailBarOverride {
 /// Apply `edit` to the dragged widths. A row's widths that already don't
 /// match its containers before a container edit are left alone (the bar
 /// shares that row evenly anyway).
-fn reshape_widths(app: &mut App, edit: WidthsEdit, rows: &Rows) -> Result<()> {
+fn reshape_widths(app: &mut App, scope: LayoutScope, edit: WidthsEdit, rows: &Rows) -> Result<()> {
     if edit == WidthsEdit::Clear {
-        return store_widths(app, Vec::new());
+        return set_dragged_widths(app, scope, Vec::new(), true);
     }
-    let Some(mut widths) = app.dashboard.detail_widths.clone() else {
+    let Some(mut widths) = dragged_widths(app, scope) else {
         return Ok(());
     };
     let before = widths.clone();
@@ -237,7 +432,7 @@ fn reshape_widths(app: &mut App, edit: WidthsEdit, rows: &Rows) -> Result<()> {
     if widths == before {
         return Ok(());
     }
-    store_widths(app, widths)
+    set_dragged_widths(app, scope, widths, true)
 }
 
 /// Row `row`'s widths, when they describe it as it was before `delta`
@@ -253,24 +448,6 @@ fn row_mut<'w>(
     widths
         .get_mut(row)
         .filter(|w| !w.is_empty() && w.len() == was)
-}
-
-/// Save `widths` (trailing empty rows trimmed), or forget them when no
-/// row has any.
-fn store_widths(app: &mut App, mut widths: Vec<Vec<u16>>) -> Result<()> {
-    while widths.last().is_some_and(Vec::is_empty) {
-        widths.pop();
-    }
-    let setting = DetailBarConfig::WIDTHS_SETTING;
-    if widths.is_empty() {
-        app.store.delete_setting(setting)?;
-        app.dashboard.detail_widths = None;
-    } else {
-        app.store
-            .set_setting(setting, &DetailBarConfig::format_row_widths(&widths))?;
-        app.dashboard.detail_widths = Some(widths);
-    }
-    Ok(())
 }
 
 #[cfg(test)]
@@ -402,6 +579,157 @@ mod tests {
                 .as_deref(),
             Some("10,20,20")
         );
+    }
+
+    #[test]
+    fn repo_edits_reshape_the_repo_widths_only() {
+        let (mut app, rid) = app();
+        app.store
+            .set_repo_detail_bar_config(rid, Some(r#"{"containers": [[], []]}"#))
+            .unwrap();
+        app.store
+            .set_repo_detail_bar(
+                rid,
+                Some(r#"{"containers": [[], []]}"#),
+                Some(12),
+                Some("3,1"),
+            )
+            .unwrap();
+        app.refresh().unwrap();
+        app.dashboard.detail_widths = Some(vec![vec![1, 1]]);
+        let scope = LayoutScope::Repo(rid);
+
+        let three = layout(&[&[], &[], &[]]);
+        save_layout(
+            &mut app,
+            scope,
+            &three,
+            WidthsEdit::Insert { row: 0, at: 2 },
+        )
+        .unwrap();
+        assert_eq!(dragged_widths(&app, scope), Some(vec![vec![3, 1, 2]]));
+        let repo = app.repos.iter().find(|r| r.id == rid).unwrap();
+        assert_eq!(repo.detail_bar_widths.as_deref(), Some("3,1,2"));
+        assert_eq!(repo.detail_bar_height, Some(12), "the height is kept");
+        assert_eq!(app.dashboard.detail_widths, Some(vec![vec![1, 1]]));
+
+        save_layout(&mut app, scope, &three, WidthsEdit::Clear).unwrap();
+        assert_eq!(dragged_widths(&app, scope), None);
+        assert_eq!(app.dashboard.detail_widths, Some(vec![vec![1, 1]]));
+    }
+
+    #[test]
+    fn fork_copies_the_global_layout_and_sizes_and_drop_undoes_it() {
+        let (mut app, rid) = app();
+        let global = layout(&[&["agents"], &["git"]]);
+        save_layout(&mut app, LayoutScope::Global, &global, WidthsEdit::Keep).unwrap();
+        set_dragged_height(&mut app, LayoutScope::Global, 15, true).unwrap();
+        set_dragged_widths(&mut app, LayoutScope::Global, vec![vec![2, 1]], true).unwrap();
+        app.store
+            .set_repo_detail_bar_config(rid, Some(r#"{"visible": false}"#))
+            .unwrap();
+        app.refresh().unwrap();
+
+        assert_eq!(fork_layout(&mut app, rid).unwrap(), global);
+        let repo_scope = LayoutScope::Repo(rid);
+        assert_eq!(scope_of(&app, Some(rid)), repo_scope);
+        assert_eq!(stored_layout(&app, repo_scope), global);
+        assert_eq!(dragged_height(&app, repo_scope), Some(15));
+        assert_eq!(dragged_widths(&app, repo_scope), Some(vec![vec![2, 1]]));
+
+        // The repo's edits stay its own.
+        let own = layout(&[&["processes"]]);
+        save_layout(&mut app, repo_scope, &own, WidthsEdit::Clear).unwrap();
+        assert_eq!(stored_layout(&app, LayoutScope::Global), global);
+        assert_eq!(
+            dragged_widths(&app, LayoutScope::Global),
+            Some(vec![vec![2, 1]])
+        );
+
+        assert_eq!(drop_layout(&mut app, rid).unwrap(), global);
+        assert_eq!(scope_of(&app, Some(rid)), LayoutScope::Global);
+        let repo = app.repos.iter().find(|r| r.id == rid).unwrap();
+        let ovr: DetailBarOverride =
+            serde_json::from_str(repo.detail_bar_config.as_deref().unwrap()).unwrap();
+        assert_eq!(ovr.visible, Some(false), "other fields are kept");
+        assert_eq!(ovr.rows, None);
+        assert_eq!(repo.detail_bar_height, None);
+        assert_eq!(repo.detail_bar_widths, None);
+    }
+
+    #[test]
+    fn the_drawer_forgets_sizes_when_the_layout_goes() {
+        use crate::app::RepoSettingField::DetailBarConfig as Field;
+        use crate::app::repo_setting::apply_repo_setting;
+        let (mut app, rid) = app();
+        let sizes = |app: &App| {
+            let repo = app.store.repos().unwrap();
+            let r = repo.iter().find(|r| r.id == rid).unwrap();
+            (r.detail_bar_height, r.detail_bar_widths.clone())
+        };
+        fork_layout(&mut app, rid).unwrap();
+        let scope = LayoutScope::Repo(rid);
+        set_dragged_height(&mut app, scope, 13, true).unwrap();
+        set_dragged_widths(&mut app, scope, vec![vec![2, 1, 1]], true).unwrap();
+
+        // Editing a field beside the layout keeps the sizes.
+        apply_repo_setting(
+            &mut app,
+            rid,
+            Field,
+            r#"{"containers": [[], [], []], "visible": true}"#,
+        )
+        .unwrap();
+        assert_eq!(sizes(&app), (Some(13), Some("2,1,1".into())));
+
+        // Removing the layout by hand forgets them.
+        apply_repo_setting(&mut app, rid, Field, r#"{"visible": true}"#).unwrap();
+        assert_eq!(sizes(&app), (None, None));
+
+        // So does clearing the override (d in the drawer).
+        app.store.set_repo_detail_bar_height(rid, Some(9)).unwrap();
+        apply_repo_setting(&mut app, rid, Field, "").unwrap();
+        assert_eq!(sizes(&app), (None, None));
+        assert_eq!(app.store.repos().unwrap()[0].detail_bar_config, None);
+    }
+
+    #[test]
+    fn fork_refuses_malformed_json_and_stays_global() {
+        let (mut app, rid) = app();
+        app.store
+            .set_repo_detail_bar_config(rid, Some("[1, 2]"))
+            .unwrap();
+        app.refresh().unwrap();
+        assert!(fork_layout(&mut app, rid).is_err());
+        assert_eq!(scope_of(&app, Some(rid)), LayoutScope::Global);
+        let repo = app.repos.iter().find(|r| r.id == rid).unwrap();
+        assert_eq!(repo.detail_bar_config.as_deref(), Some("[1, 2]"));
+    }
+
+    #[test]
+    fn dragging_one_size_never_clobbers_the_other() {
+        let (mut app, rid) = app();
+        fork_layout(&mut app, rid).unwrap();
+        let scope = LayoutScope::Repo(rid);
+        set_dragged_widths(&mut app, scope, vec![vec![2, 1, 1]], true).unwrap();
+        // A refresh mid-drag replaces the cached repo, then the height
+        // drag is released.
+        set_dragged_height(&mut app, scope, 11, false).unwrap();
+        app.refresh().unwrap();
+        set_dragged_height(&mut app, scope, 12, true).unwrap();
+        let repos = app.store.repos().unwrap();
+        let repo = repos.iter().find(|r| r.id == rid).unwrap();
+        assert_eq!(repo.detail_bar_height, Some(12));
+        assert_eq!(repo.detail_bar_widths.as_deref(), Some("2,1,1"));
+    }
+
+    #[test]
+    fn dropping_a_layout_only_override_clears_it() {
+        let (mut app, rid) = app();
+        fork_layout(&mut app, rid).unwrap();
+        drop_layout(&mut app, rid).unwrap();
+        let repo = app.repos.iter().find(|r| r.id == rid).unwrap();
+        assert_eq!(repo.detail_bar_config, None);
     }
 
     #[test]

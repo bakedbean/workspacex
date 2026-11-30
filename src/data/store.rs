@@ -125,6 +125,13 @@ pub struct Repo {
     pub related_repos: Option<String>,
     pub base_branch: Option<String>,
     pub detail_bar_config: Option<String>,
+    /// The detail bar's dragged height, used while this repo has its own
+    /// layout; `None` sizes it automatically.
+    pub detail_bar_height: Option<u16>,
+    /// The detail bar's dragged column widths (`a,b;c,d`, as the global
+    /// `detail_bar_widths` setting), used while this repo has its own
+    /// layout; `None` splits each row evenly.
+    pub detail_bar_widths: Option<String>,
     /// Dashboard hide rules, parsed from the `hide_rules` column.
     pub hide_rules: crate::data::hide_rules::HideRules,
     pub created_at: i64,
@@ -823,6 +830,36 @@ mod tests {
             .find(|r| r.id == id)
             .unwrap();
         assert!(repo.detail_bar_config.is_none());
+    }
+
+    #[test]
+    fn detail_bar_sizes_columns_round_trip() {
+        let store = Store::open_in_memory().unwrap();
+        let id = store.add_repo(Path::new("/some/repo"), "demo", "").unwrap();
+        let repo = |store: &Store| {
+            store
+                .repos()
+                .unwrap()
+                .into_iter()
+                .find(|r| r.id == id)
+                .unwrap()
+        };
+        assert_eq!(repo(&store).detail_bar_height, None);
+        assert_eq!(repo(&store).detail_bar_widths, None);
+
+        store.set_repo_detail_bar_height(id, Some(14)).unwrap();
+        store
+            .set_repo_detail_bar_widths(id, Some("2,1;1,1,1"))
+            .unwrap();
+        assert_eq!(repo(&store).detail_bar_height, Some(14));
+        assert_eq!(repo(&store).detail_bar_widths.as_deref(), Some("2,1;1,1,1"));
+
+        store
+            .set_repo_detail_bar(id, Some("{}"), None, None)
+            .unwrap();
+        assert_eq!(repo(&store).detail_bar_config.as_deref(), Some("{}"));
+        assert_eq!(repo(&store).detail_bar_height, None);
+        assert_eq!(repo(&store).detail_bar_widths, None);
     }
 
     #[test]

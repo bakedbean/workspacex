@@ -16,7 +16,7 @@ use std::path::{Path, PathBuf};
 use std::time::{Duration, SystemTime};
 use worker::{Loading, Worker};
 
-pub use runtime::{ActionDef, ActionKey, CreateRequest};
+pub use runtime::{ActionDef, ActionKey, CreateRequest, ModuleRequest};
 pub use worker::ModuleEvent;
 
 /// How long a file may take to load before it is shown as failed. The

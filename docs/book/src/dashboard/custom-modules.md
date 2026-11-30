@@ -87,7 +87,7 @@ actions = {
 }
 ```
 
-Each key is `enter` or a single character other than `j`, `k`, `g` and `G`, which move the cursor. The value is a function, or a table with `run` and a `label` to show next to the title (the key itself by default). `run(ctx, id)` gets the selected line's `id` and the `ctx` the module last rendered with in that bar (the workspace's, or in a repo header's bar the repo's). It runs on the module's thread with the same limits as `render`, and can use `wsx.exec` and `wsx.read_file`. When it fails, the error shows in the footer for a few seconds. When it finishes, the module renders again.
+Each key is `enter` or a single character other than `j`, `k`, `g` and `G`, which move the cursor. The value is a function, or a table with `run` and a `label` to show next to the title (the key itself by default). `run(ctx, id)` gets the selected line's `id` and the `ctx` the module last rendered with in that bar (the workspace's, or in a repo header's bar the repo's). It runs on the module's thread with the same limits as `render`, and can use `wsx.exec`, `wsx.read_file`, `wsx.create_workspace` and `wsx.open_workspace`. When it fails, the error shows in the footer for a few seconds. When it finishes, the module renders again.
 
 The cursor follows the `id`, not the line number, so keep ids unique and stable across renders: a refresh that reorders the list keeps the same item selected. If the selected id disappears, the cursor goes back to the first selectable line, and a key pressed in that moment does nothing and says the list changed. The action gets the id exactly as `render` returned it (a number arrives as a string). An id may be at most 1,024 bytes.
 
@@ -105,6 +105,10 @@ Inside an action, `wsx.create_workspace(opts)` creates a workspace the way `n` d
 | `repo`   | A repo name. Defaults to the repo the module rendered for              |
 
 The workspace is created after the action finishes, and is then selected. When there's a `prompt`, wsx starts the workspace's agent and sends it the prompt, as `wsx workspace create --prompt` does. A name that's taken, already being created, or that git can't use, an unknown repo, a bad tag, or a create that fails shows an error in the footer instead. If the action fails after calling `wsx.create_workspace`, nothing is created. An action can create at most 10 workspaces.
+
+### `wsx.open_workspace`
+
+Inside an action, `wsx.open_workspace({ name = ..., repo = ... })` selects a workspace and opens it, as `Enter` on its row does. `repo` defaults to the repo the module rendered for. It happens after the action finishes. A workspace that doesn't exist (by then) shows an error in the footer. An action can open one workspace. To open a workspace if there is one and create it otherwise, look it up in [`ctx.workspaces`](#the-ctx-table) first.
 
 ## The `ctx` table
 
@@ -146,6 +150,7 @@ Fields may be added in later versions, but none will be renamed or removed witho
 | `wsx.read_file(path)`     | Returns a file's contents, or `nil` and an error message                                          |
 | `wsx.log(msg)`            | Writes `msg` to the wsx log. `print` does the same                                                |
 | `wsx.create_workspace(opts)` | Creates a workspace. Only in an action; see [`wsx.create_workspace`](#wsxcreate_workspace)     |
+| `wsx.open_workspace(opts)` | Opens a workspace. Only in an action; see [`wsx.open_workspace`](#wsxopen_workspace)           |
 | `wsx.api_version`         | `1`                                                                                               |
 
 `wsx.exec` takes the program and its arguments as a list, such as `{ "git", "status", "--short" }`. It runs in the workspace's worktree (in a repo header's bar, the repo's checkout); `opts.cwd` names another directory, relative to that. `opts.timeout` is in seconds (default 5, at most 30). wsx never waits past the timeout: a program that runs over is killed along with everything it started, and the result has `timed_out = true` and `code = nil`. A program that exits in time but leaves background processes holding its output also gets `timed_out = true`; those processes are killed, and `code` is the program's own exit code. `stdout` and `stderr` each keep the first 1 MiB. A program that can't be started, for example because it isn't installed, raises an error, which you can catch with `pcall`.

@@ -45,12 +45,15 @@ impl App {
 
     /// Called every tick: carry out what modules' actions asked for.
     /// Failed actions show in the footer; workspace creates start in the
-    /// background, as from the new-workspace form.
+    /// background, as from the new-workspace form; opens attach at once.
     pub fn handle_module_events(&mut self, shared: &SharedApp) {
         for ev in self.take_module_events() {
             match ev {
                 ModuleEvent::ActionFailed { module, error } => {
                     self.set_module_notice(format!("{module}: {error}"));
+                }
+                ModuleEvent::Open { module, repo, name } => {
+                    open_module_workspace(self, &module, &repo, &name);
                 }
                 ModuleEvent::Create {
                     module,
@@ -63,6 +66,15 @@ impl App {
                 }
             }
         }
+    }
+}
+
+/// Carry out a module's `wsx.open_workspace`: select the workspace and
+/// attach to it, as Enter on its row does, or say in the footer that it's
+/// gone.
+fn open_module_workspace(app: &mut App, module: &str, repo: &str, name: &str) {
+    if !app.open_workspace_by_name(repo, name) {
+        app.set_module_notice(format!("{module}: no workspace named '{name}' in {repo}"));
     }
 }
 
@@ -192,7 +204,7 @@ fn start_module_create(
 
 #[cfg(test)]
 mod tests {
-    use super::start_module_create;
+    use super::{open_module_workspace, start_module_create};
     use crate::app::{App, SelectionTarget};
     use crate::data::store::Store;
     use crate::ui::detail_modules::lua::CreateRequest;
@@ -287,6 +299,19 @@ mod tests {
             g.selected_target() == Some(SelectionTarget::Workspace(ws.id))
         })
         .await;
+    }
+
+    #[tokio::test]
+    async fn opening_a_missing_workspace_says_so() {
+        let repo = git_repo();
+        let base = tempfile::tempdir().unwrap();
+        let app = shared_app(repo.path(), base.path()).await;
+        let mut g = app.lock().await;
+        open_module_workspace(&mut g, "prs", "demo", "pr-12");
+        assert_eq!(
+            g.module_notice(0),
+            Some("prs: no workspace named 'pr-12' in demo")
+        );
     }
 
     #[tokio::test(flavor = "multi_thread", worker_threads = 2)]

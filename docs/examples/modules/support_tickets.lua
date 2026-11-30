@@ -4,15 +4,18 @@
 -- opens it in the browser.
 --
 -- Copy to ~/.config/wsx/modules/support_tickets.lua, add "support_tickets"
--- to a container, and put an API key with the `conversations:read` scope
--- (Settings > API Keys) in a header file only you can read, so it never
--- shows up in `ps`:
+-- to a container (in a workspace's bar or a repo header's bar; Enter creates
+-- the workspace in that bar's repo), and put an API key with the
+-- `conversations:read` scope (Settings > API Keys) in a header file only you
+-- can read, so it never shows up in `ps`:
 --
 --   (umask 077; printf 'Authorization: Bearer <key>\n' > ~/.config/wsx/ellocharlie-header)
 --
 -- Needs `curl` and `jq`. Shows open conversations that aren't snoozed,
--- spam or archived, newest message first. A conversation whose customer
--- spoke last is highlighted.
+-- spam or archived, newest message first, each as three wrapped lines:
+-- number, company, who started it and the comment count; the first
+-- comment; and the last comment with who wrote it. A conversation whose
+-- customer spoke last has its number highlighted.
 
 local API = "https://app.ellocharlie.com/api/v1"
 local APP = "https://app.ellocharlie.com"
@@ -30,13 +33,33 @@ local CONVERSATIONS = [[
   | [
       .id,
       (.conversationNumber // .id),
-      (.companyName // .visitorName // .visitorEmail // ""),
+      (.companyName // ""),
+      (.visitorName // .visitorEmail // ""),
       (if (.lastVisitorMessageAt // "") > (.lastAgentMessageAt // "")
        then "waiting" else "" end),
+      (.lastMessageAt // ""),
       ((.emailSubject // .lastMessagePreview // "") | gsub("[\t\n\r]+"; " "))
     ]
   | @tsv
 ]]
+
+-- One conversation's comments, summarized: count, who started it, the
+-- first comment, and the last comment's author, sender type and text.
+-- Comments are capped so a parallel job's line stays one atomic write.
+local SUMMARY = [[
+  def clean: gsub("\\s+"; " ") | ltrimstr(" ") | rtrimstr(" ") | .[0:600];
+  [.data[] | select((.isInternalNote | not) and .deletedAt == null
+                    and .senderType != "system" and (.message // "") != "")] as $m
+  | if ($m | length) == 0 then empty else
+      [$id, ($m | length),
+       ($m[0].senderName // $m[0].senderType // ""), ($m[0].message | clean),
+       ($m[-1].senderName // $m[-1].senderType // ""), ($m[-1].senderType // ""),
+       ($m[-1].message | clean)]
+      | @tsv
+    end
+]]
+local PARALLEL = 8 -- message fetches at once
+local COMMENT_ROWS = 3 -- rows a wrapped comment may take before it's cut
 -- The transcript for a new workspace's prompt, without internal notes.
 local MESSAGES = [[
   [.data[] | select((.isInternalNote | not) and .deletedAt == null and (.message // "") != "")]
@@ -46,6 +69,7 @@ local MESSAGES = [[
 local TRANSCRIPT_MAX = 8000 -- bytes kept from the end of a transcript
 
 local convos, by_id, fetched_at, err = {}, {}, 0, nil
+local details = {} -- id -> comment summary, kept while lastMessageAt holds
 local workspace -- the ElloCharlie workspace's address, from /me
 
 -- GET `path` and run `filter` over it; returns jq's output or nil and an
@@ -74,31 +98,155 @@ local function link(id)
   return APP .. "/" .. workspace .. "/helpdesk?conversation=" .. id
 end
 
+-- Fetch the comment summaries of the conversations in `ids`, PARALLEL at
+-- a time, into `details`. A conversation whose fetch fails is left out
+-- and tried again on the next refresh.
+local function fetch_details(ids, stamps)
+  if #ids == 0 then return end
+  local inner = 'out=$(curl -sSf -H @"$1" "$2/conversations/$4/messages") || exit 0; '
+    .. 'printf "%s" "$out" | jq -r --arg id "$4" "$3"'
+  local outer = 'inner=$1 h=$2 api=$3 f=$4; shift 4; '
+    .. 'printf "%s\\n" "$@" | xargs -P ' .. PARALLEL .. ' -n 1 sh -c "$inner" sh "$h" "$api" "$f"'
+  local argv = { "sh", "-c", outer, "sh", inner, HEADER, API, SUMMARY }
+  for _, id in ipairs(ids) do argv[#argv + 1] = id end
+  local ok, r = pcall(wsx.exec, argv, { timeout = 30 })
+  if not ok or r.timed_out and r.stdout == "" then return end
+  for line in r.stdout:gmatch("[^\n]+") do
+    local id, count, starter, first, last_who, last_type, last = line:match(
+      "^([^\t]*)\t([^\t]*)\t([^\t]*)\t([^\t]*)\t([^\t]*)\t([^\t]*)\t?(.*)$")
+    if id and stamps[id] then
+      details[id] = {
+        stamp = stamps[id], count = tonumber(count) or 0, starter = starter, first = first,
+        last_who = last_who, last_visitor = last_type == "visitor", last = last,
+      }
+    end
+  end
+end
+
 local function fetch()
   local out, e = get("/conversations?status=open&limit=200", CONVERSATIONS)
   if not out then return nil, e end
-  local list, index = {}, {}
+  local list, index, stale, stamps = {}, {}, {}, {}
   for line in out:gmatch("[^\n]+") do
-    local id, num, who, waiting, subject = line:match(
-      "^([^\t]*)\t([^\t]*)\t([^\t]*)\t([^\t]*)\t?(.*)$")
+    local id, num, company, visitor, waiting, stamp, subject = line:match(
+      "^([^\t]*)\t([^\t]*)\t([^\t]*)\t([^\t]*)\t([^\t]*)\t([^\t]*)\t?(.*)$")
     if id and id ~= "" and #list < SHOWN then
-      local c = { id = id, num = num, who = who, waiting = waiting ~= "", subject = subject }
+      local c = {
+        id = id, num = num, company = company, visitor = visitor,
+        waiting = waiting ~= "", subject = subject,
+      }
       list[#list + 1] = c
       index[id] = c
+      stamps[id] = stamp
+      if not details[id] or details[id].stamp ~= stamp then stale[#stale + 1] = id end
     end
   end
+  for id in pairs(details) do
+    if not index[id] then details[id] = nil end
+  end
+  fetch_details(stale, stamps)
   return list, index
+end
+
+local function len(text) return utf8.len(text) or #text end
+
+local function pluralize_comments(n)
+  return n .. (n == 1 and " comment" or " comments")
 end
 
 local function fit(text, room)
   if room < 2 then return "" end
-  if (utf8.len(text) or #text) <= room then return text end
+  if len(text) <= room then return text end
   return text:sub(1, (utf8.offset(text, room) or room) - 1) .. "…"
+end
+
+-- Word-wrap `spans` ({ text, style } pairs) to `width` columns. The first
+-- row starts with `first`, later rows with `rest`. Rows past `max` are
+-- dropped and the last kept row ends in "…". Words wider than a row are
+-- split. Returns rows of spans, ready to use as render lines.
+local function wrap(spans, width, first, rest, max)
+  local words, gap = {}, false
+  for _, sp in ipairs(spans) do
+    local text, pos = sp[1], 1
+    while pos <= #text do
+      local s, e = text:find("^%s+", pos)
+      if s then
+        gap = true
+      else
+        s, e = text:find("^%S+", pos)
+        words[#words + 1] = { text:sub(s, e), sp[2], gap }
+        gap = false
+      end
+      pos = e + 1
+    end
+  end
+
+  local rows = {}
+  local function start(prefix)
+    local row = { used = len(prefix) }
+    if prefix ~= "" then row[1] = { prefix } end
+    rows[#rows + 1] = row
+    return row
+  end
+  local function put(row, text, style)
+    local tail = row[#row]
+    if tail and tail[2] == style then
+      tail[1] = tail[1] .. text
+    else
+      row[#row + 1] = { text, style }
+    end
+    row.used = row.used + len(text)
+  end
+
+  local row = start(first)
+  local base = row.used
+  for _, w in ipairs(words) do
+    local text, style, spaced = w[1], w[2], w[3]
+    local sep = (spaced and row.used > base) and 1 or 0
+    if row.used + sep + len(text) > width and row.used > base then
+      row = start(rest)
+      base, sep = row.used, 0
+    end
+    if sep == 1 then put(row, " ", row[#row] and row[#row][2]) end
+    while row.used + len(text) > width and width - row.used >= 1 do
+      local room = width - row.used
+      put(row, text:sub(1, (utf8.offset(text, room + 1) or #text + 1) - 1), style)
+      text = text:sub(utf8.offset(text, room + 1) or #text + 1)
+      row = start(rest)
+      base = row.used
+    end
+    if text ~= "" then put(row, text, style) end
+  end
+
+  if max and #rows > max then
+    for i = #rows, max + 1, -1 do rows[i] = nil end
+    local last = rows[max]
+    while last.used + 1 > width and #last > 0 do
+      local tail = last[#last]
+      local n = len(tail[1])
+      if n <= 1 then
+        last[#last] = nil
+      else
+        tail[1] = tail[1]:sub(1, utf8.offset(tail[1], n) - 1)
+      end
+      last.used = last.used - 1
+    end
+    put(last, "…", nil)
+  end
+
+  for _, r in ipairs(rows) do
+    r.used = nil
+    for i, sp in ipairs(r) do
+      if not sp[2] then r[i] = sp[1] end
+    end
+  end
+  return rows
 end
 
 return {
   title = "SUPPORT",
   description = "Open ElloCharlie conversations; Enter starts a support workspace",
+  scope = "both",
   interval = EVERY,
 
   render = function(ctx, width)
@@ -114,16 +262,34 @@ return {
 
     local lines = {}
     if err then lines[#lines + 1] = { { fit(err, width), "err" } } end
-    for _, c in ipairs(convos) do
-      local who = c.who ~= "" and fit(c.who, 16) or nil
-      local head = c.num .. " " .. (who and who .. " " or "")
-      local line = { id = c.id, { c.num, c.waiting and "attention" or "code" }, " " }
-      if who then
-        line[#line + 1] = { who, "thinking" }
-        line[#line + 1] = " "
+    local function add(rows, id)
+      for i, row in ipairs(rows) do
+        -- Only the head row is selectable: j/k can't step past rows that
+        -- share an id, since the cursor follows the id.
+        if i == 1 and id then row.id = id end
+        lines[#lines + 1] = row
       end
-      line[#line + 1] = fit(c.subject, width - (utf8.len(head) or #head))
-      lines[#lines + 1] = line
+    end
+    for _, c in ipairs(convos) do
+      local d = details[c.id]
+      local starter = d and d.starter ~= "" and d.starter or c.visitor
+      local head = { { c.num, c.waiting and "attention" or "code" } }
+      if c.company ~= "" then head[#head + 1] = { " " .. c.company, "header" } end
+      if starter ~= "" and starter ~= c.company then
+        head[#head + 1] = { " " .. starter, "thinking" }
+      end
+      if d then head[#head + 1] = { " · " .. pluralize_comments(d.count), "dim" } end
+      add(wrap(head, width, "", "  "), c.id)
+
+      if d then
+        add(wrap({ { "▸ ", "dim" }, { d.first } }, width, "  ", "    ", COMMENT_ROWS))
+        if d.count > 1 then
+          add(wrap({ { "◂ ", "dim" }, { d.last_who .. ":", d.last_visitor and "attention" or "thinking" },
+            { " " .. d.last } }, width, "  ", "    ", COMMENT_ROWS))
+        end
+      elseif c.subject ~= "" then
+        add(wrap({ { "▸ ", "dim" }, { c.subject, "dim" } }, width, "  ", "    ", COMMENT_ROWS))
+      end
     end
     if #lines == 0 then lines[1] = { { "no open conversations", "ok" } } end
     return lines
@@ -137,7 +303,8 @@ return {
         if not c then error("conversation " .. id .. " is gone; wait for the next refresh") end
         local slug = c.num:lower():gsub("[^%w%-]", "-")
         local prompt = "Investigate ElloCharlie support conversation " .. c.num
-        if c.who ~= "" then prompt = prompt .. " with " .. c.who end
+        local who = c.company ~= "" and c.company or c.visitor
+        if who ~= "" then prompt = prompt .. " with " .. who end
         local transcript, terr = get("/conversations/" .. id .. "/messages", MESSAGES, 20)
         if transcript and transcript ~= "" then
           if #transcript > TRANSCRIPT_MAX then

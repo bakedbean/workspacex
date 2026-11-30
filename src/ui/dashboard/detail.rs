@@ -364,7 +364,8 @@ fn draw_reply_row(
 /// What a repo header's bar draws from. Borrowed for one draw call.
 pub struct RepoBarInputs<'a> {
     pub repo: &'a Repo,
-    /// The repo's workspaces, in dashboard order.
+    /// All of the repo's workspaces, oldest first (see
+    /// [`crate::ui::detail_modules::RepoContext::workspaces`]).
     pub workspaces: &'a [crate::ui::detail_modules::RepoWorkspace<'a>],
     pub config: &'a DetailBarConfig,
     pub registry: &'a crate::ui::detail_modules::Registry,

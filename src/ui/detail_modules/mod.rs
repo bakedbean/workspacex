@@ -109,7 +109,8 @@ pub struct RepoWorkspace<'a> {
 /// workspaces. Built once per draw, only while a repo header is selected.
 pub struct RepoContext<'a> {
     pub repo: &'a Repo,
-    /// The repo's workspaces, in dashboard order.
+    /// All of the repo's workspaces, oldest first: not the dashboard's
+    /// order, which follows its sort mode, filter, hide rules and folding.
     pub workspaces: &'a [RepoWorkspace<'a>],
     pub theme: &'a Theme,
 }

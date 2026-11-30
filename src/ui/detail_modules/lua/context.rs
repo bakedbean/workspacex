@@ -131,18 +131,21 @@ impl RepoSnapshot {
     }
 }
 
-/// [`fingerprint`] for a repo header's bar: the repo and, per workspace,
-/// what its row would show, less the ages.
+/// [`fingerprint`] for a repo header's bar: everything the snapshot
+/// carries but the workspaces' ages.
 pub fn repo_fingerprint(ctx: &RepoContext<'_>) -> u64 {
     use std::hash::{Hash, Hasher};
     let mut h = std::collections::hash_map::DefaultHasher::new();
     ctx.repo.name.hash(&mut h);
+    // Also where `wsx.exec` runs.
+    ctx.repo.path.hash(&mut h);
     ctx.repo.base_branch.hash(&mut h);
     ctx.workspaces.len().hash(&mut h);
     for w in ctx.workspaces {
         w.workspace.id.hash(&mut h);
         w.workspace.name.hash(&mut h);
         w.workspace.branch.hash(&mut h);
+        w.workspace.worktree_path.hash(&mut h);
         w.status.hash(&mut h);
         w.pr_number.hash(&mut h);
         w.lifecycle.map(lifecycle_name).hash(&mut h);
@@ -434,5 +437,32 @@ mod tests {
         row.status = Status::Thinking;
         assert_ne!(fp(&[row]), first);
         assert_ne!(fp(&[]), first);
+    }
+
+    #[test]
+    fn repo_fingerprint_tracks_paths() {
+        use crate::ui::detail_modules::{RepoContext, RepoWorkspace};
+        let base = stub_context();
+        let fp = |repo: &crate::data::store::Repo, ws: &crate::data::store::Workspace| {
+            let rows = [RepoWorkspace {
+                workspace: ws,
+                status: Status::Idle,
+                pr_number: None,
+                lifecycle: None,
+                ago_secs: None,
+            }];
+            repo_fingerprint(&RepoContext {
+                repo,
+                workspaces: &rows,
+                theme: base.theme,
+            })
+        };
+        let first = fp(base.repo, base.workspace);
+        let mut moved_repo = base.repo.clone();
+        moved_repo.path = PathBuf::from("/elsewhere");
+        assert_ne!(fp(&moved_repo, base.workspace), first, "repo path");
+        let mut moved_ws = base.workspace.clone();
+        moved_ws.worktree_path = PathBuf::from("/elsewhere/wt");
+        assert_ne!(fp(base.repo, &moved_ws), first, "worktree path");
     }
 }

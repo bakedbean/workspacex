@@ -133,7 +133,7 @@ In a workspace's bar:
 | ---------------- | -------------------------------------------------------------------------------------------- |
 | `ctx.kind`       | `"repo"`                                                                                     |
 | `ctx.repo`       | `{ name, path, base_branch }`                                                                |
-| `ctx.workspaces` | `{ { name, branch, path, status, pr, ago_secs }, ... }`, the repo's workspaces; `pr` is `{ number, state }` as above |
+| `ctx.workspaces` | `{ { name, branch, path, status, pr, ago_secs }, ... }`, all of the repo's workspaces, oldest first, whatever the dashboard's sort, filter or hide rules; `pr` is `{ number, state }` as above |
 
 Fields may be added in later versions, but none will be renamed or removed without changing `wsx.api_version`.
 

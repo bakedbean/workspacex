@@ -1091,6 +1091,20 @@ mod tests {
                 .unwrap_err()
                 .contains("`name` is required")
         );
+        // An action that fails after queueing an open drops it.
+        let (_, failing) = Runtime::load(
+            "open_err",
+            r#"return { render = function() end, actions = {
+                enter = function() wsx.open_workspace({ name = "a" }) error("boom") end,
+            } }"#,
+        )
+        .unwrap();
+        assert!(
+            failing
+                .run_action(&snap_in(dir.path()), ActionKey::Enter, "1")
+                .unwrap_err()
+                .contains("boom")
+        );
     }
 
     #[test]

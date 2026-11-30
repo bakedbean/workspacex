@@ -69,12 +69,27 @@ impl App {
     }
 }
 
-/// Carry out a module's `wsx.open_workspace`: select the workspace and
-/// attach to it, as Enter on its row does, or say in the footer that it's
-/// gone.
-fn open_module_workspace(app: &mut App, module: &str, repo: &str, name: &str) {
-    if !app.open_workspace_by_name(repo, name) {
+/// Carry out a module's `wsx.open_workspace`: attach to the workspace, as
+/// Enter on its row does, or say in the footer that it's gone. Selecting
+/// its row is best effort: a filter or folded repo can leave it unlisted.
+pub(crate) fn open_module_workspace(app: &mut App, module: &str, repo: &str, name: &str) {
+    let id = app
+        .repos
+        .iter()
+        .find(|r| r.name == repo)
+        .and_then(|r| {
+            app.workspaces
+                .iter()
+                .find(|(rid, w)| *rid == r.id && w.name == name)
+        })
+        .map(|(_, w)| w.id);
+    let Some(id) = id else {
         app.set_module_notice(format!("{module}: no workspace named '{name}' in {repo}"));
+        return;
+    };
+    app.select_workspace_by_name(repo, name);
+    if let Err(e) = crate::app::session::attach_workspace(app, id) {
+        app.set_module_notice(format!("{module}: couldn't open '{name}': {e}"));
     }
 }
 

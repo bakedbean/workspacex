@@ -30,6 +30,7 @@ mod hide_rules;
 mod keys;
 mod leader;
 mod leader_view_transition;
+mod module_open;
 mod mouse;
 mod new_workspace_notice;
 mod panel;

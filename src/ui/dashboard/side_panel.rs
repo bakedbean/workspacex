@@ -17,7 +17,7 @@
 //! workspace's [`PanelData`]; the panel takes the right of the area it is
 //! given and returns what is left.
 //!
-//! The repo focus view's panel starts open, on the Next tab. Text tabs are
+//! The repo focus view's panel starts closed, on the Next tab. Text tabs are
 //! never cut short — the body scrolls.
 //!
 //! While the panel holds keyboard focus (`→` on the dashboard, `Ctrl-x f`
@@ -169,6 +169,14 @@ pub struct SidePanelState {
 }
 
 impl SidePanelState {
+    /// A panel closed, on `tab` once opened.
+    pub fn closed_on(tab: PanelTab) -> Self {
+        Self {
+            tab,
+            ..Default::default()
+        }
+    }
+
     /// A panel open on `tab`.
     pub fn open_on(tab: PanelTab) -> Self {
         Self {
@@ -764,7 +772,7 @@ pub(crate) fn commit_lines(
 /// the path's first line (`binary` for a binary file, which has no line
 /// counts); long paths wrap rather than truncate. The file at `cursor` is
 /// highlighted. Also returns each file's first line and line count.
-fn file_lines(
+pub(crate) fn file_lines(
     files: &[ChangedFile],
     width: usize,
     cursor: Option<usize>,

@@ -37,7 +37,11 @@ fn app_named(names: &[&str]) -> (App, RepoId, RepoId, Vec<WorkspaceId>) {
 }
 
 fn draw(app: &mut App) -> String {
-    let mut term = Terminal::new(TestBackend::new(120, 60)).unwrap();
+    draw_at(app, 120, 60)
+}
+
+fn draw_at(app: &mut App, w: u16, h: u16) -> String {
+    let mut term = Terminal::new(TestBackend::new(w, h)).unwrap();
     term.draw(|f| crate::app::render::draw_for_test(f, app))
         .unwrap();
     let buf = term.backend().buffer().clone();
@@ -49,6 +53,14 @@ fn draw(app: &mut App) -> String {
         })
         .collect::<Vec<_>>()
         .join("\n")
+}
+
+/// Hide the detail bar, whose SESSION SUMMARY repeats the recap, for tests
+/// about what the panel and rows alone show.
+fn hide_bar(app: &mut App) {
+    app.store
+        .set_setting("detail_bar_config", r#"{"visible": false}"#)
+        .unwrap();
 }
 
 async fn press(app: &mut App, code: KeyCode) {
@@ -279,14 +291,15 @@ async fn g_toggles_pr_grouping_and_remembers_it() {
     );
 }
 
-/// The focus view's side panel starts open on the Next tab, showing
+/// The focus view's side panel, once opened, starts on the Next tab, showing
 /// the selected workspace's recap in full; `>` and `<` step through its
 /// tabs, wrapping, and the tab is remembered. The rows show no prose.
 #[tokio::test]
-async fn the_focus_panel_starts_open_and_switches_tabs() {
+async fn the_focus_panel_opens_on_next_and_switches_tabs() {
     use crate::ui::dashboard::FOCUS_TAB_SETTING;
     use crate::ui::dashboard::side_panel::PanelTab;
     let (mut app, repo, _, ids) = app();
+    hide_bar(&mut app);
     let goal = format!("UNIQUE-GOAL {}GOAL-END", "word ".repeat(80));
     app.recaps.insert(
         ids[0],
@@ -298,6 +311,7 @@ async fn the_focus_panel_starts_open_and_switches_tabs() {
         },
     );
     app.dashboard.focus_repo(repo);
+    app.dashboard.focus_panel.open = true;
     app.dashboard.selection = Some(SelectionTarget::Workspace(ids[0]));
     assert_eq!(app.dashboard.focus_panel.tab, PanelTab::Next, "next first");
     let screen = draw(&mut app);
@@ -349,6 +363,7 @@ async fn six_shows_the_latest_message_beside_a_recap() {
     use crate::ui::dashboard::FOCUS_TAB_SETTING;
     use crate::ui::dashboard::side_panel::PanelTab;
     let (mut app, repo, _, ids) = app();
+    hide_bar(&mut app);
     app.recaps.insert(
         ids[0],
         crate::data::store::WorkspaceRecap {
@@ -364,6 +379,7 @@ async fn six_shows_the_latest_message_beside_a_recap() {
         },
     );
     app.dashboard.focus_repo(repo);
+    app.dashboard.focus_panel.open = true;
     app.dashboard.selection = Some(SelectionTarget::Workspace(ids[0]));
     press(&mut app, KeyCode::Char('6')).await;
     assert_eq!(app.dashboard.focus_panel.tab, PanelTab::Chat);
@@ -425,9 +441,10 @@ async fn c_and_esc_close_the_focus_panel() {
         },
     );
     app.dashboard.focus_repo(repo);
+    app.dashboard.focus_panel.open = true;
     app.dashboard.selection = Some(SelectionTarget::Workspace(ids[0]));
     let screen = draw(&mut app);
-    assert!(app.side_panel_rect.is_some(), "open to start with");
+    assert!(app.side_panel_rect.is_some(), "open");
     assert!(
         !screen.contains("next    UNIQUE-NEXT"),
         "no row prose:\n{screen}"
@@ -499,30 +516,12 @@ async fn right_on_a_closed_focus_panel_saves_files() {
     use crate::ui::dashboard::FOCUS_TAB_SETTING;
     let (mut app, repo, _, _) = app();
     app.dashboard.focus_repo(repo);
-    press(&mut app, KeyCode::Char('c')).await;
     press(&mut app, KeyCode::Right).await;
     assert!(app.dashboard.focus_panel.open);
     assert_eq!(
         app.store.get_setting(FOCUS_TAB_SETTING).unwrap().as_deref(),
         Some("files")
     );
-}
-
-/// Closing the focus panel lasts while you move between repos, but the
-/// next time you enter the focus view it starts open again.
-#[tokio::test]
-async fn entering_the_focus_view_reopens_its_panel() {
-    let (mut app, repo, _, _) = app();
-    app.dashboard.selection = Some(SelectionTarget::Repo(repo));
-    press(&mut app, KeyCode::Char('f')).await;
-    press(&mut app, KeyCode::Char('c')).await;
-    press(&mut app, KeyCode::Char(']')).await;
-    assert!(!app.dashboard.focus_panel.open, "[ / ] keep it closed");
-    press(&mut app, KeyCode::Char('f')).await;
-    assert_eq!(app.dashboard.focused_repo, None);
-    app.dashboard.selection = Some(SelectionTarget::Repo(repo));
-    press(&mut app, KeyCode::Char('f')).await;
-    assert!(app.dashboard.focus_panel.open, "open again on entry");
 }
 
 /// A blank full recap field falls back to its short form in the panel.
@@ -690,6 +689,7 @@ fn clicking_a_row_targets_its_workspace() {
 #[test]
 fn a_long_goal_wraps_in_the_panel_not_the_row() {
     let (mut app, repo, _, ids) = app();
+    hide_bar(&mut app);
     let goal = "Single-repo dashboard view with richer per-workspace detail, wrapping the recap goal across the lines it needs";
     app.recaps.insert(
         ids[0],
@@ -699,6 +699,7 @@ fn a_long_goal_wraps_in_the_panel_not_the_row() {
         },
     );
     app.dashboard.focus_repo(repo);
+    app.dashboard.focus_panel.open = true;
     app.dashboard.focus_panel.tab = crate::ui::dashboard::side_panel::PanelTab::Goal;
     app.dashboard.selection = Some(SelectionTarget::Workspace(ids[0]));
     let screen = draw(&mut app);
@@ -723,31 +724,102 @@ fn a_long_goal_wraps_in_the_panel_not_the_row() {
     }
 }
 
-/// The focus view keeps only the detail bar's reply row: no header or
-/// containers, but Tab still reaches the reply input.
+/// The focus view shows the full detail bar, header and containers, with
+/// the side panel closed.
 #[tokio::test]
-async fn the_focus_view_keeps_only_the_reply_row() {
+async fn the_focus_view_draws_the_full_bar() {
     let (mut app, repo, _, ids) = app();
-    app.dashboard.selection = Some(SelectionTarget::Workspace(ids[0]));
-    let list = draw(&mut app);
-    assert!(
-        list.contains("Reply to agent"),
-        "bar shows on the list:\n{list}"
-    );
-
     app.dashboard.focus_repo(repo);
+    app.dashboard.selection = Some(SelectionTarget::Workspace(ids[0]));
     let focus = draw(&mut app);
+    assert!(focus.contains("SESSION SUMMARY"), "containers:\n{focus}");
+    assert!(focus.contains("Reply to agent"), "reply row:\n{focus}");
+    assert!(app.side_panel_rect.is_none(), "panel closed");
+}
+
+/// Too short for the full bar, the focus view keeps its reply row.
+#[tokio::test]
+async fn a_short_focus_view_keeps_the_reply_row() {
+    let (mut app, repo, _, ids) = app();
+    app.dashboard.focus_repo(repo);
+    app.dashboard.selection = Some(SelectionTarget::Workspace(ids[0]));
+    let focus = draw_at(&mut app, 120, 16);
+    assert!(!focus.contains("SESSION SUMMARY"), "{focus}");
     assert!(focus.contains("Reply to agent"), "reply row kept:\n{focus}");
-    assert!(
-        !focus.contains("SESSION SUMMARY"),
-        "containers dropped:\n{focus}"
-    );
-    assert!(app.detail_container_rects.iter().all(Option::is_none));
     press(&mut app, KeyCode::Tab).await;
     assert!(matches!(app.focus, crate::ui::PaneFocus::DetailBarReply));
-    // Still focused after a redraw: the reply row counts as a visible bar.
+}
+
+/// With the PM pane taking its share, a focus view too short for the full
+/// bar in what's left keeps only the reply row.
+#[tokio::test]
+async fn the_pm_pane_counts_against_the_full_bar() {
+    let (mut app, repo, _, ids) = app();
+    app.dashboard.focus_repo(repo);
+    app.dashboard.selection = Some(SelectionTarget::Workspace(ids[0]));
+    let full = draw_at(&mut app, 120, 22);
+    assert!(full.contains("SESSION SUMMARY"), "fits without PM:\n{full}");
+    app.pm_visible = true;
+    let with_pm = draw_at(&mut app, 120, 22);
+    assert!(!with_pm.contains("SESSION SUMMARY"), "{with_pm}");
+    assert!(
+        with_pm.contains("Reply to agent"),
+        "reply row kept:\n{with_pm}"
+    );
+}
+
+/// A short focus view, shrunk to its reply row after a full frame, offers
+/// no module stop: Tab goes to the reply input.
+#[tokio::test]
+async fn tab_skips_modules_a_short_focus_view_hides() {
+    let (mut app, repo, _, ids) = app();
+    app.store
+        .set_setting(
+            "detail_bar_config",
+            r#"{"containers": [["changed_files"]]}"#,
+        )
+        .unwrap();
+    app.dashboard.focus_repo(repo);
+    app.dashboard.selection = Some(SelectionTarget::Workspace(ids[0]));
     draw(&mut app);
+    draw_at(&mut app, 120, 16);
+    press(&mut app, KeyCode::Tab).await;
     assert!(matches!(app.focus, crate::ui::PaneFocus::DetailBarReply));
+}
+
+/// Tab reaches an interactive module in the focus view's bar.
+#[tokio::test]
+async fn tab_reaches_modules_in_the_focus_view() {
+    let (mut app, repo, _, ids) = app();
+    app.store
+        .set_setting(
+            "detail_bar_config",
+            r#"{"containers": [["changed_files"]]}"#,
+        )
+        .unwrap();
+    app.dashboard.focus_repo(repo);
+    app.dashboard.selection = Some(SelectionTarget::Workspace(ids[0]));
+    draw(&mut app);
+    press(&mut app, KeyCode::Tab).await;
+    assert!(matches!(app.focus, crate::ui::PaneFocus::DetailModule));
+    assert_eq!(app.detail_module_focus.as_deref(), Some("changed_files"));
+}
+
+/// The focus view starts with its panel closed; `c` opens it, and the
+/// next entry starts closed again.
+#[tokio::test]
+async fn the_focus_view_starts_with_the_panel_closed() {
+    let (mut app, repo, _, _) = app();
+    app.dashboard.selection = Some(SelectionTarget::Repo(repo));
+    press(&mut app, KeyCode::Char('f')).await;
+    assert!(!app.dashboard.focus_panel.open);
+    press(&mut app, KeyCode::Char('c')).await;
+    assert!(app.dashboard.focus_panel.open);
+    press(&mut app, KeyCode::Char('f')).await;
+    assert_eq!(app.dashboard.focused_repo, None);
+    app.dashboard.selection = Some(SelectionTarget::Repo(repo));
+    press(&mut app, KeyCode::Char('f')).await;
+    assert!(!app.dashboard.focus_panel.open, "closed again on entry");
 }
 
 /// A row taller than the screen still draws, from its top, rather than
@@ -1201,12 +1273,14 @@ fn app_with_branch_data() -> (App, RepoId, Vec<WorkspaceId>) {
 #[tokio::test]
 async fn the_focus_panel_shows_commits_on_4() {
     let (mut app, _, _) = app_with_branch_data();
+    hide_bar(&mut app);
+    app.dashboard.focus_panel.open = true;
     let screen = draw(&mut app);
     assert!(
         !screen.contains("UNIQUE-COMMIT-SUBJECT"),
         "on Next to start"
     );
-    assert!(app.side_panel_rect.is_some(), "open to start with");
+    assert!(app.side_panel_rect.is_some(), "open");
 
     press(&mut app, KeyCode::Char('4')).await;
     let screen = draw(&mut app);
@@ -1267,6 +1341,8 @@ async fn the_panel_follows_the_selection() {
 #[tokio::test]
 async fn a_narrow_terminal_hides_the_panel() {
     let (mut app, _, ids) = app_with_branch_data();
+    hide_bar(&mut app);
+    app.dashboard.focus_panel.open = true;
     app.recaps.insert(
         ids[0],
         crate::data::store::WorkspaceRecap {

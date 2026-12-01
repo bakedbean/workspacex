@@ -13,6 +13,7 @@ use crossterm::event::{KeyModifiers, MouseButton, MouseEvent, MouseEventKind};
 
 mod agents;
 mod attached_wheel_forwarding;
+mod changed_files;
 mod common;
 mod confirm_quit;
 mod ctrl_d_suppression;

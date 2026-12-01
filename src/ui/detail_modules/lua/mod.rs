@@ -50,8 +50,14 @@ impl DetailModule for LuaModule {
     fn selectable(&self, target: BarTarget) -> Vec<(usize, String)> {
         self.worker.selectable(target)
     }
-    fn invoke(&self, target: BarTarget, key: ActionKey, id: &str) -> Result<(), String> {
-        self.worker.invoke(target, key, id)
+    fn invoke(
+        &self,
+        target: BarTarget,
+        key: ActionKey,
+        id: &str,
+    ) -> Result<Option<crate::ui::detail_modules::ModuleEffect>, String> {
+        // Lua's requests go through the worker's outbox instead.
+        self.worker.invoke(target, key, id).map(|()| None)
     }
     fn repo_lines_and_ids(
         &self,

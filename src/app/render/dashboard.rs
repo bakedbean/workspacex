@@ -33,24 +33,27 @@ pub(super) fn draw_dashboard(f: &mut ratatui::Frame, app: &mut App, area: ratatu
     use crate::ui::dashboard;
     let selection_is_workspace =
         matches!(app.selected_target(), Some(SelectionTarget::Workspace(_)));
-    let selection_is_repo = matches!(app.selected_target(), Some(SelectionTarget::Repo(_)));
+    let selection_is_repo = app.bar_repo_header().is_some();
     let detail_cfg = resolve_dashboard_detail_cfg(app);
     // A repo with its own layout has its own dragged sizes.
     let bar_scope = crate::app::detail_bar_layout::bar_scope(app);
     let column_weights = crate::app::detail_bar_layout::dragged_widths(app, bar_scope);
-    // The repo focus view's tall rows already show what the bar's header
-    // and containers would, so there the bar shrinks to its reply row and
-    // the rows keep the height.
+    // The repo focus view shows the full bar; too short for it, the bar
+    // shrinks to its reply row rather than leaving.
     // A repo unregistered while focused ends the focus: left set, it would
-    // keep the reply-only bar and the focus-only keys alive over the list.
+    // keep the focus-only keys alive over the list.
     if let Some(rid) = app.dashboard.focused_repo
         && !app.repos.iter().any(|r| r.id == rid)
     {
         app.dashboard.focused_repo = None;
     }
-    let reply_only = app.dashboard.focused_repo.is_some();
+    // Measured in the rows the bar shares with the list: less the footer
+    // and, when it shows, the PM pane.
+    let reply_only = app.dashboard.focused_repo.is_some()
+        && detail_room(area.height.saturating_sub(1), app.pm_visible)
+            < detail_cfg.minimum_height() + 10;
     // A repo header's bar shows once its layout holds a module; it has no
-    // reply row, so the focus view (which keeps only that) never shows it.
+    // reply row, so a short focus view (which keeps only that) never shows it.
     let repo_bar_visible = selection_is_repo
         && !reply_only
         && detail_cfg.visible
@@ -288,6 +291,12 @@ pub(super) fn draw_dashboard(f: &mut ratatui::Frame, app: &mut App, area: ratatu
                         .get(&ws.id)
                         .filter(|l| Some(&l.base) == repo.base_branch.as_ref())
                         .map_or(&[], |l| l.commits.as_slice()),
+                    files: app
+                        .workspace_branch_lists
+                        .get(&ws.id)
+                        .filter(|l| Some(&l.base) == repo.base_branch.as_ref())
+                        .map(|l| l.files.as_slice()),
+                    base: repo.base_branch.as_deref(),
                     lifecycle: app.pr_lifecycle.get(&ws.id).copied(),
                     pr_title: None,
                     pr_number: app.pr_number.get(&ws.id).copied(),
@@ -317,12 +326,15 @@ pub(super) fn draw_dashboard(f: &mut ratatui::Frame, app: &mut App, area: ratatu
                         }),
                 };
                 let out = if reply_only {
-                    crate::ui::dashboard::detail::render_reply_only(
+                    let out = crate::ui::dashboard::detail::render_reply_only(
                         f,
                         detail_area,
                         &mut inputs,
                         &app.theme,
-                    )
+                    );
+                    // No container drew, so no module offers a Tab stop.
+                    app.detail_drawn_slots = Some(vec![false; detail_cfg.containers().count()]);
+                    out
                 } else {
                     let out = crate::ui::dashboard::detail::render(
                         f,
@@ -367,9 +379,7 @@ pub(super) fn draw_dashboard(f: &mut ratatui::Frame, app: &mut App, area: ratatu
             }
         }
     }
-    if let (Some(detail_area), Some(SelectionTarget::Repo(rid))) =
-        (detail_area, app.selected_target())
-    {
+    if let (Some(detail_area), Some(rid)) = (detail_area, app.bar_repo_header()) {
         draw_repo_bar(
             f,
             app,
@@ -849,12 +859,13 @@ fn draw_repo_bar(
 }
 
 /// Resolve the detail-bar config for the current selection. A selected
-/// repo header gets its own bar's config (`repo_bar_config`, no global
+/// repo header (or, in the focus view, a selection that isn't a workspace)
+/// gets its own bar's config (`repo_bar_config`, no global
 /// layout). When a workspace is selected, uses its repo's override;
 /// otherwise uses global-only (no repo override applies when no repo is
 /// in focus).
 pub(crate) fn resolve_dashboard_detail_cfg(app: &App) -> DetailBarConfig {
-    if let Some(SelectionTarget::Repo(rid)) = app.selected_target() {
+    if let Some(rid) = app.bar_repo_header() {
         if let Some(repo) = app.repos.iter().find(|r| r.id == rid) {
             return crate::config::detail_bar_config::resolve_repo_bar(repo);
         }
@@ -1798,6 +1809,45 @@ mod repo_bar_tests {
             crate::app::detail_bar_layout::bar_scope(&app),
             crate::app::detail_bar_layout::LayoutScope::RepoHeader(repo)
         );
+    }
+
+    /// In the focus view, a selection that isn't a workspace (a section
+    /// header) shows the focused repo's own bar.
+    #[test]
+    fn a_focus_view_section_header_shows_the_repo_bar() {
+        let (mut app, repo, _) = app();
+        set_repo_bar(&mut app, repo, r#"{"containers":[["repo_mod"]]}"#);
+        app.dashboard.focus_repo(repo);
+        draw(&mut app);
+        let idx = app
+            .selectable
+            .iter()
+            .position(|t| matches!(t, SelectionTarget::FocusSection { .. }))
+            .expect("a section header");
+        app.select_index(idx);
+        let screen = draw(&mut app);
+        assert!(screen.contains("REPO MOD"), "{screen}");
+        assert!(screen.contains("hello demo has 1"), "{screen}");
+        assert_eq!(
+            crate::app::detail_bar_layout::bar_scope(&app),
+            crate::app::detail_bar_layout::LayoutScope::RepoHeader(repo)
+        );
+        assert_eq!(
+            app.bar_target(),
+            Some(crate::ui::detail_modules::BarTarget::Repo(repo))
+        );
+    }
+
+    /// A workspace in the focus view keeps the workspace bar.
+    #[test]
+    fn a_focus_view_workspace_keeps_its_own_bar() {
+        let (mut app, repo, ws) = app();
+        set_repo_bar(&mut app, repo, r#"{"containers":[["repo_mod"]]}"#);
+        app.dashboard.focus_repo(repo);
+        select(&mut app, SelectionTarget::Workspace(ws));
+        let screen = draw(&mut app);
+        assert!(!screen.contains("REPO MOD"), "{screen}");
+        assert!(screen.contains("SESSION SUMMARY"), "{screen}");
     }
 
     #[test]

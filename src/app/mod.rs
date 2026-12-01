@@ -36,6 +36,7 @@ pub mod input;
 #[cfg(unix)]
 pub mod ipc;
 pub mod messaging;
+pub mod module_effect;
 pub mod module_focus;
 pub mod render;
 pub mod resize_sync;

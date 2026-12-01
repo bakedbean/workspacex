@@ -154,10 +154,9 @@ pub(in crate::app::input) fn leave_repo_focus(app: &mut App) {
     let Some(rid) = app.dashboard.focused_repo.take() else {
         return;
     };
-    // The next entry starts with the panel open again; `[` / `]` between
+    // The next entry starts with the panel closed again; `[` / `]` between
     // repos keep it as it is.
-    app.dashboard.focus_panel.open = true;
-    app.dashboard.focus_panel.focused = false;
+    app.dashboard.focus_panel.close();
     let folded = match app.dashboard.folded.get(&(rid.0 as u64)).copied() {
         Some(explicit) => explicit,
         None => crate::ui::dashboard::sort::default_fold(current_repo_counts(app, rid)),
@@ -533,13 +532,6 @@ pub(in crate::app::input) async fn handle_key_dashboard(
         }
         return Ok(());
     }
-    // DetailModule focus: keys move the module's cursor and run its
-    // actions. Ctrl/Alt chords fall through to the dashboard.
-    if matches!(app.focus, crate::ui::PaneFocus::DetailModule)
-        && crate::app::module_focus::handle_key(app, k)
-    {
-        return Ok(());
-    }
     // DetailBarReply focus: keystrokes go to the reply input.
     if matches!(app.focus, crate::ui::PaneFocus::DetailBarReply) {
         // If the selected target is no longer a workspace (e.g.
@@ -572,9 +564,7 @@ pub(in crate::app::input) async fn handle_key_dashboard(
             if !app.focus_module_after(None) {
                 app.focus = crate::ui::PaneFocus::DetailBarReply;
             }
-        } else if matches!(app.selected_target(), Some(SelectionTarget::Repo(_)))
-            && app.focus_module_after(None)
-        {
+        } else if app.bar_repo_header().is_some() && app.focus_module_after(None) {
             // Focus moved into the repo header's bar.
         } else if app.pm_visible {
             app.focus = crate::ui::PaneFocus::ProjectManager;

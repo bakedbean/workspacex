@@ -6,7 +6,7 @@
 //!
 //! See `docs/superpowers/specs/2026-11-29-lua-module-actions-design.md`.
 
-use super::{App, SelectionTarget};
+use super::{App, SelectionTarget, SharedApp};
 use crate::ui::PaneFocus;
 use crate::ui::detail_modules::lua::ActionKey;
 use crate::ui::detail_modules::{BarTarget, cursor_index};
@@ -19,17 +19,16 @@ impl App {
     /// What the shown detail bar is for: the selected workspace, or the
     /// selected repo header (whose bar shows only once it has modules).
     pub(crate) fn bar_target(&self) -> Option<BarTarget> {
-        match self.selected_target()? {
-            SelectionTarget::Workspace(ws) => Some(BarTarget::Workspace(ws)),
-            SelectionTarget::Repo(repo) => Some(BarTarget::Repo(repo)),
-            _ => None,
+        if let Some(SelectionTarget::Workspace(ws)) = self.selected_target() {
+            return Some(BarTarget::Workspace(ws));
         }
+        self.bar_repo_header().map(BarTarget::Repo)
     }
 
     /// Ids of the interactive modules the selection's detail bar shows
     /// (a workspace's, or a repo header's), row by row, left to right and
     /// top to bottom. Empty when nothing with a bar is selected, the bar
-    /// is hidden, or it only shows the reply row (repo focus). A
+    /// is hidden, or it only shows the reply row (a short focus view). A
     /// container the bar didn't draw last time (its row dropped for lack
     /// of height, or hidden by the narrow collapse) offers no stop: its
     /// module can't show focus. A module that doesn't fit the bar offers
@@ -38,9 +37,6 @@ impl App {
         let Some(target) = self.bar_target() else {
             return Vec::new();
         };
-        if self.dashboard.focused_repo.is_some() {
-            return Vec::new();
-        }
         let cfg = crate::app::render::resolve_dashboard_detail_cfg(self);
         if !cfg.visible {
             return Vec::new();
@@ -127,7 +123,7 @@ impl App {
 /// Handle a key while a module has focus. Returns `false` for keys the
 /// dashboard should handle instead (Ctrl and Alt chords); every other
 /// key is consumed, so a stray letter can't start a dashboard command.
-pub(crate) fn handle_key(app: &mut App, k: KeyEvent) -> bool {
+pub(crate) fn handle_key(app: &mut App, shared: &SharedApp, k: KeyEvent) -> bool {
     if k.modifiers
         .intersects(KeyModifiers::CONTROL | KeyModifiers::ALT)
     {
@@ -189,9 +185,15 @@ pub(crate) fn handle_key(app: &mut App, k: KeyEvent) -> bool {
             let Some(i) = cur else {
                 return true;
             };
-            if let Err(e) = module.invoke(target, key, &lines[i].1) {
-                let msg = format!("{id}: {e}");
-                app.set_module_notice(msg);
+            match module.invoke(target, key, &lines[i].1) {
+                Ok(Some(effect)) => {
+                    crate::app::module_effect::run(app, shared, target, &id, effect)
+                }
+                Ok(None) => {}
+                Err(e) => {
+                    let msg = format!("{id}: {e}");
+                    app.set_module_notice(msg);
+                }
             }
             return true;
         }

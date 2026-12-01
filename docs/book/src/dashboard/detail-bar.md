@@ -16,10 +16,13 @@ The bar's body is one or more rows stacked top to bottom. Each row holds 1–4 e
 | `recent_files`    | Files the agent edited recently, with line counts             |
 | `agents`          | Claude subagents running in the workspace, and what each is doing |
 | `git`             | Commits ahead of the base branch, unpushed and uncommitted counts, a bar per recent commit, and the commit list |
+| `changed_files`   | The branch's changed files against the base branch, with line counts; `enter` opens a file's diff |
 
 You can also write your own modules in Lua: see [Custom modules](custom-modules.md).
 
 `session_summary` falls back to the session's first prompt when the agent hasn't written a recap. Scroll a container with the mouse wheel.
+
+`changed_files` isn't in the default layout either. It lists the same files as the [side panel](side-panel.md)'s Files tab. Press `Tab` to focus it, `j` / `k` to move through the files, `enter` to open the cursor's file in the [diff viewer](side-panel.md#the-diff-viewer), and `o` to open it in the editor. In the viewer, `[` / `]` step through the files and move the module's cursor with them.
 
 `agents` isn't in the default layout; add it to a container to show it. It counts the subagents (from Claude's Agent tool) running across the workspace's Claude sessions, the primary's and any peers', and lists each with its task, how long it has run, its type and its latest tool call, named the way Claude Code's footer names it:
 
@@ -102,7 +105,7 @@ To set one up, select the repo header and press `b`. The editor opens on one emp
 
 Once a container holds a module, the bar shows whenever the repo header is selected. Its first row names the repo, counts its workspaces, and shows its base branch; below it are the rows of modules. It has no reply input and no pinned commands, since there's no agent to talk to. A module whose scope doesn't fit the bar (a built-in placed there by hand, say) shows `only for workspaces` instead of its content.
 
-Drag the bar's top edge and the lines between its containers as you would the workspace bar's. The sizes are saved on the repo (`repo_bar_height` and `repo_bar_widths`) and never affect the workspace bar. `Tab` focuses the bar's [interactive modules](custom-modules.md#interactive-modules) in turn and then moves on to the PM pane (or back to the list when the PM pane is hidden), as there's no reply input to move to. With no interactive module in the bar, `Tab` goes to the PM pane as before. In the [repo focus view](repo-focus.md) the bar doesn't show.
+Drag the bar's top edge and the lines between its containers as you would the workspace bar's. The sizes are saved on the repo (`repo_bar_height` and `repo_bar_widths`) and never affect the workspace bar. `Tab` focuses the bar's [interactive modules](custom-modules.md#interactive-modules) in turn and then moves on to the PM pane (or back to the list when the PM pane is hidden), as there's no reply input to move to. With no interactive module in the bar, `Tab` goes to the PM pane as before. In the [repo focus view](repo-focus.md), the focused repo's bar shows whenever the selection isn't a workspace, such as a section header.
 
 The bar is stored in the repo's `repo_bar_config`, a JSON value shaped like `detail_bar_config` (see [Configuring](#configuring)). To edit it by hand, press `s` on the dashboard, select `repo_bar_config` and press `enter`. Fields you leave out take the workspace bar's defaults, except the layout, which is empty. `d` on the row clears it, which hides the bar and forgets its dragged sizes, and so does saving a value without `containers` or `rows`.
 

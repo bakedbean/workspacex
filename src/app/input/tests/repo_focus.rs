@@ -750,6 +750,24 @@ async fn a_short_focus_view_keeps_the_reply_row() {
     assert!(matches!(app.focus, crate::ui::PaneFocus::DetailBarReply));
 }
 
+/// With the PM pane taking its share, a focus view too short for the full
+/// bar in what's left keeps only the reply row.
+#[tokio::test]
+async fn the_pm_pane_counts_against_the_full_bar() {
+    let (mut app, repo, _, ids) = app();
+    app.dashboard.focus_repo(repo);
+    app.dashboard.selection = Some(SelectionTarget::Workspace(ids[0]));
+    let full = draw_at(&mut app, 120, 22);
+    assert!(full.contains("SESSION SUMMARY"), "fits without PM:\n{full}");
+    app.pm_visible = true;
+    let with_pm = draw_at(&mut app, 120, 22);
+    assert!(!with_pm.contains("SESSION SUMMARY"), "{with_pm}");
+    assert!(
+        with_pm.contains("Reply to agent"),
+        "reply row kept:\n{with_pm}"
+    );
+}
+
 /// A short focus view, shrunk to its reply row after a full frame, offers
 /// no module stop: Tab goes to the reply input.
 #[tokio::test]

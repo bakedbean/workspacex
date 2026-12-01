@@ -47,8 +47,11 @@ pub(super) fn draw_dashboard(f: &mut ratatui::Frame, app: &mut App, area: ratatu
     {
         app.dashboard.focused_repo = None;
     }
-    let reply_only =
-        app.dashboard.focused_repo.is_some() && area.height < detail_cfg.minimum_height() + 10;
+    // Measured in the rows the bar shares with the list: less the footer
+    // and, when it shows, the PM pane.
+    let reply_only = app.dashboard.focused_repo.is_some()
+        && detail_room(area.height.saturating_sub(1), app.pm_visible)
+            < detail_cfg.minimum_height() + 10;
     // A repo header's bar shows once its layout holds a module; it has no
     // reply row, so a short focus view (which keeps only that) never shows it.
     let repo_bar_visible = selection_is_repo

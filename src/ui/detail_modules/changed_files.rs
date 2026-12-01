@@ -69,15 +69,16 @@ impl DetailModule for ChangedFiles {
         width: u16,
     ) -> (Vec<Line<'static>>, Vec<(usize, String)>) {
         let dim = |t: String| vec![Line::from(Span::styled(t, ctx.theme.dim_style()))];
+        // Without a base nothing is polled, so `None` isn't "loading" then.
+        let Some(base) = ctx.base else {
+            let note = "Set a base branch in repo settings (s) to list this branch's files.";
+            self.remember(BarTarget::Workspace(ctx.workspace.id), &[]);
+            return (dim(note.into()), Vec::new());
+        };
+        let base = base.strip_prefix("origin/").unwrap_or(base);
         let (lines, ids) = match ctx.files {
             None => (dim("loading…".into()), Vec::new()),
-            Some([]) => (
-                dim(format!(
-                    "No files changed against {}.",
-                    ctx.base.unwrap_or("the base")
-                )),
-                Vec::new(),
-            ),
+            Some([]) => (dim(format!("No files changed against {base}.")), Vec::new()),
             Some(files) => {
                 let (lines, extents) = crate::ui::dashboard::side_panel::file_lines(
                     files,
@@ -165,9 +166,25 @@ mod tests {
         let m = ChangedFiles::new();
         let mut ctx = stub_context();
         ctx.files = None;
+        ctx.base = Some("main");
         let (lines, ids) = m.lines_and_ids(&ctx, 40);
         assert_eq!(lines.len(), 1);
         assert!(text(&lines[0]).contains("loading…"));
+        assert!(ids.is_empty());
+    }
+
+    #[test]
+    fn no_base_says_how_to_set_one() {
+        let m = ChangedFiles::new();
+        let mut ctx = stub_context();
+        ctx.files = None;
+        ctx.base = None;
+        let (lines, ids) = m.lines_and_ids(&ctx, 200);
+        let all: String = lines.iter().map(text).collect();
+        assert!(
+            all.contains("Set a base branch in repo settings (s)"),
+            "{all}"
+        );
         assert!(ids.is_empty());
     }
 
@@ -204,6 +221,7 @@ mod tests {
         let mut ctx = stub_context();
         let files: &'static [ChangedFile] = Box::leak(Box::new([file("a.rs")]));
         ctx.files = Some(files);
+        ctx.base = Some("main");
         m.lines_and_ids(&ctx, 40);
         assert_eq!(
             m.invoke(target(), ActionKey::Enter, "a.rs"),

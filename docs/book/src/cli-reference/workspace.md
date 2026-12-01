@@ -18,7 +18,7 @@ Creates a branch and worktree in `<repo>`, like `n` on the dashboard.
 | `--start` | Have the running dashboard start the agents in tmux, wait until they're live, and print the sessions to attach to. Implies `--shared`. |
 | `--json` | With `--start` only: print the workspace record on stdout, even when the start fails. |
 | `--agent <kind>` | `claude`, `pi`, `hermes`, `codex`, `omp` or `agy`. Overrides the `coding_agent` setting. See [Coding agents](../agents/coding-agents.md). |
-| `--prompt <text>` | Queue a first task for the primary agent, like an immediate [`wsx agent send`](agent.md#wsx-agent-send). It's queued as soon as the workspace exists, so the agent can start on it while the setup script is still running. |
+| `--prompt <text>` | Queue a first task for the primary agent, like an immediate [`wsx agent send`](agent.md#wsx-agent-send). It's queued as soon as the worktree is checked out, so the agent can start on it while the setup script is still running. If it can't be queued, the create fails. |
 | `--continues <slug>` | Join `<slug>`'s [series](#wsx-series-show) as its next part, starting a series if `<slug>` isn't in one. `<slug>` must be a workspace in the same repo. |
 
 - Run from inside a workspace, `create` inherits that workspace's yolo mode and agent kind unless you pass `--yolo` or `--agent`. It prints what it inherited.

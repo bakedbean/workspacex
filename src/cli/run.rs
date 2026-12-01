@@ -558,7 +558,7 @@ pub async fn run_cli(action: CliAction, dirs: &Dirs) -> Result<()> {
             let default_agent = crate::pty::session::AgentKind::from_store(&store);
             let (effective_yolo, agent_kind) =
                 effective_create_flags(yolo, agent.as_deref(), parent.as_ref(), default_agent);
-            // Queue the prompt with the row so it can land while setup runs.
+            // Queued once the worktree exists, so it can land while setup runs.
             // An agent that can't start gets no prompt; that's reported below.
             let prompt_refusal = prompt.as_ref().and_then(|_| {
                 let label = crate::data::agents::instance_label(agent_kind, 1);

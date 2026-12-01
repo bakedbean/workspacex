@@ -103,8 +103,8 @@ fn user_message(e: crate::error::Error) -> String {
 /// Start creating the workspace a module's `wsx.create_workspace` asked
 /// for. Checks what it can at once and returns those errors; the git
 /// check of the name and the create run in a task, which reports its own
-/// errors in the footer. The prompt is queued with the row, so the primary
-/// agent can start on it while setup is still running; on success the new
+/// errors in the footer. The prompt is queued once the worktree exists, so the
+/// primary agent can start on it while setup still runs; on success the new
 /// workspace is selected.
 fn start_module_create(
     app: &mut App,
@@ -381,7 +381,7 @@ mod tests {
     }
 
     #[tokio::test(flavor = "multi_thread", worker_threads = 2)]
-    async fn a_failed_module_create_drops_its_prompt() {
+    async fn a_failed_module_create_queues_no_prompt() {
         let home = tempfile::tempdir().unwrap();
         let mut env = crate::test_support::EnvGuard::new();
         env.set("HOME", home.path());
@@ -389,7 +389,7 @@ mod tests {
         let repo = git_repo();
         let base = tempfile::tempdir().unwrap();
         // A base branch that doesn't exist fails the create after the row
-        // (and its prompt) exist, before any worktree does.
+        // exists, before any worktree does.
         let gate = home.path().join("gate");
         let app = gated_app(repo.path(), base.path(), &gate, Some("no-such-base")).await;
         let req = CreateRequest {
@@ -400,17 +400,14 @@ mod tests {
         start_module_create(&mut *app.lock().await, &app, "demo", req).unwrap();
         wait_until(&app, |g| g.module_creates.is_empty()).await;
 
-        let mut g = app.lock().await;
+        let g = app.lock().await;
         let ws = g.store.workspaces(g.repos[0].id).unwrap();
         assert_eq!(ws[0].state, crate::data::store::WorkspaceState::Failed);
-        let id = queued(&g, "look at ticket 9")
-            .expect("queued with the row")
-            .id;
-        g.drain_agent_messages();
-        let row = g.store.message_by_id(id).unwrap().unwrap();
-        assert_eq!(
-            row.drop_reason.as_deref(),
-            Some(crate::app::messaging::DROP_WORKTREE_MISSING)
+        assert!(g.store.undelivered_messages().unwrap().is_empty());
+        let notice = g.module_notice(0).unwrap_or_default().to_string();
+        assert!(
+            notice.contains("couldn't create workspace 'cs-9'"),
+            "{notice}"
         );
     }
 

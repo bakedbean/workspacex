@@ -27,37 +27,62 @@ pub struct CreatedWorkspace {
     pub prompt_message_id: Option<i64>,
 }
 
-/// A message for the new workspace's primary agent, queued in the same
-/// transaction as its row so it can be delivered while setup still runs.
+/// A message for the new workspace's primary agent, queued as the worktree
+/// becomes ready so it can be delivered while setup still runs.
 #[derive(Debug, Clone, Copy)]
 pub struct StarterPrompt<'a> {
     pub body: &'a str,
     pub from: Option<AgentInstanceId>,
 }
 
-/// Insert the row, its primary agent, its tags and its starter prompt in one
-/// IMMEDIATE transaction: a failure part-way leaves no half-made row, and no
-/// reader sees the row untagged or without its prompt.
-fn insert_row(
-    store: &Store,
-    new: &NewWorkspace<'_>,
-    tags: &[String],
-    prompt: Option<StarterPrompt<'_>>,
-) -> Result<(WorkspaceId, Option<i64>)> {
+/// Insert the row, its primary agent and its tags in one IMMEDIATE
+/// transaction, so a failure part-way leaves no half-made row and no reader
+/// sees the row untagged.
+fn insert_row(store: &Store, new: &NewWorkspace<'_>, tags: &[String]) -> Result<WorkspaceId> {
     let tx = rusqlite::Transaction::new_unchecked(
         store.conn(),
         rusqlite::TransactionBehavior::Immediate,
     )?;
     let id = store.insert_workspace(new)?;
-    let primary = store.add_primary_agent(id, new.agent, crate::data::store::now_ms())?;
+    store.add_primary_agent(id, new.agent, crate::data::store::now_ms())?;
     for tag in tags {
         store.add_workspace_tag(id, tag)?;
     }
-    let msg = prompt
-        .map(|p| store.enqueue_message(id, primary.id, p.from, p.body))
-        .transpose()?;
     tx.commit()?;
-    Ok((id, msg))
+    Ok(id)
+}
+
+/// Mark `id` Ready and queue its starter prompt in one transaction. Not
+/// earlier: until `create_worktree` returns, the directory may hold a partial
+/// checkout with no session snapshot, and the drain would spawn into it.
+/// On failure the row is marked Failed.
+fn mark_ready(
+    store: &Store,
+    id: WorkspaceId,
+    prompt: Option<StarterPrompt<'_>>,
+) -> Result<Option<i64>> {
+    let queued = (|| {
+        let tx = rusqlite::Transaction::new_unchecked(
+            store.conn(),
+            rusqlite::TransactionBehavior::Immediate,
+        )?;
+        store.set_workspace_state(id, WorkspaceState::Ready)?;
+        let msg = match prompt {
+            Some(p) => {
+                let target = store.primary_instance_id(id)?.ok_or_else(|| {
+                    Error::UserInput("the new workspace has no primary agent".into())
+                })?;
+                Some(store.enqueue_message(id, target, p.from, p.body)?)
+            }
+            None => None,
+        };
+        tx.commit()?;
+        Ok(msg)
+    })();
+    if queued.is_err() {
+        let _ = store.set_workspace_state(id, WorkspaceState::Failed);
+    }
+    queued
 }
 
 /// Compose a workspace's git branch from its repo's branch prefix and the
@@ -164,7 +189,7 @@ pub async fn create<F: FnMut(SetupLine) + Send>(
     // to avoid leaving an orphan row behind a failed fetch. With a Failed
     // state that the dashboard now badges, that "orphan" is a visible,
     // actionable row rather than a silent one.
-    let (id, prompt_message_id) = insert_row(
+    let id = insert_row(
         store,
         &NewWorkspace {
             repo_id: repo.id,
@@ -176,7 +201,6 @@ pub async fn create<F: FnMut(SetupLine) + Send>(
             shared,
         },
         &[],
-        prompt,
     )?;
 
     let fetch_result = {
@@ -202,7 +226,7 @@ pub async fn create<F: FnMut(SetupLine) + Send>(
         store.set_workspace_state(id, WorkspaceState::Failed)?;
         return Err(e);
     }
-    store.set_workspace_state(id, WorkspaceState::Ready)?;
+    let prompt_message_id = mark_ready(store, id, prompt)?;
 
     if cancel.is_cancelled() {
         store.set_setup_status(id, SetupStatus::Cancelled)?;
@@ -367,9 +391,9 @@ pub async fn create_with_app(
     // --- Phase 2 (short, locked): insert the row before any slow I/O so the
     // dashboard can show it the instant creation starts, and register the
     // `in_flight` entry. ---
-    let (id, prompt_message_id) = {
+    let id = {
         let mut g = app.lock().await;
-        let (ws_id, msg) = insert_row(
+        let ws_id = insert_row(
             &g.store,
             &NewWorkspace {
                 repo_id: repo.id,
@@ -381,12 +405,7 @@ pub async fn create_with_app(
                 shared,
             },
             tags,
-            prompt,
         )?;
-        // An in-process write doesn't bump data_version, so wake the drain.
-        if msg.is_some() {
-            g.next_mail_drain_ms = Some(crate::util::time::now_ms_u64());
-        }
         // Register in App's in_flight registry now that the workspace id
         // exists — this is what lets the dashboard show an in-flight badge
         // and what a later-opened SetupProgress viewer reads from.
@@ -401,7 +420,7 @@ pub async fn create_with_app(
         // same connection does not bump it, so nothing else would pick this up
         // until the operation finishes.
         let _ = g.refresh();
-        (ws_id, msg)
+        ws_id
     };
 
     // From here on, `id` has a live `in_flight` entry. Every remaining exit
@@ -448,10 +467,15 @@ pub async fn create_with_app(
             g.store.set_workspace_state(id, WorkspaceState::Failed)?;
             return Err(e);
         }
-        {
-            let g = app.lock().await;
-            g.store.set_workspace_state(id, WorkspaceState::Ready)?;
-        }
+        let prompt_message_id = {
+            let mut g = app.lock().await;
+            let msg = mark_ready(&g.store, id, prompt)?;
+            // An in-process write doesn't bump data_version, so wake the drain.
+            if msg.is_some() {
+                g.next_mail_drain_ms = Some(crate::util::time::now_ms_u64());
+            }
+            msg
+        };
 
         if cancel.is_cancelled() {
             let g = app.lock().await;
@@ -2102,6 +2126,75 @@ mod tests {
         assert!(g.in_flight.is_empty());
     }
 
+    /// The directory exists while `git worktree add` runs, but the checkout
+    /// and session snapshot don't yet; a prompt queued then would spawn the
+    /// agent into it. A blocking post-checkout hook holds that window open.
+    #[tokio::test]
+    async fn create_queues_no_prompt_until_the_worktree_is_added() {
+        use tokio_util::sync::CancellationToken;
+        let tmp = TempDir::new().unwrap();
+        let db = tmp.path().join("wsx.db");
+        let store = Store::open(&db).unwrap();
+        let repo_dir = init_git_repo();
+        let id = crate::data::repo::add(&store, repo_dir.path(), "demo", "wsx")
+            .await
+            .unwrap();
+        let (marker, gate) = (tmp.path().join("checkout"), tmp.path().join("gate"));
+        let hook = repo_dir.path().join(".git/hooks/post-checkout");
+        std::fs::write(
+            &hook,
+            format!(
+                "#!/bin/sh\ntouch '{}'\nwhile [ ! -f '{}' ]; do sleep 0.05; done\n",
+                marker.display(),
+                gate.display()
+            ),
+        )
+        .unwrap();
+        std::fs::set_permissions(&hook, std::os::unix::fs::PermissionsExt::from_mode(0o755))
+            .unwrap();
+        let repo = store
+            .repos()
+            .unwrap()
+            .into_iter()
+            .find(|r| r.id == id)
+            .unwrap();
+        let base = TempDir::new().unwrap();
+        let log_dir = TempDir::new().unwrap();
+        let watcher = tokio::spawn(async move {
+            let deadline = std::time::Instant::now() + std::time::Duration::from_secs(10);
+            while !marker.exists() && std::time::Instant::now() < deadline {
+                tokio::time::sleep(std::time::Duration::from_millis(20)).await;
+            }
+            assert!(marker.exists(), "post-checkout never ran");
+            let reader = Store::open(&db).unwrap();
+            let queued = reader.undelivered_messages().unwrap().len();
+            let state = reader.workspaces(id).unwrap()[0].state.clone();
+            std::fs::write(&gate, "").unwrap();
+            (queued, state)
+        });
+        let created = create(
+            &store,
+            &repo,
+            Some("alpha"),
+            base.path(),
+            false,
+            false,
+            crate::pty::session::AgentKind::Claude,
+            log_dir.path(),
+            Some(StarterPrompt {
+                body: "hi",
+                from: None,
+            }),
+            CancellationToken::new(),
+            |_| {},
+        )
+        .await
+        .unwrap();
+        assert_eq!(watcher.await.unwrap(), (0, WorkspaceState::Pending));
+        assert!(created.prompt_message_id.is_some());
+        assert_eq!(created.workspace.state, WorkspaceState::Ready);
+    }
+
     /// `--prompt` runs in the CLI while the dashboard reads the queue from
     /// another connection; the prompt must be there before setup finishes.
     #[tokio::test]
@@ -2138,6 +2231,7 @@ mod tests {
             while !marker.exists() && std::time::Instant::now() < deadline {
                 tokio::time::sleep(std::time::Duration::from_millis(20)).await;
             }
+            assert!(marker.exists(), "setup never started");
             let reader = Store::open(&db).unwrap();
             let queued: Vec<String> = reader
                 .undelivered_messages()
@@ -2177,10 +2271,10 @@ mod tests {
         );
     }
 
-    /// The prompt is part of the row's transaction: if it can't be queued,
-    /// there is no workspace sitting idle without it.
+    /// The prompt is queued with the Ready transition: if it can't be,
+    /// the row is Failed rather than Ready and idle without it.
     #[tokio::test]
-    async fn create_with_app_rolls_back_the_row_when_the_prompt_cannot_be_queued() {
+    async fn create_with_app_fails_the_row_when_the_prompt_cannot_be_queued() {
         use crate::app::App;
         use std::sync::Arc;
         use tokio::sync::Mutex;
@@ -2222,7 +2316,9 @@ mod tests {
         .await;
         assert!(result.is_err());
         let g = app.lock().await;
-        assert!(g.store.workspaces(repo_id).unwrap().is_empty());
+        let rows = g.store.workspaces(repo_id).unwrap();
+        assert_eq!(rows[0].state, WorkspaceState::Failed);
+        assert!(g.store.undelivered_messages().unwrap().is_empty());
         assert!(g.in_flight.is_empty());
     }
 

@@ -2049,6 +2049,7 @@ async fn workspace_create_queues_the_prompt_before_setup_finishes() {
         while !running(&store) && std::time::Instant::now() < deadline {
             tokio::time::sleep(std::time::Duration::from_millis(20)).await;
         }
+        assert!(running(&store), "setup never started");
         let bodies: Vec<String> = store
             .undelivered_messages()
             .unwrap()

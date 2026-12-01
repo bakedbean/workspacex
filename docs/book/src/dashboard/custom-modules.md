@@ -104,7 +104,7 @@ Inside an action, `wsx.create_workspace(opts)` creates a workspace the way `n` d
 | `prompt` | The first message for the new workspace's agent                             |
 | `repo`   | A repo name. Defaults to the repo the module rendered for              |
 
-The workspace is created after the action finishes, and is then selected. When there's a `prompt`, wsx starts the workspace's agent and sends it the prompt, as `wsx workspace create --prompt` does. A name that's taken, already being created, or that git can't use, an unknown repo, a bad tag, or a create that fails shows an error in the footer instead. If the action fails after calling `wsx.create_workspace`, nothing is created. An action can create at most 10 workspaces.
+The workspace is created after the action finishes, and is then selected. When there's a `prompt`, wsx starts the workspace's agent and sends it the prompt, as `wsx workspace create --prompt` does. The prompt can arrive while the repo's setup script is still running, so a slow setup doesn't hold the agent up. A name that's taken, already being created, or that git can't use, an unknown repo, a bad tag, or a create that fails shows an error in the footer instead. If the action fails after calling `wsx.create_workspace`, nothing is created. An action can create at most 10 workspaces.
 
 ### `wsx.open_workspace`
 

@@ -167,6 +167,12 @@ pub(in crate::app::input) async fn dispatch_key(
     if app.modal.is_some() {
         handle_key_modal(app, shared, k).await?;
     } else if side_panel::focused_key(app, shared, k) {
+    } else if matches!(app.view, View::Dashboard)
+        && matches!(app.focus, crate::ui::PaneFocus::DetailModule)
+        && crate::app::module_focus::handle_key(app, shared, k)
+    {
+        // A focused detail module took the key: its cursor or an action.
+        // Ctrl/Alt chords fall through to the dashboard.
     } else {
         match &app.view {
             View::Dashboard => handle_key_dashboard(app, k).await?,

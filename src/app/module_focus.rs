@@ -6,7 +6,7 @@
 //!
 //! See `docs/superpowers/specs/2026-11-29-lua-module-actions-design.md`.
 
-use super::{App, SelectionTarget};
+use super::{App, SelectionTarget, SharedApp};
 use crate::ui::PaneFocus;
 use crate::ui::detail_modules::lua::ActionKey;
 use crate::ui::detail_modules::{BarTarget, cursor_index};
@@ -127,7 +127,7 @@ impl App {
 /// Handle a key while a module has focus. Returns `false` for keys the
 /// dashboard should handle instead (Ctrl and Alt chords); every other
 /// key is consumed, so a stray letter can't start a dashboard command.
-pub(crate) fn handle_key(app: &mut App, k: KeyEvent) -> bool {
+pub(crate) fn handle_key(app: &mut App, shared: &SharedApp, k: KeyEvent) -> bool {
     if k.modifiers
         .intersects(KeyModifiers::CONTROL | KeyModifiers::ALT)
     {
@@ -189,9 +189,13 @@ pub(crate) fn handle_key(app: &mut App, k: KeyEvent) -> bool {
             let Some(i) = cur else {
                 return true;
             };
-            if let Err(e) = module.invoke(target, key, &lines[i].1) {
-                let msg = format!("{id}: {e}");
-                app.set_module_notice(msg);
+            match module.invoke(target, key, &lines[i].1) {
+                Ok(Some(effect)) => crate::app::module_effect::run(app, shared, target, effect),
+                Ok(None) => {}
+                Err(e) => {
+                    let msg = format!("{id}: {e}");
+                    app.set_module_notice(msg);
+                }
             }
             return true;
         }

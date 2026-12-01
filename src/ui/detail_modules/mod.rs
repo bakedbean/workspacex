@@ -186,11 +186,27 @@ pub trait DetailModule: Send + Sync {
     }
 
     /// Run the action bound to `key` on the line with id `id`. Must not
-    /// block: the action runs later, off the UI thread. Refused when `id`
-    /// isn't in the module's current body for `target`.
-    fn invoke(&self, _target: BarTarget, _key: lua::ActionKey, _id: &str) -> Result<(), String> {
+    /// block: the action runs later, off the UI thread, or comes back as a
+    /// [`ModuleEffect`] for the app to carry out. Refused when `id` isn't
+    /// in the module's current body for `target`.
+    fn invoke(
+        &self,
+        _target: BarTarget,
+        _key: lua::ActionKey,
+        _id: &str,
+    ) -> Result<Option<ModuleEffect>, String> {
         Err("this module has no actions".into())
     }
+}
+
+/// Something a built-in module's action asks the app to do, since modules
+/// can't reach the app themselves.
+#[derive(Debug, Clone, PartialEq, Eq)]
+pub enum ModuleEffect {
+    /// Open the diff viewer on the workspace's changed file `path`.
+    OpenFileDiff { path: String },
+    /// Open the workspace's changed file `path` in the editor.
+    EditFile { path: String },
 }
 
 /// The index into `lines` (a module's selectable `(line, id)` pairs) of

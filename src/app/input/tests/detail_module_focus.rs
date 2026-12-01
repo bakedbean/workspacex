@@ -1,6 +1,7 @@
 //! Keyboard focus on interactive Lua detail bar modules.
 
 use super::*;
+use crate::app::input::tests::common::shared_app;
 use crate::data::store::{NewWorkspace, Store, WorkspaceState};
 use crate::ui::PaneFocus;
 use crossterm::event::{KeyCode, KeyEvent, KeyModifiers};
@@ -148,7 +149,7 @@ impl Fixture {
     }
 
     async fn key(&mut self, code: KeyCode) {
-        handle_key_dashboard(&mut self.app, press(code))
+        dispatch_key(&mut self.app, &shared_app(), press(code))
             .await
             .unwrap();
     }

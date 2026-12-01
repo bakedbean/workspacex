@@ -533,13 +533,6 @@ pub(in crate::app::input) async fn handle_key_dashboard(
         }
         return Ok(());
     }
-    // DetailModule focus: keys move the module's cursor and run its
-    // actions. Ctrl/Alt chords fall through to the dashboard.
-    if matches!(app.focus, crate::ui::PaneFocus::DetailModule)
-        && crate::app::module_focus::handle_key(app, k)
-    {
-        return Ok(());
-    }
     // DetailBarReply focus: keystrokes go to the reply input.
     if matches!(app.focus, crate::ui::PaneFocus::DetailBarReply) {
         // If the selected target is no longer a workspace (e.g.

@@ -102,10 +102,10 @@ fn user_message(e: crate::error::Error) -> String {
 
 /// Start creating the workspace a module's `wsx.create_workspace` asked
 /// for. Checks what it can at once and returns those errors; the git
-/// check of the name, the create itself and queueing the prompt run in a
-/// task, which reports its own errors in the footer. On success the new
-/// workspace is selected and, when there's a prompt, its primary agent
-/// is started and given it.
+/// check of the name and the create run in a task, which reports its own
+/// errors in the footer. The prompt is queued with the row, so the primary
+/// agent can start on it while setup is still running; on success the new
+/// workspace is selected.
 fn start_module_create(
     app: &mut App,
     shared: &SharedApp,
@@ -171,7 +171,9 @@ fn start_module_create(
             false,
             false,
             agent,
-            None,
+            prompt
+                .as_deref()
+                .map(|body| crate::data::workspace::StarterPrompt { body, from: None }),
             crate::data::progress::SetupProgress::shared(),
             tokio_util::sync::CancellationToken::new(),
         )
@@ -190,26 +192,6 @@ fn start_module_create(
                         crate::error::Error::UserInput(msg) => msg.clone(),
                         other => other.to_string(),
                     }
-                )),
-            }
-        }
-        if let (Ok(created), Some(prompt)) = (&result, prompt.as_deref()) {
-            let mut g = shared.lock().await;
-            let ws = created.workspace.id;
-            let queued = g.store.primary_instance_id(ws).and_then(|target| {
-                let target = target.ok_or_else(|| {
-                    crate::error::Error::UserInput("the new workspace has no primary agent".into())
-                })?;
-                g.store.enqueue_message(ws, target, None, prompt)
-            });
-            match queued {
-                // Have the next tick deliver it: an in-process write
-                // isn't an external DB change, so it wouldn't notice.
-                Ok(_) => g.next_mail_drain_ms = Some(crate::util::time::now_ms_u64()),
-                Err(e) => g.set_module_notice(format!(
-                    "workspace {} was created, but its prompt wasn't queued: {}",
-                    created.workspace.name,
-                    user_message(e)
                 )),
             }
         }
@@ -315,6 +297,121 @@ mod tests {
             g.selected_target() == Some(SelectionTarget::Workspace(ws.id))
         })
         .await;
+    }
+
+    /// The demo repo's setup script waits for `gate` to exist.
+    async fn gated_app(
+        repo: &std::path::Path,
+        base: &std::path::Path,
+        gate: &std::path::Path,
+        base_branch: Option<&str>,
+    ) -> crate::app::SharedApp {
+        let store = Store::open_in_memory().unwrap();
+        store.set_setting("mcp_mirror", "off").unwrap();
+        let id = crate::data::repo::add(&store, repo, "demo", "wsx")
+            .await
+            .unwrap();
+        let script = format!("while [ ! -f '{}' ]; do sleep 0.05; done", gate.display());
+        store.set_repo_setup_script(id, Some(&script)).unwrap();
+        store.set_repo_base_branch(id, base_branch).unwrap();
+        Arc::new(Mutex::new(App::new(store, base.to_path_buf()).unwrap()))
+    }
+
+    fn queued(g: &App, body: &str) -> Option<crate::data::messages::AgentMessage> {
+        let all = g.store.undelivered_messages().unwrap();
+        all.into_iter().find(|m| m.body == body)
+    }
+
+    #[tokio::test(flavor = "multi_thread", worker_threads = 2)]
+    async fn a_module_prompt_is_delivered_while_setup_still_runs() {
+        let home = tempfile::tempdir().unwrap();
+        let mut env = crate::test_support::EnvGuard::new();
+        env.set("HOME", home.path());
+        env.set(
+            "WSX_CLAUDE_BIN",
+            crate::test_support::cat_ignore_args_path(),
+        );
+        let repo = git_repo();
+        let base = tempfile::tempdir().unwrap();
+        let gate = home.path().join("gate");
+        let app = gated_app(repo.path(), base.path(), &gate, None).await;
+        let req = CreateRequest {
+            name: Some("cs-8".into()),
+            prompt: Some("look at ticket 8".into()),
+            ..Default::default()
+        };
+        start_module_create(&mut *app.lock().await, &app, "demo", req).unwrap();
+
+        let setup_running = |g: &App| {
+            g.store.workspaces(g.repos[0].id).unwrap().iter().any(|w| {
+                w.name == "cs-8" && w.setup_status == crate::data::store::SetupStatus::Running
+            })
+        };
+        // Queued while setup runs, not after it.
+        wait_until(&app, |g| {
+            setup_running(g) && queued(g, "look at ticket 8").is_some()
+        })
+        .await;
+        let msg = queued(&*app.lock().await, "look at ticket 8").unwrap();
+        let (id, target) = (msg.id, msg.target_agent_id);
+        // Delivered once the worktree exists, setup still running.
+        let deadline = Instant::now() + Duration::from_secs(20);
+        loop {
+            {
+                let mut g = app.lock().await;
+                g.apply_delivery_outcomes();
+                let row = g.store.message_by_id(id).unwrap().unwrap();
+                if row.delivered_at.is_some() {
+                    assert!(row.drop_reason.is_none(), "{:?}", row.drop_reason);
+                    assert!(setup_running(&g), "setup must still be running");
+                    break;
+                }
+                g.drain_agent_messages();
+                // `cat` never draws a composer to wait for.
+                if let Some(sess) = g.session_for(target) {
+                    sess.assume_booted
+                        .store(true, std::sync::atomic::Ordering::Relaxed);
+                }
+            }
+            assert!(Instant::now() < deadline, "timed out");
+            tokio::time::sleep(Duration::from_millis(50)).await;
+        }
+        std::fs::write(&gate, "").unwrap();
+        wait_until(&app, |g| g.module_creates.is_empty()).await;
+    }
+
+    #[tokio::test(flavor = "multi_thread", worker_threads = 2)]
+    async fn a_failed_module_create_drops_its_prompt() {
+        let home = tempfile::tempdir().unwrap();
+        let mut env = crate::test_support::EnvGuard::new();
+        env.set("HOME", home.path());
+        env.set("WSX_CLAUDE_BIN", "/nonexistent/wsx-test-bin-does-not-exist");
+        let repo = git_repo();
+        let base = tempfile::tempdir().unwrap();
+        // A base branch that doesn't exist fails the create after the row
+        // (and its prompt) exist, before any worktree does.
+        let gate = home.path().join("gate");
+        let app = gated_app(repo.path(), base.path(), &gate, Some("no-such-base")).await;
+        let req = CreateRequest {
+            name: Some("cs-9".into()),
+            prompt: Some("look at ticket 9".into()),
+            ..Default::default()
+        };
+        start_module_create(&mut *app.lock().await, &app, "demo", req).unwrap();
+        wait_until(&app, |g| g.module_creates.is_empty()).await;
+
+        let mut g = app.lock().await;
+        let ws = g.store.workspaces(g.repos[0].id).unwrap();
+        assert_eq!(ws[0].state, crate::data::store::WorkspaceState::Failed);
+        let id = queued(&g, "look at ticket 9")
+            .expect("queued with the row")
+            .id;
+        g.drain_agent_messages();
+        let row = g.store.message_by_id(id).unwrap().unwrap();
+        assert_eq!(
+            row.drop_reason.as_deref(),
+            Some(crate::app::messaging::DROP_WORKTREE_MISSING)
+        );
     }
 
     #[tokio::test]

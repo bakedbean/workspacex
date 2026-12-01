@@ -161,6 +161,7 @@ pub(super) async fn new_workspace(
                     yolo,
                     ws_shared,
                     agent,
+                    None,
                     progress,
                     cancel,
                 )

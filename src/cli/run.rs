@@ -558,6 +558,19 @@ pub async fn run_cli(action: CliAction, dirs: &Dirs) -> Result<()> {
             let default_agent = crate::pty::session::AgentKind::from_store(&store);
             let (effective_yolo, agent_kind) =
                 effective_create_flags(yolo, agent.as_deref(), parent.as_ref(), default_agent);
+            // Queued once the worktree exists, so it can land while setup runs.
+            // An agent that can't start gets no prompt; that's reported below.
+            let prompt_refusal = prompt.as_ref().and_then(|_| {
+                let label = crate::data::agents::instance_label(agent_kind, 1);
+                refuse_missing_agent(agent_kind, &label, true).err()
+            });
+            let starter = prompt
+                .as_deref()
+                .filter(|_| prompt_refusal.is_none())
+                .map(|body| crate::data::workspace::StarterPrompt {
+                    body,
+                    from: sender_from_env(),
+                });
             let created = crate::data::workspace::create(
                 &store,
                 &r,
@@ -567,6 +580,7 @@ pub async fn run_cli(action: CliAction, dirs: &Dirs) -> Result<()> {
                 shared,
                 agent_kind,
                 &dirs.log_dir(),
+                starter,
                 tokio_util::sync::CancellationToken::new(),
                 |_| {},
             )
@@ -641,38 +655,20 @@ pub async fn run_cli(action: CliAction, dirs: &Dirs) -> Result<()> {
                     say!("setup log: {}", log.display());
                 }
             }
-            // Seed the agent LAST: `create` above already awaited the setup
-            // script, and the dashboard skips workspaces whose setup hasn't
-            // finished, so queueing here can't land on a workspace that isn't
-            // ready to spawn.
             if let Some(prompt) = prompt.as_deref() {
-                let ws_id = created.workspace.id;
-                // `create` seeds a primary agent row at birth, so this
-                // resolves immediately — but report rather than unwrap, since
-                // the workspace itself already exists on disk either way.
-                // Every failure from here on must reach the recovery arm
-                // below: the worktree already exists, so propagating with `?`
-                // would abort with a bare error and no way to resend.
-                let seeded = store
-                    .primary_instance_id(ws_id)
-                    .and_then(|found| {
-                        found.ok_or_else(|| {
-                            Error::UserInput("new workspace has no primary agent".to_string())
-                        })
-                    })
-                    .and_then(|target| enqueue_for_agent(&store, ws_id, target, prompt));
-                match seeded {
-                    Ok(id) => say!("queued starter prompt #{id} to primary"),
-                    // The worktree is live and the prompt is not. Hand back a
-                    // command that actually resends THIS prompt, rather than
-                    // leaving a workspace that looks created but never wakes.
-                    Err(e) => {
-                        eprintln!(
-                            "warning: workspace created but the starter prompt was not queued: {e}\n\
-                             retry with: {}",
-                            retry_send_hint(&r.name, &created.workspace.name, prompt)
-                        );
+                match (created.prompt_message_id, prompt_refusal) {
+                    (Some(id), _) => {
+                        say!("queued starter prompt #{id} to primary");
+                        warn_without_dashboard();
                     }
+                    // The worktree is live and the prompt is not. Hand back a
+                    // command that resends THIS prompt once the agent can run.
+                    (None, e) => eprintln!(
+                        "warning: workspace created but the starter prompt was not queued: {}\n\
+                         retry with: {}",
+                        e.map_or_else(|| "unknown error".to_string(), |e| e.to_string()),
+                        retry_send_hint(&r.name, &created.workspace.name, prompt)
+                    ),
                 }
             }
             // Last of all: the starter prompt is queued before the agent

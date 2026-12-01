@@ -1,7 +1,7 @@
 use crate::data::progress::{SetupPhase, SharedProgress};
 use crate::data::setup::{self, SetupLine, SetupResult};
 use crate::data::store::{
-    NewWorkspace, Repo, SetupStatus, Store, Workspace, WorkspaceId, WorkspaceState,
+    AgentInstanceId, NewWorkspace, Repo, SetupStatus, Store, Workspace, WorkspaceId, WorkspaceState,
 };
 use crate::error::{Error, Result};
 use crate::git;
@@ -23,6 +23,66 @@ pub struct CreatedWorkspace {
     /// row's name out from under the file, and a recomputed path would name a
     /// file that does not exist.
     pub setup_log: Option<PathBuf>,
+    /// The id of the queued starter prompt, when the create was given one.
+    pub prompt_message_id: Option<i64>,
+}
+
+/// A message for the new workspace's primary agent, queued as the worktree
+/// becomes ready so it can be delivered while setup still runs.
+#[derive(Debug, Clone, Copy)]
+pub struct StarterPrompt<'a> {
+    pub body: &'a str,
+    pub from: Option<AgentInstanceId>,
+}
+
+/// Insert the row, its primary agent and its tags in one IMMEDIATE
+/// transaction, so a failure part-way leaves no half-made row and no reader
+/// sees the row untagged.
+fn insert_row(store: &Store, new: &NewWorkspace<'_>, tags: &[String]) -> Result<WorkspaceId> {
+    let tx = rusqlite::Transaction::new_unchecked(
+        store.conn(),
+        rusqlite::TransactionBehavior::Immediate,
+    )?;
+    let id = store.insert_workspace(new)?;
+    store.add_primary_agent(id, new.agent, crate::data::store::now_ms())?;
+    for tag in tags {
+        store.add_workspace_tag(id, tag)?;
+    }
+    tx.commit()?;
+    Ok(id)
+}
+
+/// Mark `id` Ready and queue its starter prompt in one transaction. Not
+/// earlier: until `create_worktree` returns, the directory may hold a partial
+/// checkout with no session snapshot, and the drain would spawn into it.
+/// On failure the row is marked Failed.
+fn mark_ready(
+    store: &Store,
+    id: WorkspaceId,
+    prompt: Option<StarterPrompt<'_>>,
+) -> Result<Option<i64>> {
+    let queued = (|| {
+        let tx = rusqlite::Transaction::new_unchecked(
+            store.conn(),
+            rusqlite::TransactionBehavior::Immediate,
+        )?;
+        store.set_workspace_state(id, WorkspaceState::Ready)?;
+        let msg = match prompt {
+            Some(p) => {
+                let target = store.primary_instance_id(id)?.ok_or_else(|| {
+                    Error::UserInput("the new workspace has no primary agent".into())
+                })?;
+                Some(store.enqueue_message(id, target, p.from, p.body)?)
+            }
+            None => None,
+        };
+        tx.commit()?;
+        Ok(msg)
+    })();
+    if queued.is_err() {
+        let _ = store.set_workspace_state(id, WorkspaceState::Failed);
+    }
+    queued
 }
 
 /// Compose a workspace's git branch from its repo's branch prefix and the
@@ -100,6 +160,7 @@ pub async fn create<F: FnMut(SetupLine) + Send>(
     shared: bool,
     agent: AgentKind,
     log_dir: &Path,
+    prompt: Option<StarterPrompt<'_>>,
     cancel: tokio_util::sync::CancellationToken,
     on_setup_line: F,
 ) -> Result<CreatedWorkspace> {
@@ -128,17 +189,19 @@ pub async fn create<F: FnMut(SetupLine) + Send>(
     // to avoid leaving an orphan row behind a failed fetch. With a Failed
     // state that the dashboard now badges, that "orphan" is a visible,
     // actionable row rather than a silent one.
-    let id = store.insert_workspace(&NewWorkspace {
-        repo_id: repo.id,
-        name: &name,
-        branch: &branch,
-        worktree_path: &worktree_path,
-        yolo,
-        agent,
-        shared,
-    })?;
-    // Seed the primary agent instance so the roster is authoritative from birth.
-    store.add_primary_agent(id, agent, crate::data::store::now_ms())?;
+    let id = insert_row(
+        store,
+        &NewWorkspace {
+            repo_id: repo.id,
+            name: &name,
+            branch: &branch,
+            worktree_path: &worktree_path,
+            yolo,
+            agent,
+            shared,
+        },
+        &[],
+    )?;
 
     let fetch_result = {
         let lock = crate::data::repo_lock::for_repo(repo.id);
@@ -163,7 +226,7 @@ pub async fn create<F: FnMut(SetupLine) + Send>(
         store.set_workspace_state(id, WorkspaceState::Failed)?;
         return Err(e);
     }
-    store.set_workspace_state(id, WorkspaceState::Ready)?;
+    let prompt_message_id = mark_ready(store, id, prompt)?;
 
     if cancel.is_cancelled() {
         store.set_setup_status(id, SetupStatus::Cancelled)?;
@@ -209,6 +272,7 @@ pub async fn create<F: FnMut(SetupLine) + Send>(
         workspace: ws,
         setup_result,
         setup_log,
+        prompt_message_id,
     })
 }
 
@@ -292,6 +356,7 @@ pub async fn create_with_app(
     yolo: bool,
     shared: bool,
     agent: AgentKind,
+    prompt: Option<StarterPrompt<'_>>,
     progress: SharedProgress,
     cancel: tokio_util::sync::CancellationToken,
 ) -> Result<CreatedWorkspace> {
@@ -328,31 +393,19 @@ pub async fn create_with_app(
     // `in_flight` entry. ---
     let id = {
         let mut g = app.lock().await;
-        // One IMMEDIATE transaction for the row, its primary agent and its
-        // tags: a failure part-way rolls all of it back, so there is no
-        // half-made Pending row (which `reconcile_create_result` would not
-        // report, since a row exists), and other readers never see the row
-        // untagged.
-        let tx = rusqlite::Transaction::new_unchecked(
-            g.store.conn(),
-            rusqlite::TransactionBehavior::Immediate,
+        let ws_id = insert_row(
+            &g.store,
+            &NewWorkspace {
+                repo_id: repo.id,
+                name: &final_name,
+                branch: &branch,
+                worktree_path: &worktree_path,
+                yolo,
+                agent,
+                shared,
+            },
+            tags,
         )?;
-        let ws_id = g.store.insert_workspace(&NewWorkspace {
-            repo_id: repo.id,
-            name: &final_name,
-            branch: &branch,
-            worktree_path: &worktree_path,
-            yolo,
-            agent,
-            shared,
-        })?;
-        // Seed the primary agent instance so the roster is authoritative from birth.
-        g.store
-            .add_primary_agent(ws_id, agent, crate::data::store::now_ms())?;
-        for tag in tags {
-            g.store.add_workspace_tag(ws_id, tag)?;
-        }
-        tx.commit()?;
         // Register in App's in_flight registry now that the workspace id
         // exists — this is what lets the dashboard show an in-flight badge
         // and what a later-opened SetupProgress viewer reads from.
@@ -414,10 +467,15 @@ pub async fn create_with_app(
             g.store.set_workspace_state(id, WorkspaceState::Failed)?;
             return Err(e);
         }
-        {
-            let g = app.lock().await;
-            g.store.set_workspace_state(id, WorkspaceState::Ready)?;
-        }
+        let prompt_message_id = {
+            let mut g = app.lock().await;
+            let msg = mark_ready(&g.store, id, prompt)?;
+            // An in-process write doesn't bump data_version, so wake the drain.
+            if msg.is_some() {
+                g.next_mail_drain_ms = Some(crate::util::time::now_ms_u64());
+            }
+            msg
+        };
 
         if cancel.is_cancelled() {
             let g = app.lock().await;
@@ -484,6 +542,7 @@ pub async fn create_with_app(
             workspace: ws,
             setup_result,
             setup_log,
+            prompt_message_id,
         })
     }
     .await;
@@ -852,6 +911,7 @@ mod tests {
             false,
             crate::pty::session::AgentKind::Claude,
             log_dir_tmp.path(),
+            None,
             tokio_util::sync::CancellationToken::new(),
             |_| {},
         )
@@ -896,6 +956,7 @@ mod tests {
             false,
             crate::pty::session::AgentKind::Claude,
             log_dir_tmp.path(),
+            None,
             tokio_util::sync::CancellationToken::new(),
             |_| {},
         )
@@ -943,6 +1004,7 @@ mod tests {
                 false,
                 crate::pty::session::AgentKind::Claude,
                 log_dir_tmp.path(),
+                None,
                 tokio_util::sync::CancellationToken::new(),
                 |_| {},
             )
@@ -1013,6 +1075,7 @@ mod tests {
             false,
             crate::pty::session::AgentKind::Claude,
             log_dir_tmp.path(),
+            None,
             tokio_util::sync::CancellationToken::new(),
             |_| {},
         )
@@ -1051,6 +1114,7 @@ mod tests {
             false,
             crate::pty::session::AgentKind::Claude,
             log_dir_tmp.path(),
+            None,
             tokio_util::sync::CancellationToken::new(),
             |_| {},
         )
@@ -1083,6 +1147,7 @@ mod tests {
             false,
             crate::pty::session::AgentKind::Claude,
             log_dir_tmp.path(),
+            None,
             tokio_util::sync::CancellationToken::new(),
             |_| {},
         )
@@ -1116,6 +1181,7 @@ mod tests {
             false,
             crate::pty::session::AgentKind::Claude,
             log_dir_tmp.path(),
+            None,
             tokio_util::sync::CancellationToken::new(),
             |_| {},
         )
@@ -1149,6 +1215,7 @@ mod tests {
             false,
             crate::pty::session::AgentKind::Claude,
             log_dir_tmp.path(),
+            None,
             tokio_util::sync::CancellationToken::new(),
             |_| {},
         )
@@ -1276,6 +1343,7 @@ mod tests {
             false,
             crate::pty::session::AgentKind::Claude,
             log_dir_tmp.path(),
+            None,
             tokio_util::sync::CancellationToken::new(),
             |_| {},
         )
@@ -1417,6 +1485,7 @@ mod tests {
             false,
             crate::pty::session::AgentKind::Claude,
             log_dir_tmp.path(),
+            None,
             tokio_util::sync::CancellationToken::new(),
             |_| {},
         )
@@ -1500,6 +1569,7 @@ mod tests {
             false,
             crate::pty::session::AgentKind::Claude,
             log_dir_tmp.path(),
+            None,
             tokio_util::sync::CancellationToken::new(),
             |_| {},
         )
@@ -1593,6 +1663,7 @@ mod tests {
             false,
             crate::pty::session::AgentKind::Claude,
             log_dir_tmp.path(),
+            None,
             tokio_util::sync::CancellationToken::new(),
             |_| {},
         )
@@ -1636,6 +1707,7 @@ mod tests {
             false,
             crate::pty::session::AgentKind::Claude,
             log_dir_tmp.path(),
+            None,
             tokio_util::sync::CancellationToken::new(),
             |_| {},
         )
@@ -1682,6 +1754,7 @@ mod tests {
             false,
             crate::pty::session::AgentKind::Claude,
             log_dir_tmp.path(),
+            None,
             tokio_util::sync::CancellationToken::new(),
             |_| {},
         )
@@ -1755,6 +1828,7 @@ mod tests {
             false,
             crate::pty::session::AgentKind::Claude,
             log_dir_tmp.path(),
+            None,
             tokio_util::sync::CancellationToken::new(),
             |_| {},
         )
@@ -1830,6 +1904,7 @@ mod tests {
             false,
             crate::pty::session::AgentKind::Claude,
             log_dir_tmp.path(),
+            None,
             cancel,
             |_| {},
         )
@@ -1894,6 +1969,7 @@ mod tests {
             false,
             crate::pty::session::AgentKind::Claude,
             log_dir_tmp.path(),
+            None,
             cancel,
             |_| {},
         )
@@ -1940,6 +2016,7 @@ mod tests {
             false,
             false,
             crate::pty::session::AgentKind::Claude,
+            None,
             progress,
             cancel,
         )
@@ -1983,6 +2060,7 @@ mod tests {
             false,
             false,
             crate::pty::session::AgentKind::Claude,
+            None,
             crate::data::progress::SetupProgress::shared(),
             CancellationToken::new(),
         )
@@ -2034,6 +2112,7 @@ mod tests {
             false,
             false,
             crate::pty::session::AgentKind::Claude,
+            None,
             crate::data::progress::SetupProgress::shared(),
             CancellationToken::new(),
         )
@@ -2044,6 +2123,202 @@ mod tests {
             g.store.workspaces(repo_id).unwrap().is_empty(),
             "a failed tag write must not leave a half-made row"
         );
+        assert!(g.in_flight.is_empty());
+    }
+
+    /// The directory exists while `git worktree add` runs, but the checkout
+    /// and session snapshot don't yet; a prompt queued then would spawn the
+    /// agent into it. A blocking post-checkout hook holds that window open.
+    #[tokio::test]
+    async fn create_queues_no_prompt_until_the_worktree_is_added() {
+        use tokio_util::sync::CancellationToken;
+        let tmp = TempDir::new().unwrap();
+        let db = tmp.path().join("wsx.db");
+        let store = Store::open(&db).unwrap();
+        let repo_dir = init_git_repo();
+        let id = crate::data::repo::add(&store, repo_dir.path(), "demo", "wsx")
+            .await
+            .unwrap();
+        let (marker, gate) = (tmp.path().join("checkout"), tmp.path().join("gate"));
+        let hook = repo_dir.path().join(".git/hooks/post-checkout");
+        std::fs::write(
+            &hook,
+            format!(
+                "#!/bin/sh\ntouch '{}'\nwhile [ ! -f '{}' ]; do sleep 0.05; done\n",
+                marker.display(),
+                gate.display()
+            ),
+        )
+        .unwrap();
+        std::fs::set_permissions(&hook, std::os::unix::fs::PermissionsExt::from_mode(0o755))
+            .unwrap();
+        let repo = store
+            .repos()
+            .unwrap()
+            .into_iter()
+            .find(|r| r.id == id)
+            .unwrap();
+        let base = TempDir::new().unwrap();
+        let log_dir = TempDir::new().unwrap();
+        let watcher = tokio::spawn(async move {
+            let deadline = std::time::Instant::now() + std::time::Duration::from_secs(10);
+            while !marker.exists() && std::time::Instant::now() < deadline {
+                tokio::time::sleep(std::time::Duration::from_millis(20)).await;
+            }
+            assert!(marker.exists(), "post-checkout never ran");
+            let reader = Store::open(&db).unwrap();
+            let queued = reader.undelivered_messages().unwrap().len();
+            let state = reader.workspaces(id).unwrap()[0].state.clone();
+            std::fs::write(&gate, "").unwrap();
+            (queued, state)
+        });
+        let created = create(
+            &store,
+            &repo,
+            Some("alpha"),
+            base.path(),
+            false,
+            false,
+            crate::pty::session::AgentKind::Claude,
+            log_dir.path(),
+            Some(StarterPrompt {
+                body: "hi",
+                from: None,
+            }),
+            CancellationToken::new(),
+            |_| {},
+        )
+        .await
+        .unwrap();
+        assert_eq!(watcher.await.unwrap(), (0, WorkspaceState::Pending));
+        assert!(created.prompt_message_id.is_some());
+        assert_eq!(created.workspace.state, WorkspaceState::Ready);
+    }
+
+    /// `--prompt` runs in the CLI while the dashboard reads the queue from
+    /// another connection; the prompt must be there before setup finishes.
+    #[tokio::test]
+    async fn create_queues_the_starter_prompt_before_setup_runs() {
+        use tokio_util::sync::CancellationToken;
+        let tmp = TempDir::new().unwrap();
+        let db = tmp.path().join("wsx.db");
+        let store = Store::open(&db).unwrap();
+        let repo_dir = init_git_repo();
+        let id = crate::data::repo::add(&store, repo_dir.path(), "demo", "wsx")
+            .await
+            .unwrap();
+        let (marker, gate) = (tmp.path().join("running"), tmp.path().join("gate"));
+        store
+            .set_repo_setup_script(
+                id,
+                Some(&format!(
+                    "touch '{}'; while [ ! -f '{}' ]; do sleep 0.05; done",
+                    marker.display(),
+                    gate.display()
+                )),
+            )
+            .unwrap();
+        let repo = store
+            .repos()
+            .unwrap()
+            .into_iter()
+            .find(|r| r.id == id)
+            .unwrap();
+        let base = TempDir::new().unwrap();
+        let log_dir = TempDir::new().unwrap();
+        let watcher = tokio::spawn(async move {
+            let deadline = std::time::Instant::now() + std::time::Duration::from_secs(10);
+            while !marker.exists() && std::time::Instant::now() < deadline {
+                tokio::time::sleep(std::time::Duration::from_millis(20)).await;
+            }
+            assert!(marker.exists(), "setup never started");
+            let reader = Store::open(&db).unwrap();
+            let queued: Vec<String> = reader
+                .undelivered_messages()
+                .unwrap()
+                .into_iter()
+                .map(|m| m.body)
+                .collect();
+            std::fs::write(&gate, "").unwrap();
+            queued
+        });
+        let created = create(
+            &store,
+            &repo,
+            Some("alpha"),
+            base.path(),
+            false,
+            false,
+            crate::pty::session::AgentKind::Claude,
+            log_dir.path(),
+            Some(StarterPrompt {
+                body: "look at ticket 42",
+                from: None,
+            }),
+            CancellationToken::new(),
+            |_| {},
+        )
+        .await
+        .unwrap();
+        assert_eq!(watcher.await.unwrap(), ["look at ticket 42"]);
+        let msg = store
+            .message_by_id(created.prompt_message_id.expect("prompt id"))
+            .unwrap()
+            .unwrap();
+        assert_eq!(
+            Some(msg.target_agent_id),
+            store.primary_instance_id(created.workspace.id).unwrap()
+        );
+    }
+
+    /// The prompt is queued with the Ready transition: if it can't be,
+    /// the row is Failed rather than Ready and idle without it.
+    #[tokio::test]
+    async fn create_with_app_fails_the_row_when_the_prompt_cannot_be_queued() {
+        use crate::app::App;
+        use std::sync::Arc;
+        use tokio::sync::Mutex;
+        use tokio_util::sync::CancellationToken;
+        let store = Store::open_in_memory().unwrap();
+        store
+            .conn()
+            .execute_batch(
+                "CREATE TRIGGER boom BEFORE INSERT ON agent_messages
+                 BEGIN SELECT RAISE(ABORT, 'boom'); END",
+            )
+            .unwrap();
+        let repo_dir = init_git_repo();
+        crate::data::repo::add(&store, repo_dir.path(), "demo", "wsx")
+            .await
+            .unwrap();
+        let base = TempDir::new().unwrap();
+        let app = Arc::new(Mutex::new(
+            App::new(store, base.path().to_path_buf()).unwrap(),
+        ));
+        let repo = app.lock().await.repos[0].clone();
+        let repo_id = repo.id;
+        let result = create_with_app(
+            app.clone(),
+            repo,
+            Some("alpha".to_string()),
+            &[],
+            base.path().to_path_buf(),
+            false,
+            false,
+            crate::pty::session::AgentKind::Claude,
+            Some(StarterPrompt {
+                body: "hi",
+                from: None,
+            }),
+            crate::data::progress::SetupProgress::shared(),
+            CancellationToken::new(),
+        )
+        .await;
+        assert!(result.is_err());
+        let g = app.lock().await;
+        let rows = g.store.workspaces(repo_id).unwrap();
+        assert_eq!(rows[0].state, WorkspaceState::Failed);
+        assert!(g.store.undelivered_messages().unwrap().is_empty());
         assert!(g.in_flight.is_empty());
     }
 
@@ -2079,6 +2354,7 @@ mod tests {
             false,
             false,
             crate::pty::session::AgentKind::Claude,
+            None,
             crate::data::progress::SetupProgress::shared(),
             CancellationToken::new(),
         )
@@ -2136,6 +2412,7 @@ mod tests {
             false,
             false,
             crate::pty::session::AgentKind::Claude,
+            None,
             crate::data::progress::SetupProgress::shared(),
             CancellationToken::new(),
         )
@@ -2203,6 +2480,7 @@ mod tests {
                 false,
                 false,
                 crate::pty::session::AgentKind::Claude,
+                None,
                 progress,
                 cancel,
             )
@@ -2304,6 +2582,7 @@ mod tests {
             false,
             false,
             crate::pty::session::AgentKind::Claude,
+            None,
             progress,
             cancel,
         )
@@ -2407,6 +2686,7 @@ mod tests {
             false,
             false,
             crate::pty::session::AgentKind::Claude,
+            None,
             progress,
             cancel,
         )
@@ -2505,6 +2785,7 @@ mod tests {
             false,
             crate::pty::session::AgentKind::Claude,
             log_dir_tmp.path(),
+            None,
             tokio_util::sync::CancellationToken::new(),
             |_| {},
         )
@@ -2561,6 +2842,7 @@ mod tests {
             false,
             crate::pty::session::AgentKind::Claude,
             &log_dir,
+            None,
             tokio_util::sync::CancellationToken::new(),
             move |line| {
                 if let SetupLine::Stdout(l) = line {
@@ -2622,6 +2904,7 @@ mod tests {
             false,
             crate::pty::session::AgentKind::Claude,
             log_dir_tmp.path(),
+            None,
             tokio_util::sync::CancellationToken::new(),
             |_| {},
         )
@@ -2774,6 +3057,7 @@ mod tests {
             false,
             crate::pty::session::AgentKind::Claude,
             log_dir_tmp.path(),
+            None,
             tokio_util::sync::CancellationToken::new(),
             |_| {},
         )
@@ -3133,6 +3417,7 @@ mod tests {
             false,
             crate::pty::session::AgentKind::Claude,
             log_dir_tmp.path(),
+            None,
             tokio_util::sync::CancellationToken::new(),
             |_| {},
         )
@@ -3201,6 +3486,7 @@ mod tests {
             false,
             crate::pty::session::AgentKind::Claude,
             log_dir_tmp.path(),
+            None,
             tokio_util::sync::CancellationToken::new(),
             |_| {},
         )

@@ -1997,6 +1997,111 @@ async fn workspace_create_with_prompt_queues_it_to_the_new_primary() {
     assert_eq!(queued[0].body, "fix the flaky tests");
 }
 
+fn create_with_prompt(name: &str, prompt: &str) -> CliAction {
+    CliAction::WorkspaceCreate {
+        repo: "demo".to_string(),
+        name: Some(name.to_string()),
+        yolo: false,
+        shared: false,
+        agent: None,
+        prompt: Some(prompt.to_string()),
+        start: false,
+        json: false,
+        continues: None,
+    }
+}
+
+/// The dashboard reads the queue from its own connection while the CLI is
+/// still running setup, so the prompt must already be there.
+#[tokio::test(flavor = "multi_thread", worker_threads = 2)]
+async fn workspace_create_queues_the_prompt_before_setup_finishes() {
+    use crate::config::Dirs;
+    use crate::data::store::{SetupStatus, Store};
+    use crate::test_support::EnvGuard;
+
+    let tmp = tempfile::tempdir().unwrap();
+    let dirs = Dirs::for_test(tmp.path());
+    let repo_dir = init_git_repo();
+    let gate = tmp.path().join("gate");
+    {
+        let store = Store::open(&dirs.db_path()).unwrap();
+        let id = crate::data::repo::add(&store, repo_dir.path(), "demo", "wsx")
+            .await
+            .unwrap();
+        let script = format!("while [ ! -f '{}' ]; do sleep 0.05; done", gate.display());
+        store.set_repo_setup_script(id, Some(&script)).unwrap();
+    }
+    let mut env = EnvGuard::new();
+    env.set("XDG_RUNTIME_DIR", tmp.path());
+    stub_agent_binaries(&mut env);
+    env.remove("WSX_AGENT_INSTANCE_ID");
+
+    let db = dirs.db_path();
+    let watcher = tokio::spawn(async move {
+        let store = Store::open(&db).unwrap();
+        let deadline = std::time::Instant::now() + std::time::Duration::from_secs(10);
+        let running = |store: &Store| {
+            store.repos().unwrap().iter().any(|r| {
+                let rows = store.workspaces(r.id).unwrap();
+                rows.iter().any(|w| w.setup_status == SetupStatus::Running)
+            })
+        };
+        while !running(&store) && std::time::Instant::now() < deadline {
+            tokio::time::sleep(std::time::Duration::from_millis(20)).await;
+        }
+        assert!(running(&store), "setup never started");
+        let bodies: Vec<String> = store
+            .undelivered_messages()
+            .unwrap()
+            .into_iter()
+            .map(|m| m.body)
+            .collect();
+        std::fs::write(&gate, "").unwrap();
+        bodies
+    });
+    run_cli(create_with_prompt("early", "start now"), &dirs)
+        .await
+        .unwrap();
+    assert_eq!(watcher.await.unwrap(), ["start now"]);
+}
+
+/// An agent the dashboard can't start gets no prompt, but the workspace is
+/// still created (the warning carries a retry command).
+#[tokio::test]
+async fn workspace_create_with_a_missing_agent_creates_without_the_prompt() {
+    use crate::config::Dirs;
+    use crate::data::store::Store;
+    use crate::test_support::EnvGuard;
+
+    let tmp = tempfile::tempdir().unwrap();
+    let dirs = Dirs::for_test(tmp.path());
+    let repo_dir = init_git_repo();
+    {
+        let store = Store::open(&dirs.db_path()).unwrap();
+        crate::data::repo::add(&store, repo_dir.path(), "demo", "wsx")
+            .await
+            .unwrap();
+    }
+    let mut env = EnvGuard::new();
+    env.set("XDG_RUNTIME_DIR", tmp.path());
+    env.set("WSX_CLAUDE_BIN", "/nonexistent/wsx-test-bin-does-not-exist");
+    env.remove("WSX_AGENT_INSTANCE_ID");
+
+    run_cli(create_with_prompt("noagent", "hello"), &dirs)
+        .await
+        .unwrap();
+    let store = Store::open(&dirs.db_path()).unwrap();
+    let names: Vec<String> = store
+        .repos()
+        .unwrap()
+        .into_iter()
+        .flat_map(|r| store.workspaces(r.id).unwrap())
+        .map(|w| w.name)
+        .collect();
+    assert_eq!(names, ["noagent"]);
+    assert!(store.undelivered_messages().unwrap().is_empty());
+}
+
 /// Without `--prompt`, create must not invent an inbox message —
 /// otherwise every plain `workspace create` would wake an agent.
 #[tokio::test]

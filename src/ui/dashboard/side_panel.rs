@@ -17,7 +17,7 @@
 //! workspace's [`PanelData`]; the panel takes the right of the area it is
 //! given and returns what is left.
 //!
-//! The repo focus view's panel starts open, on the Next tab. Text tabs are
+//! The repo focus view's panel starts closed, on the Next tab. Text tabs are
 //! never cut short — the body scrolls.
 //!
 //! While the panel holds keyboard focus (`→` on the dashboard, `Ctrl-x f`
@@ -169,6 +169,14 @@ pub struct SidePanelState {
 }
 
 impl SidePanelState {
+    /// A panel closed, on `tab` once opened.
+    pub fn closed_on(tab: PanelTab) -> Self {
+        Self {
+            tab,
+            ..Default::default()
+        }
+    }
+
     /// A panel open on `tab`.
     pub fn open_on(tab: PanelTab) -> Self {
         Self {

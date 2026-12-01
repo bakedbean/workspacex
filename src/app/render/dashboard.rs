@@ -38,19 +38,19 @@ pub(super) fn draw_dashboard(f: &mut ratatui::Frame, app: &mut App, area: ratatu
     // A repo with its own layout has its own dragged sizes.
     let bar_scope = crate::app::detail_bar_layout::bar_scope(app);
     let column_weights = crate::app::detail_bar_layout::dragged_widths(app, bar_scope);
-    // The repo focus view's tall rows already show what the bar's header
-    // and containers would, so there the bar shrinks to its reply row and
-    // the rows keep the height.
+    // The repo focus view shows the full bar; too short for it, the bar
+    // shrinks to its reply row rather than leaving.
     // A repo unregistered while focused ends the focus: left set, it would
-    // keep the reply-only bar and the focus-only keys alive over the list.
+    // keep the focus-only keys alive over the list.
     if let Some(rid) = app.dashboard.focused_repo
         && !app.repos.iter().any(|r| r.id == rid)
     {
         app.dashboard.focused_repo = None;
     }
-    let reply_only = app.dashboard.focused_repo.is_some();
+    let reply_only =
+        app.dashboard.focused_repo.is_some() && area.height < detail_cfg.minimum_height() + 10;
     // A repo header's bar shows once its layout holds a module; it has no
-    // reply row, so the focus view (which keeps only that) never shows it.
+    // reply row, so a short focus view (which keeps only that) never shows it.
     let repo_bar_visible = selection_is_repo
         && !reply_only
         && detail_cfg.visible
@@ -323,12 +323,15 @@ pub(super) fn draw_dashboard(f: &mut ratatui::Frame, app: &mut App, area: ratatu
                         }),
                 };
                 let out = if reply_only {
-                    crate::ui::dashboard::detail::render_reply_only(
+                    let out = crate::ui::dashboard::detail::render_reply_only(
                         f,
                         detail_area,
                         &mut inputs,
                         &app.theme,
-                    )
+                    );
+                    // No container drew, so no module offers a Tab stop.
+                    app.detail_drawn_slots = Some(vec![false; detail_cfg.containers().count()]);
+                    out
                 } else {
                     let out = crate::ui::dashboard::detail::render(
                         f,

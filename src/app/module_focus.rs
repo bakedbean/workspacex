@@ -29,7 +29,7 @@ impl App {
     /// Ids of the interactive modules the selection's detail bar shows
     /// (a workspace's, or a repo header's), row by row, left to right and
     /// top to bottom. Empty when nothing with a bar is selected, the bar
-    /// is hidden, or it only shows the reply row (repo focus). A
+    /// is hidden, or it only shows the reply row (a short focus view). A
     /// container the bar didn't draw last time (its row dropped for lack
     /// of height, or hidden by the narrow collapse) offers no stop: its
     /// module can't show focus. A module that doesn't fit the bar offers
@@ -38,9 +38,6 @@ impl App {
         let Some(target) = self.bar_target() else {
             return Vec::new();
         };
-        if self.dashboard.focused_repo.is_some() {
-            return Vec::new();
-        }
         let cfg = crate::app::render::resolve_dashboard_detail_cfg(self);
         if !cfg.visible {
             return Vec::new();

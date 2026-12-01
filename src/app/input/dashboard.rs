@@ -154,10 +154,9 @@ pub(in crate::app::input) fn leave_repo_focus(app: &mut App) {
     let Some(rid) = app.dashboard.focused_repo.take() else {
         return;
     };
-    // The next entry starts with the panel open again; `[` / `]` between
+    // The next entry starts with the panel closed again; `[` / `]` between
     // repos keep it as it is.
-    app.dashboard.focus_panel.open = true;
-    app.dashboard.focus_panel.focused = false;
+    app.dashboard.focus_panel.close();
     let folded = match app.dashboard.folded.get(&(rid.0 as u64)).copied() {
         Some(explicit) => explicit,
         None => crate::ui::dashboard::sort::default_fold(current_repo_counts(app, rid)),

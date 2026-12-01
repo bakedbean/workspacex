@@ -149,8 +149,8 @@ pub struct DashboardState {
     /// Whether the focus view sections workspaces by PR state (`G` toggles;
     /// `dashboard_focus_group_by_pr` setting) or keeps the list's order.
     pub focus_group_by_pr: bool,
-    /// The focus view's side panel, apart from the list's: open on the
-    /// selected workspace to start with (`c` toggles it), its tab kept in
+    /// The focus view's side panel, apart from the list's: closed to start
+    /// with, the detail bar standing in (`c` toggles it), its tab kept in
     /// the `dashboard_focus_tab` setting.
     pub focus_panel: side_panel::SidePanelState,
     /// Whether repos with no workspaces are left off the list (`u`
@@ -345,7 +345,7 @@ impl Default for DashboardState {
             list_scroll_anchor: None,
             group_mode: GroupMode::default(),
             focus_group_by_pr: true,
-            focus_panel: side_panel::SidePanelState::open_on(side_panel::PanelTab::Next),
+            focus_panel: side_panel::SidePanelState::closed_on(side_panel::PanelTab::Next),
             hide_unused_repos: false,
             sort_mode: SortMode::default(),
             blocked_pin_max_age_secs: BLOCKED_PIN_MAX_AGE_DEFAULT_SECS,

@@ -37,6 +37,11 @@ pub struct DetailContext<'a> {
     /// The branch's commits against the base branch, newest first. Only
     /// the newest `tall::DIFF_BARS` carry line stats.
     pub commits: &'a [crate::git::BranchCommit],
+    /// The branch's changed files against `base`, sorted by path; `None`
+    /// until they've been polled against the current base.
+    pub files: Option<&'a [crate::git::ChangedFile]>,
+    /// The repo's base branch.
+    pub base: Option<&'a str>,
     pub lifecycle: Option<BranchLifecycle>,
     pub pr_title: Option<&'a str>,
     pub pr_number: Option<u32>,
@@ -297,6 +302,7 @@ impl Default for Registry {
 }
 
 pub mod agents;
+pub mod changed_files;
 pub mod git;
 pub mod lua;
 pub mod markdown;
@@ -306,7 +312,7 @@ pub mod recent_files;
 pub mod session_summary;
 
 /// Populate `reg` with the built-in modules: session summary, recent
-/// chat, processes, recent files, agents, and git. This order is the order
+/// chat, processes, recent files, agents, git, and changed files. This order is the order
 /// the layout editor's module menu lists them in.
 pub fn register_builtins(reg: &mut Registry) {
     reg.register(Box::new(session_summary::SessionSummary));
@@ -315,6 +321,7 @@ pub fn register_builtins(reg: &mut Registry) {
     reg.register(Box::new(recent_files::RecentFiles));
     reg.register(Box::new(agents::Agents));
     reg.register(Box::new(git::Git));
+    reg.register(Box::new(changed_files::ChangedFiles::new()));
 }
 
 #[cfg(test)]
@@ -376,6 +383,8 @@ pub(crate) mod tests_helpers {
             git_status: None,
             ahead_of_base: None,
             commits: &[],
+            files: None,
+            base: None,
             lifecycle: None,
             pr_title: None,
             pr_number: None,
@@ -539,7 +548,7 @@ mod tests {
     fn builtins_all_describe_themselves() {
         let mut reg = Registry::new();
         register_builtins(&mut reg);
-        assert_eq!(reg.modules().count(), 6);
+        assert_eq!(reg.modules().count(), 7);
         for m in reg.modules() {
             assert!(!m.description().is_empty(), "{} has no description", m.id());
         }

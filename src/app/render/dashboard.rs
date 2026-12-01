@@ -288,6 +288,12 @@ pub(super) fn draw_dashboard(f: &mut ratatui::Frame, app: &mut App, area: ratatu
                         .get(&ws.id)
                         .filter(|l| Some(&l.base) == repo.base_branch.as_ref())
                         .map_or(&[], |l| l.commits.as_slice()),
+                    files: app
+                        .workspace_branch_lists
+                        .get(&ws.id)
+                        .filter(|l| Some(&l.base) == repo.base_branch.as_ref())
+                        .map(|l| l.files.as_slice()),
+                    base: repo.base_branch.as_deref(),
                     lifecycle: app.pr_lifecycle.get(&ws.id).copied(),
                     pr_title: None,
                     pr_number: app.pr_number.get(&ws.id).copied(),

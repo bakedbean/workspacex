@@ -764,7 +764,7 @@ pub(crate) fn commit_lines(
 /// the path's first line (`binary` for a binary file, which has no line
 /// counts); long paths wrap rather than truncate. The file at `cursor` is
 /// highlighted. Also returns each file's first line and line count.
-fn file_lines(
+pub(crate) fn file_lines(
     files: &[ChangedFile],
     width: usize,
     cursor: Option<usize>,

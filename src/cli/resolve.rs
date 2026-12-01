@@ -272,42 +272,58 @@ pub(crate) fn shell_quote(s: &str) -> String {
 /// the sender would never notice — not an error, since the row is queued
 /// rather than lost, but worth saying out loud.
 ///
-/// Shared by `agent send` and `workspace create --prompt` so the two can't
-/// drift apart on sender attribution or on that warning.
+/// `workspace create --prompt` queues inside the create's transaction
+/// instead, but shares the helpers below for the same checks and warning.
 pub(in crate::cli) fn enqueue_for_agent(
     store: &crate::data::store::Store,
     workspace: crate::data::store::WorkspaceId,
     target: crate::data::store::AgentInstanceId,
     body: &str,
 ) -> Result<i64> {
-    // The dashboard can't deliver to an agent it can't start, so refuse up
-    // front rather than queue a message it would only drop.
-    if let Some(inst) = store.workspace_agents_by_id(target)?
-        && let Some(bin) = crate::pty::session::missing_agent_binary(inst.agent)
-    {
-        let label = inst.label();
-        let fix = if inst.is_primary {
-            String::new()
-        } else {
-            format!(", or detach it with `wsx agent remove {label}`")
-        };
-        return Err(Error::UserInput(format!(
-            "agent '{label}' runs `{bin}`, which is not on PATH, so the dashboard \
-             cannot start it to deliver this message (not queued). Install it{fix}."
-        )));
+    if let Some(inst) = store.workspace_agents_by_id(target)? {
+        refuse_missing_agent(inst.agent, &inst.label(), inst.is_primary)?;
     }
-    let from = std::env::var("WSX_AGENT_INSTANCE_ID")
+    let id = store.enqueue_message(workspace, target, sender_from_env(), body)?;
+    warn_without_dashboard();
+    Ok(id)
+}
+
+/// Refuse (queue nothing) when `agent`'s binary isn't on PATH: the dashboard
+/// can't start it, so it would only drop the message.
+pub(in crate::cli) fn refuse_missing_agent(
+    agent: crate::pty::session::AgentKind,
+    label: &str,
+    is_primary: bool,
+) -> Result<()> {
+    let Some(bin) = crate::pty::session::missing_agent_binary(agent) else {
+        return Ok(());
+    };
+    let fix = if is_primary {
+        String::new()
+    } else {
+        format!(", or detach it with `wsx agent remove {label}`")
+    };
+    Err(Error::UserInput(format!(
+        "agent '{label}' runs `{bin}`, which is not on PATH, so the dashboard \
+         cannot start it to deliver this message (not queued). Install it{fix}."
+    )))
+}
+
+/// The agent running this command, when it is one, for sender attribution.
+pub(in crate::cli) fn sender_from_env() -> Option<crate::data::store::AgentInstanceId> {
+    std::env::var("WSX_AGENT_INSTANCE_ID")
         .ok()
         .and_then(|s| s.parse::<i64>().ok())
-        .map(crate::data::store::AgentInstanceId);
-    let id = store.enqueue_message(workspace, target, from, body)?;
+        .map(crate::data::store::AgentInstanceId)
+}
+
+pub(in crate::cli) fn warn_without_dashboard() {
     if !crate::app::ipc::any_live_tui() {
         eprintln!(
             "warning: no wsx dashboard is running — this message is queued and \
              will not be delivered until one starts. Tell the user to open `wsx`."
         );
     }
-    Ok(id)
 }
 
 pub(in crate::cli) fn open_in_editor(key: &str, initial: &str) -> Result<String> {

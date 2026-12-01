@@ -155,8 +155,8 @@ pub enum CliAction {
         yolo: bool,
         shared: bool,
         agent: Option<String>,
-        /// Seed the new workspace's primary agent with this prompt, as if
-        /// `wsx agent send` had been run against it immediately after.
+        /// Seed the new workspace's primary agent with this prompt. It is
+        /// queued with the workspace row, so it can arrive while setup runs.
         prompt: Option<String>,
         /// Have the running dashboard start the (shared) workspace's agents
         /// inside tmux, and wait until their sessions are live — what

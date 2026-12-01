@@ -19,11 +19,10 @@ impl App {
     /// What the shown detail bar is for: the selected workspace, or the
     /// selected repo header (whose bar shows only once it has modules).
     pub(crate) fn bar_target(&self) -> Option<BarTarget> {
-        match self.selected_target()? {
-            SelectionTarget::Workspace(ws) => Some(BarTarget::Workspace(ws)),
-            SelectionTarget::Repo(repo) => Some(BarTarget::Repo(repo)),
-            _ => None,
+        if let Some(SelectionTarget::Workspace(ws)) = self.selected_target() {
+            return Some(BarTarget::Workspace(ws));
         }
+        self.bar_repo_header().map(BarTarget::Repo)
     }
 
     /// Ids of the interactive modules the selection's detail bar shows

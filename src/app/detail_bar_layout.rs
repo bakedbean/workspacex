@@ -89,8 +89,10 @@ pub(crate) fn scope_of(app: &App, repo: Option<RepoId>) -> LayoutScope {
 /// workspace is selected (as `resolve_dashboard_detail_cfg` resolves the
 /// config).
 pub(crate) fn bar_scope(app: &App) -> LayoutScope {
+    if let Some(id) = app.bar_repo_header() {
+        return LayoutScope::RepoHeader(id);
+    }
     let repo = match app.selected_target() {
-        Some(crate::app::SelectionTarget::Repo(id)) => return LayoutScope::RepoHeader(id),
         Some(crate::app::SelectionTarget::Workspace(ws)) => app
             .workspaces
             .iter()

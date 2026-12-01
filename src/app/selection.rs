@@ -31,6 +31,16 @@ impl App {
         }
     }
 
+    /// The repo whose header bar the dashboard shows: a selected repo
+    /// header, or in the focus view any selection that isn't a workspace.
+    pub(crate) fn bar_repo_header(&self) -> Option<crate::data::store::RepoId> {
+        match self.selected_target() {
+            Some(SelectionTarget::Repo(id)) => Some(id),
+            Some(SelectionTarget::Workspace(_)) => None,
+            _ => self.dashboard.focused_repo,
+        }
+    }
+
     /// Set the selection by index into the current `selectable`, keeping the
     /// durable `selection` target and the `selected` nav cursor in sync. Use
     /// this anywhere selection *intent* changes via an index (nav, click,

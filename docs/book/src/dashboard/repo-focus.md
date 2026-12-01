@@ -71,7 +71,7 @@ With the [side panel](#side-panel) closed, or on a terminal too narrow for it (u
 
 When the strip doesn't fit on one line, it breaks up. Line 1 keeps the glyph, branch, PR chip and age; the status, commits ahead, remote state, uncommitted changes and diff move under the branch, usually onto one line, more when the terminal is narrow. Every row breaks at the same points, so the columns still line up. A field wider than the whole line, such as a very long base branch name, is cut short with `…`.
 
-The focus view shows the full [detail bar](detail-bar.md), with the same layout as the list. `Tab` moves through its interactive modules and then the reply input, as on the list. Add the [`changed_files`](detail-bar.md#layout) module to browse the branch's changed files and open their diffs from the bar. On a screen too short for the full bar, it shrinks to its reply row.
+The focus view shows the full [detail bar](detail-bar.md), with the same layout as the list. `Tab` moves through its interactive modules and then the reply input, as on the list. Add the [`changed_files`](detail-bar.md#layout) module to browse the branch's changed files and open their diffs from the bar. On a screen too short for the full bar, it shrinks to its reply row. With a section header selected, the repo's own [header bar](detail-bar.md#repo-header-bars) shows instead, when its layout has modules.
 
 ## Side panel
 

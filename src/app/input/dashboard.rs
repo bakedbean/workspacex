@@ -564,9 +564,7 @@ pub(in crate::app::input) async fn handle_key_dashboard(
             if !app.focus_module_after(None) {
                 app.focus = crate::ui::PaneFocus::DetailBarReply;
             }
-        } else if matches!(app.selected_target(), Some(SelectionTarget::Repo(_)))
-            && app.focus_module_after(None)
-        {
+        } else if app.bar_repo_header().is_some() && app.focus_module_after(None) {
             // Focus moved into the repo header's bar.
         } else if app.pm_visible {
             app.focus = crate::ui::PaneFocus::ProjectManager;

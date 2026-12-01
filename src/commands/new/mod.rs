@@ -377,6 +377,7 @@ async fn work(job: &Job, dirs: &crate::config::Dirs) -> Result<()> {
         true,
         agent,
         &dirs.log_dir(),
+        None,
         tokio_util::sync::CancellationToken::new(),
         |_| {},
     )

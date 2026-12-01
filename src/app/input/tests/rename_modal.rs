@@ -603,6 +603,7 @@ async fn rename_modal_enter_renames_workspace_and_branch() {
         false,
         crate::pty::session::AgentKind::Claude,
         log_dir_tmp.path(),
+        None,
         tokio_util::sync::CancellationToken::new(),
         |_| {},
     )

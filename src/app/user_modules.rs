@@ -171,6 +171,7 @@ fn start_module_create(
             false,
             false,
             agent,
+            None,
             crate::data::progress::SetupProgress::shared(),
             tokio_util::sync::CancellationToken::new(),
         )

@@ -50,6 +50,7 @@ async fn dashboard_renders_with_one_repo_one_workspace() {
         false,
         wsx::pty::session::AgentKind::Claude,
         log_dir_tmp.path(),
+        None,
         tokio_util::sync::CancellationToken::new(),
         |_| {},
     )

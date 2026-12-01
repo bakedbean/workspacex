@@ -567,6 +567,7 @@ pub async fn run_cli(action: CliAction, dirs: &Dirs) -> Result<()> {
                 shared,
                 agent_kind,
                 &dirs.log_dir(),
+                None,
                 tokio_util::sync::CancellationToken::new(),
                 |_| {},
             )

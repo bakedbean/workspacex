@@ -18,7 +18,7 @@ use std::path::Path;
 /// Open changed `file` of the worktree at `worktree` in the editor, at
 /// `line`: `file_editor_cmd`, else `editor_cmd`. A file the branch deleted
 /// has nothing to open.
-pub(in crate::app::input) fn edit_file(
+pub(crate) fn edit_file(
     app: &App,
     worktree: &Path,
     file: &crate::git::ChangedFile,

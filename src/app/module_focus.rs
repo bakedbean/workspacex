@@ -190,7 +190,9 @@ pub(crate) fn handle_key(app: &mut App, shared: &SharedApp, k: KeyEvent) -> bool
                 return true;
             };
             match module.invoke(target, key, &lines[i].1) {
-                Ok(Some(effect)) => crate::app::module_effect::run(app, shared, target, effect),
+                Ok(Some(effect)) => {
+                    crate::app::module_effect::run(app, shared, target, &id, effect)
+                }
                 Ok(None) => {}
                 Err(e) => {
                     let msg = format!("{id}: {e}");

@@ -3,9 +3,11 @@
 
 use crate::app::{App, SharedApp};
 use crate::data::store::WorkspaceId;
+use crate::git::ChangedFile;
 use crate::ui::modal::Modal;
-use crate::ui::modal::file_diff::{DiffLoad, FileDiffModal, diff_lines};
+use crate::ui::modal::file_diff::{DiffLoad, DiffOrigin, FileDiffModal, diff_lines};
 use crossterm::event::{KeyCode, KeyEvent, KeyModifiers, MouseButton, MouseEvent, MouseEventKind};
+use std::path::PathBuf;
 use std::sync::Arc;
 
 /// Lines one wheel notch scrolls the diff.
@@ -25,24 +27,40 @@ pub(in crate::app::input) fn open(
     let Some(lists) = data.lists else {
         return;
     };
-    if lists.files.is_empty() {
-        return;
-    }
-    let Some(worktree) = app
-        .workspaces
-        .iter()
-        .find(|(_, w)| w.id == ws)
-        .map(|(_, w)| w.worktree_path.clone())
-    else {
+    let Some(worktree) = app.workspace_path(ws) else {
         return;
     };
-    let modal = FileDiffModal::new(
+    let (base, files) = (lists.base.clone(), Arc::new(lists.files.clone()));
+    open_files(
+        app,
+        shared,
         ws,
         worktree,
-        lists.base.clone(),
-        Arc::new(lists.files.clone()),
+        base,
+        files,
         index,
+        DiffOrigin::SidePanel,
     );
+}
+
+/// Open the viewer on file `index` of `files`, `ws`'s changed files
+/// against `base`, for `origin`. Does nothing for an empty list.
+#[allow(clippy::too_many_arguments)]
+pub(crate) fn open_files(
+    app: &mut App,
+    shared: &SharedApp,
+    ws: WorkspaceId,
+    worktree: PathBuf,
+    base: String,
+    files: Arc<Vec<ChangedFile>>,
+    index: usize,
+    origin: DiffOrigin,
+) {
+    if files.is_empty() {
+        return;
+    }
+    let mut modal = FileDiffModal::new(ws, worktree, base, files, index);
+    modal.origin = origin;
     app.modal = Some(Modal::FileDiff(Box::new(modal)));
     load(app, shared);
 }
@@ -81,7 +99,14 @@ fn step(app: &mut App, shared: &SharedApp, d: isize) {
     };
     if m.step(d) {
         let index = m.index;
-        crate::app::input::active_side_panel(app).set_cursor(index);
+        match m.origin.clone() {
+            DiffOrigin::SidePanel => crate::app::input::active_side_panel(app).set_cursor(index),
+            DiffOrigin::Module(id) => {
+                if let Some(path) = m.file().map(|f| f.path.clone()) {
+                    app.module_cursor.insert(id, path);
+                }
+            }
+        }
         load(app, shared);
     }
 }

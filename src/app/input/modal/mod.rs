@@ -17,7 +17,7 @@
 
 pub(super) mod agents;
 pub(super) mod detail_bar_layout;
-pub(in crate::app::input) mod file_diff;
+pub(crate) mod file_diff;
 pub(super) mod panels;
 pub(super) mod pickers;
 pub(super) mod prompt_tag;

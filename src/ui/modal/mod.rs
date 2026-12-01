@@ -29,7 +29,7 @@ pub mod workspace_tags;
 // Panel renderers called from app::render via `crate::ui::modal::*`.
 pub use agents_panel::render_agents_panel;
 pub use detail_bar_layout::{LayoutEditor, render_detail_bar_layout};
-pub use file_diff::{FileDiffModal, render_file_diff};
+pub use file_diff::{DiffOrigin, FileDiffModal, render_file_diff};
 pub use global_settings::render_global_settings;
 pub use name_color_picker::{Dir, move_selection, render_name_color_picker};
 pub use process_list::render_process_list;

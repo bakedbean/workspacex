@@ -129,6 +129,18 @@ pub struct FileDiffModal {
     /// The diff and minimap panes' insides as last drawn, for the mouse.
     pub diff_rect: Rect,
     pub minimap_rect: Rect,
+    /// What opened the viewer, whose cursor `[` / `]` move.
+    pub origin: DiffOrigin,
+}
+
+/// What opened a [`FileDiffModal`].
+#[derive(Debug, Clone, PartialEq, Eq, Default)]
+pub enum DiffOrigin {
+    /// The side panel's Files tab.
+    #[default]
+    SidePanel,
+    /// The detail module with this id.
+    Module(String),
 }
 
 impl FileDiffModal {
@@ -154,6 +166,7 @@ impl FileDiffModal {
             notice: None,
             diff_rect: Rect::default(),
             minimap_rect: Rect::default(),
+            origin: DiffOrigin::SidePanel,
         }
     }
 

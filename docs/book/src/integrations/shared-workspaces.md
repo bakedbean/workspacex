@@ -74,17 +74,22 @@ lab=user@lab.example.com
 
 Press `H` on the dashboard to pick a host. For one-click access, add the `$hosts` segment to your dashboard footer (see [Themes](../configuration/themes.md)).
 
-wsx lists the host's workspaces: live agents first (agent, branch with PR number and tags, repo/workspace), then dimmed rows marked `not shared` or `stopped`.
+wsx lists the host's workspaces grouped by repo, in the host dashboard's repo order. Under each repo come its live agents (agent, branch with PR number, workspace, tags), then dimmed rows marked `not shared` or `stopped`.
+
+Workspaces that the host's [hide rules](../dashboard/tags-and-hiding.md#hiding-workspaces) keep off its dashboard collapse into the same group rows here, such as `▸ ⏺ merged  ·  4 hidden` or `▸ #parked  ·  2 hidden`.
 
 | Key | Action |
 | --- | --- |
 | `j` / `k` | Move. |
-| `Enter` | Attach to a live agent. On a `not shared` or `stopped` row, share and restart it on the host after a confirmation, then attach. |
+| `Enter` | Attach to a live agent. On a `not shared` or `stopped` row, share and restart it on the host after a confirmation, then attach. On a group row, show or collapse its workspaces. |
+| `l` / `h` | Show a group's workspaces, or collapse the group. `h` also works from a row inside the group. |
 | `n` / `N` | Create a workspace on the host, normal or yolo. |
 | `r` | Refresh the list. |
 | `Esc` | Close. |
 
 - Sharing from the list restarts the agent, which cuts off what it was doing. Its conversation resumes.
+- Expanded groups stay open across `r` and reopening the list, until wsx restarts.
+- The no-PR rule spares a workspace the host's dashboard sees in progress, one with a live agent session, and one created in the last 3 days. While no dashboard runs on the host, it hides nothing. If that dashboard crashed rather than quit, the list goes by what it last saw until a dashboard starts again.
 - `Ctrl-x d` detaches from a remote agent and returns to the dashboard. The agent keeps running on the host.
 
 ### Create a workspace on the host
@@ -104,7 +109,7 @@ wsx lists the host's workspaces: live agents first (agent, branch with PR number
 - If its setup script fails, wsx doesn't attach. The list shows the exit code and the setup log path on the host.
 - Creating gives up after 15 minutes. The host may still finish, so press `r` before you retry.
 
-Names that would need shell quoting can't be shared or created from the list. A host running an older wsx shows only its live shared sessions, with no sharing or creating.
+Names that would need shell quoting can't be shared or created from the list. A host running an older wsx shows only its live shared sessions, with no sharing or creating, and a host that predates hide groups shows every workspace.
 
 ### Requirements for remote hosts
 

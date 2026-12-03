@@ -20,6 +20,10 @@ use std::time::Duration;
 /// so one tick is exactly one spinner frame.
 pub(crate) const TICK: Duration = Duration::from_millis(125);
 
+/// How often, in ticks, the dashboard records which workspaces it sees in
+/// progress (`App::record_hide_in_progress`): 8 ticks = 1s.
+const HIDE_RECORD_EVERY_TICKS: u32 = 8;
+
 /// Build the housekeeping/animation interval.
 ///
 /// `tokio::time::interval` defaults to `MissedTickBehavior::Burst`, which
@@ -228,6 +232,21 @@ pub async fn run<B: Backend<Error = std::io::Error> + std::io::Write>(
     terminal: &mut Terminal<B>,
     app: SharedApp,
 ) -> Result<()> {
+    let result = run_loop(terminal, &app).await;
+    // With no dashboard watching, what it recorded goes stale: drop it, so
+    // `shared list` falls back to treating every workspace as in progress.
+    // On every way out of the loop, an error included; only a crash skips it.
+    if let Err(e) = app.lock().await.store.clear_workspace_hide_in_progress() {
+        tracing::warn!(error = %e, "failed to clear hide_in_progress");
+    }
+    result
+}
+
+async fn run_loop<B: Backend<Error = std::io::Error> + std::io::Write>(
+    terminal: &mut Terminal<B>,
+    app: &SharedApp,
+) -> Result<()> {
+    let app = app.clone();
     let mut events = EventStream::new();
     let mut tick = housekeeping_interval();
     let mut last_frame: Option<std::time::Instant> = None;
@@ -358,6 +377,11 @@ pub async fn run<B: Backend<Error = std::io::Error> + std::io::Write>(
                 // respawn after quitting wsx can resume exactly that one.
                 if g.tick % crate::app::session_harvest::HARVEST_EVERY_TICKS == 0 {
                     g.harvest_session_identities();
+                }
+                // Keep `shared list`'s view of what this dashboard hides
+                // current, for a remote host browsing this one.
+                if g.tick % HIDE_RECORD_EVERY_TICKS == 0 {
+                    g.record_hide_in_progress();
                 }
                 let now_secs = crate::util::time::now_secs();
                 let now_hour = now_secs - (now_secs % 3600);

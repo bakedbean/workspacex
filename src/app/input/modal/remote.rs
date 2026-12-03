@@ -18,8 +18,16 @@ pub(super) async fn remote_workspace_list(
     let row_count = app
         .remote_list
         .as_ref()
-        .map(|l| crate::app::remote_rows(l).len())
+        .map(|l| crate::app::remote_entries(l, &app.remote_expanded).len())
         .unwrap_or(0);
+    // `l`/`h` (and the arrows) open and fold hidden groups, as on the
+    // dashboard; on a row, `h` folds the group it is listed under.
+    if let KeyCode::Right | KeyCode::Char('l') | KeyCode::Left | KeyCode::Char('h') = k.code {
+        let open = matches!(k.code, KeyCode::Right | KeyCode::Char('l'));
+        selected = fold_remote_group(app, selected, Some(open));
+        app.modal = Some(Modal::RemoteWorkspaceList { selected, notice });
+        return Ok(());
+    }
     match k.code {
         // Ephemeral contract: the listing only exists for this
         // modal's lifetime. Esc discards both the modal and the
@@ -48,9 +56,21 @@ pub(super) async fn remote_workspace_list(
                 Attach(crate::app::RemoteTarget),
                 Share(Modal),
             }
+            // On a hidden group's row, Enter opens or folds the group.
+            let on_group = app.remote_list.as_ref().is_some_and(|list| {
+                matches!(
+                    crate::app::remote_entries(list, &app.remote_expanded).get(selected),
+                    Some(crate::app::RemoteItem::Group(_))
+                )
+            });
+            if on_group {
+                selected = fold_remote_group(app, selected, None);
+                app.modal = Some(Modal::RemoteWorkspaceList { selected, notice });
+                return Ok(());
+            }
             let pick = app.remote_list.as_ref().and_then(|list| {
-                let rows = crate::app::remote_rows(list);
-                let row = rows.get(selected)?;
+                let entries = crate::app::remote_entries(list, &app.remote_expanded);
+                let row = entries.get(selected)?.row()?;
                 Some(match row.attach_session() {
                     Some(tmux) => Pick::Attach(crate::app::RemoteTarget {
                         host_name: list.host_name.clone(),
@@ -105,9 +125,9 @@ pub(super) async fn remote_workspace_list(
             let host_name = list.host_name.clone();
             let dest = list.dest.clone();
             // Default to the repo of the row the cursor is on.
-            let repo = crate::app::remote_rows(list)
+            let repo = crate::app::remote_entries(list, &app.remote_expanded)
                 .get(selected)
-                .map(|r| r.repo.to_string());
+                .map(|e| e.repo().to_string());
             let yolo = c == 'N';
             let fetch_gen = app.alloc_remote_gen();
             app.modal = Some(Modal::RemoteReposLoading {
@@ -167,6 +187,47 @@ pub(super) async fn remote_workspace_list(
     }
 
     Ok(())
+}
+
+/// Open (`Some(true)`), fold (`Some(false)`) or toggle (`None`) the hidden
+/// group at entry `selected`, or — folding — the group the row there is
+/// listed under. Returns the entry to select afterwards: the group's own row,
+/// which stays put since a group's rows follow it.
+fn fold_remote_group(app: &mut App, selected: usize, open: Option<bool>) -> usize {
+    let Some(list) = &app.remote_list else {
+        return selected;
+    };
+    let entries = crate::app::remote_entries(list, &app.remote_expanded);
+    let (repo, rule, is_open) = match entries.get(selected) {
+        Some(crate::app::RemoteItem::Group(g)) => (g.repo, g.rule.clone(), g.expanded),
+        Some(crate::app::RemoteItem::Row(r)) if open == Some(false) => match &r.group {
+            Some(rule) => (r.repo, rule.clone(), true),
+            None => return selected,
+        },
+        _ => return selected,
+    };
+    let want = open.unwrap_or(!is_open);
+    let key = (
+        list.dest.clone(),
+        repo.to_string(),
+        rule.token().into_owned(),
+    );
+    drop(entries);
+    if want {
+        app.remote_expanded.insert(key.clone());
+    } else {
+        app.remote_expanded.remove(&key);
+    }
+    let Some(list) = &app.remote_list else {
+        return selected;
+    };
+    crate::app::remote_entries(list, &app.remote_expanded)
+        .iter()
+        .position(|e| {
+            matches!(e, crate::app::RemoteItem::Group(g)
+                if g.repo == key.1 && g.rule.token() == key.2)
+        })
+        .unwrap_or(selected)
 }
 
 pub(super) async fn remote_host_picker(

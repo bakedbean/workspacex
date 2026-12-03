@@ -154,6 +154,7 @@ impl App {
             next_archive_gen: 0,
             pending_archive_gen: None,
             remote_list: None,
+            remote_expanded: Default::default(),
             remote: None,
             remote_target: None,
             remote_tag_writes: None,
@@ -162,6 +163,7 @@ impl App {
             // Look once on the first tick: a request queued before this
             // dashboard started produces no later commit to wake the drain.
             share_drain_pending: true,
+            hide_in_progress_recorded: std::collections::HashMap::new(),
             chip_rects: Vec::new(),
             tag_chip_rects: Vec::new(),
             tags_manager_rect: None,
@@ -668,6 +670,8 @@ pub struct App {
     /// fetch has completed. Consumed by `Modal::RemoteWorkspaceList`
     /// rendering.
     pub remote_list: Option<RemoteList>,
+    /// Hidden groups expanded in remote lists. See `RemoteExpanded`.
+    pub remote_expanded: crate::app::RemoteExpanded,
     /// The live ssh-attach session while in `View::AttachedRemote`, else None.
     /// The child is a local `ssh -t … tmux attach` client; its `tmux_session`
     /// is deliberately None so `kill()`/`Drop` sever only that client, never
@@ -687,6 +691,9 @@ pub struct App {
     /// Share requests were left for another dashboard (or the claim failed):
     /// drain again on the next tick rather than waiting for a sibling commit.
     pub share_drain_pending: bool,
+    /// Each workspace's `hide_in_progress` as last written to the store, so
+    /// `record_hide_in_progress` writes only what changed.
+    pub hide_in_progress_recorded: std::collections::HashMap<crate::data::store::WorkspaceId, bool>,
     pub dashboard: DashboardState,
     /// The attached view's commits / files side panel (`Ctrl-x c`), apart
     /// from the dashboard's so opening one doesn't narrow the other.

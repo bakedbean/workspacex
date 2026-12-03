@@ -5,23 +5,26 @@
 //! idiom that the generic `render()` dispatcher doesn't provide.
 
 use super::*;
-use crate::app::{RemoteList, remote_rows};
+use crate::app::{RemoteExpanded, RemoteItem, RemoteList, remote_items, remote_rows};
 use crate::ui::text::{display_width, fit_tags, truncate, truncate_pad};
 
-/// Render the floating remote-workspace-list modal. Rows are flattened per
-/// agent instance by `crate::app::remote_rows` — the same helper the key
-/// handler in `app/input.rs` uses to resolve `selected` — so the row drawn
-/// at a given index always matches the row `Enter` would act on.
+/// Render the floating remote-workspace-list modal, laid out like the host's
+/// dashboard: a header per repo, its rows, then its hidden groups. Items come
+/// from `crate::app::remote_items` — the helper behind the `remote_entries`
+/// the key handler resolves `selected` against — so the row drawn at a given
+/// index always matches the row `Enter` would act on.
+#[allow(clippy::too_many_arguments)]
 pub fn render_remote_workspace_list(
     f: &mut Frame,
     area: Rect,
     list: &RemoteList,
+    expanded: &RemoteExpanded,
     selected: usize,
     notice: Option<&str>,
     theme: &Theme,
     nerd_fonts: bool,
 ) {
-    let rows = remote_rows(list);
+    let items = remote_items(list, expanded);
 
     // A notice can carry a host path or a host's error: wrap it over up to
     // three lines rather than clip the part that says what to do.
@@ -33,7 +36,7 @@ pub fn render_remote_workspace_list(
     let inner = panel_frame(
         f,
         area,
-        rows.len().max(1) + usize::from(notice_lines) + 1,
+        items.len().max(1) + usize::from(notice_lines) + 1,
         if list.can_share {
             format!(" workspaces on {} ", list.host_name)
         } else {
@@ -62,10 +65,10 @@ pub fn render_remote_workspace_list(
         (None, chunks[1])
     };
 
-    if rows.is_empty() {
+    if items.is_empty() {
         // Two distinct empty states: the host may have no shared workspaces at
         // all, or it may have some whose tmux sessions are all offline (those
-        // rows are filtered out by `remote_rows`, which is attach-only). Say
+        // rows are filtered out by `remote_items`, which is attach-only). Say
         // which so a workspace the user knows is shared not showing up reads as
         // "session offline" rather than "wsx forgot it".
         let msg = if list.records.is_empty() && list.can_share {
@@ -77,59 +80,54 @@ pub fn render_remote_workspace_list(
         };
         f.render_widget(Paragraph::new(msg).style(theme.dim_style()), body_area);
     } else {
-        // Four aligned columns: agent | <glyph> #<num> branch | repo/workspace | #tags.
-        // The branch cell keeps the dashboard's lifecycle glyph + color (dim when
-        // status is unknown / no PR) and gains the PR number when known. A
-        // dormant row (no live session; Enter shares it) names its state in the
-        // agent column instead and is drawn dim, all but its status prefix.
+        // Columns are sized on every row, folded groups' included, so they
+        // don't jump when a group opens.
+        let rows = remote_rows(list);
+        // Four aligned columns: agent | <glyph> #<num> branch | workspace | #tags,
+        // under a header per repo. The branch cell keeps the dashboard's
+        // lifecycle glyph + color (dim when status is unknown / no PR) and gains
+        // the PR number when known. A dormant row (no live session; Enter shares
+        // it) names its state in the agent column instead and is drawn dim, all
+        // but its status prefix.
         //
         // The branch prefix (glyph + `#<num>`) is kept separate from the branch
         // name so truncation trims the *name* first; the prefix is cut only
         // when the column is narrower than the prefix itself. Tags are dim, as on
         // the dashboard row, and rightmost so dropping them on a narrow panel never
         // shifts another column; with no tags on any row the column is omitted.
-        let prefixes: Vec<String> = rows
-            .iter()
-            .map(|r| {
-                let glyph = crate::ui::theme::branch_glyph(r.lifecycle, nerd_fonts);
-                match r.pr_number {
-                    Some(n) => format!("{glyph} #{n} "),
-                    None => format!("{glyph} "),
-                }
-            })
-            .collect();
-        let ws_cells: Vec<String> = rows
-            .iter()
-            .map(|r| format!("{}/{}", r.repo, r.workspace))
-            .collect();
+        let prefix = |r: &crate::app::remote::RemoteRow| {
+            let glyph = crate::ui::theme::branch_glyph(r.lifecycle, nerd_fonts);
+            match r.pr_number {
+                Some(n) => format!("{glyph} #{n} "),
+                None => format!("{glyph} "),
+            }
+        };
+        let agent_cell = |r: &crate::app::remote::RemoteRow<'_>| -> String {
+            match (r.attach_session(), r.shared) {
+                (Some(_), _) => r.label.to_string(),
+                (None, true) => "stopped".into(),
+                (None, false) => "not shared".into(),
+            }
+        };
 
         // Desired column widths derive from content (capped) so rows line up,
         // then shrink to fit the panel. Layout per row:
         // indent(1) + agent + gap(2) + branch + gap(2) + ws [+ gap(2) + tags].
-        let agent_cells: Vec<&str> = rows
+        let agent_desired = rows
             .iter()
-            .map(|r| match (r.attach_session(), r.shared) {
-                (Some(_), _) => r.label,
-                (None, true) => "stopped",
-                (None, false) => "not shared",
-            })
-            .collect();
-        let agent_desired = agent_cells
-            .iter()
-            .map(|l| display_width(l))
+            .map(|r| display_width(&agent_cell(r)))
             .max()
             .unwrap_or(1)
             .clamp(1, 14);
-        let ws_desired = ws_cells
+        let ws_desired = rows
             .iter()
-            .map(|s| display_width(s))
+            .map(|r| display_width(r.workspace))
             .max()
             .unwrap_or(1)
             .clamp(1, 34);
         let branch_desired = rows
             .iter()
-            .zip(&prefixes)
-            .map(|(r, p)| display_width(p) + display_width(r.branch))
+            .map(|r| display_width(&prefix(r)) + display_width(r.branch))
             .max()
             .unwrap_or(1);
         // `fit_tags`' own measure, less the leading space the gap replaces.
@@ -157,55 +155,88 @@ pub fn render_remote_workspace_list(
         let [agent_w, branch_w, ws_w, tags_w] = widths;
 
         let mut lines: Vec<Line> = Vec::new();
-        for (i, row) in rows.iter().enumerate() {
-            let dormant = row.attach_session().is_none();
-            // The glyph + `#<num>` prefix keeps its PR-status color even on a
-            // dormant row, so a stopped workspace's PR still reads at a glance;
-            // only the branch name dims with the rest of the row.
-            let prefix_style = theme
-                .lifecycle_style(row.lifecycle)
-                .unwrap_or_else(|| theme.dim_style());
-            let name_style = if dormant {
-                theme.dim_style()
-            } else {
-                prefix_style
-            };
-            let rest_style = if dormant {
-                theme.dim_style()
-            } else {
-                Style::default()
-            };
-            // Truncate the branch *name* to the room left after the prefix, so the
-            // glyph and `#<num>` survive unless the column can't fit even them.
-            let prefix = truncate(&prefixes[i], branch_w);
-            let name_room = branch_w.saturating_sub(display_width(&prefix));
-            let name = truncate_pad(row.branch, name_room);
-            let mut spans = vec![
-                Span::styled(
-                    format!(" {}  ", truncate_pad(agent_cells[i], agent_w)),
-                    rest_style,
-                ),
-                Span::styled(prefix, prefix_style),
-                Span::styled(name, name_style),
-                Span::styled(
-                    format!("  {}", truncate_pad(&ws_cells[i], ws_w)),
-                    rest_style,
-                ),
-            ];
-            if tags_w > 0 {
-                // `fit_tags` leads with a space; the gap already separates.
-                let tags = fit_tags(row.tags, tags_w + 1);
-                let tags = tags.strip_prefix(' ').unwrap_or(&tags);
-                spans.push(Span::styled(
-                    format!("  {}", truncate_pad(tags, tags_w)),
-                    theme.row_dim_style(),
-                ));
+        // The selectable entry each item is (headers aren't one), and the line
+        // the selected one landed on, to scroll it into view.
+        let mut entry = 0usize;
+        let mut selected_line = 0usize;
+        for item in &items {
+            let is_selected = !matches!(item, RemoteItem::Repo(_)) && entry == selected;
+            if is_selected {
+                selected_line = lines.len();
             }
+            let mut spans = match item {
+                RemoteItem::Repo(name) => {
+                    // `name ─────`: the dashboard's repo header and its rule,
+                    // folded onto one line.
+                    let width = body_area.width as usize;
+                    let name = truncate(name, width.saturating_sub(2));
+                    let rest = width.saturating_sub(display_width(&name) + 2);
+                    lines.push(Line::from(vec![
+                        Span::styled(format!(" {name} "), theme.header_style()),
+                        Span::styled("─".repeat(rest), theme.rule_style()),
+                    ]));
+                    continue;
+                }
+                RemoteItem::Group(g) => {
+                    crate::ui::dashboard::hidden::group_line(
+                        &g.rule, g.expanded, g.count, None, nerd_fonts, theme,
+                    )
+                    .spans
+                }
+                RemoteItem::Row(row) => {
+                    let dormant = row.attach_session().is_none();
+                    // The glyph + `#<num>` prefix keeps its PR-status color even
+                    // on a dormant row, so a stopped workspace's PR still reads at
+                    // a glance; only the branch name dims with the rest of the row.
+                    let prefix_style = theme
+                        .lifecycle_style(row.lifecycle)
+                        .unwrap_or_else(|| theme.dim_style());
+                    let name_style = if dormant {
+                        theme.dim_style()
+                    } else {
+                        prefix_style
+                    };
+                    let rest_style = if dormant {
+                        theme.dim_style()
+                    } else {
+                        Style::default()
+                    };
+                    // Truncate the branch *name* to the room left after the
+                    // prefix, so the glyph and `#<num>` survive unless the column
+                    // can't fit even them.
+                    let prefix = truncate(&prefix(row), branch_w);
+                    let name_room = branch_w.saturating_sub(display_width(&prefix));
+                    let name = truncate_pad(row.branch, name_room);
+                    let mut spans = vec![
+                        Span::styled(
+                            format!(" {}  ", truncate_pad(&agent_cell(row), agent_w)),
+                            rest_style,
+                        ),
+                        Span::styled(prefix, prefix_style),
+                        Span::styled(name, name_style),
+                        Span::styled(
+                            format!("  {}", truncate_pad(row.workspace, ws_w)),
+                            rest_style,
+                        ),
+                    ];
+                    if tags_w > 0 {
+                        // `fit_tags` leads with a space; the gap already separates.
+                        let tags = fit_tags(row.tags, tags_w + 1);
+                        let tags = tags.strip_prefix(' ').unwrap_or(&tags);
+                        spans.push(Span::styled(
+                            format!("  {}", truncate_pad(tags, tags_w)),
+                            theme.row_dim_style(),
+                        ));
+                    }
+                    spans
+                }
+            };
+            entry += 1;
             // Selected row: tint only the background so the lifecycle color and
             // the neutral spans stay readable — the same `selected_bg_style`
             // patch the dashboard list uses (a full `selected_style` would flatten
             // the branch color).
-            if i == selected {
+            if is_selected {
                 let bg = theme.selected_bg_style();
                 for s in &mut spans {
                     s.style = s.style.patch(bg);
@@ -213,7 +244,10 @@ pub fn render_remote_workspace_list(
             }
             lines.push(Line::from(spans));
         }
-        f.render_widget(Paragraph::new(lines), body_area);
+        // Keep the selection in view when the list outgrows the panel.
+        let height = body_area.height as usize;
+        let scroll = (selected_line + 1).saturating_sub(height);
+        f.render_widget(Paragraph::new(lines).scroll((scroll as u16, 0)), body_area);
     }
 
     if let (Some(area), Some(text)) = (notice_area, notice) {
@@ -226,27 +260,25 @@ pub fn render_remote_workspace_list(
     }
 
     f.render_widget(
-        Paragraph::new(if list.can_share {
-            crate::ui::drawer::hint_line(
-                &[
-                    ("↑↓", "move"),
-                    ("↵", "attach / share"),
-                    ("n", "new"),
-                    ("r", "refresh"),
-                    ("esc", "close"),
-                ],
-                theme,
-            )
-        } else {
-            crate::ui::drawer::hint_line(
-                &[
-                    ("↑↓", "move"),
-                    ("↵", "attach"),
-                    ("r", "refresh"),
-                    ("esc", "close"),
-                ],
-                theme,
-            )
+        Paragraph::new({
+            let mut hints = vec![("↑↓", "move")];
+            hints.push((
+                "↵",
+                if list.can_share {
+                    "attach / share"
+                } else {
+                    "attach"
+                },
+            ));
+            // Only a host with hide rules has groups to open.
+            if items.iter().any(|i| matches!(i, RemoteItem::Group(_))) {
+                hints.push(("h/l", "fold"));
+            }
+            if list.can_share {
+                hints.push(("n", "new"));
+            }
+            hints.extend([("r", "refresh"), ("esc", "close")]);
+            crate::ui::drawer::hint_line(&hints, theme)
         }),
         footer_area,
     );
@@ -325,6 +357,7 @@ mod tests {
                 lifecycle: None,
                 pr_number: None,
                 tags: vec![],
+                hidden: None,
             }],
         }
     }
@@ -333,7 +366,16 @@ mod tests {
         let theme = Theme::wsx();
         let mut term = Terminal::new(TestBackend::new(80, 20)).unwrap();
         term.draw(|f| {
-            render_remote_workspace_list(f, f.area(), list, selected, notice, &theme, false);
+            render_remote_workspace_list(
+                f,
+                f.area(),
+                list,
+                &Default::default(),
+                selected,
+                notice,
+                &theme,
+                false,
+            );
         })
         .unwrap();
         let buf = term.backend().buffer();
@@ -366,6 +408,7 @@ mod tests {
             lifecycle: None,
             pr_number: None,
             tags: vec![],
+            hidden: None,
         };
         list.records.push(dormant("direct", false));
         list.records.push(dormant("idle", true));
@@ -412,16 +455,26 @@ mod tests {
                 lifecycle,
                 pr_number: None,
                 tags: vec![],
+                hidden: None,
             }],
         };
         let mut term = Terminal::new(TestBackend::new(80, 20)).unwrap();
         term.draw(|f| {
-            render_remote_workspace_list(f, f.area(), &list, usize::MAX, None, &theme, nerd_fonts);
+            render_remote_workspace_list(
+                f,
+                f.area(),
+                &list,
+                &Default::default(),
+                usize::MAX,
+                None,
+                &theme,
+                nerd_fonts,
+            );
         })
         .unwrap();
         let buf = term.backend().buffer();
         // Find the branch glyph cell: the first cell of the row's branch span.
-        // The row is "  r/w  <glyph> feature  ...", so scan for the glyph that
+        // The row is " claude  <glyph> feature  w", so scan for the glyph that
         // `branch_glyph` would have emitted and read its fg.
         let glyph = crate::ui::theme::branch_glyph(lifecycle, nerd_fonts);
         for y in 0..buf.area.height {
@@ -441,7 +494,8 @@ mod tests {
         let list = list_with_rows();
         let text = render_to_string(&list, 0, None);
         assert!(text.contains("mini"), "host name missing:\n{text}");
-        assert!(text.contains("r/w"), "repo/workspace missing:\n{text}");
+        assert!(text.contains(" r ─"), "repo header missing:\n{text}");
+        assert!(text.contains("  w"), "workspace missing:\n{text}");
         assert!(text.contains("claude"), "alive agent row missing:\n{text}");
         assert!(
             !text.contains("codex#2"),
@@ -480,6 +534,7 @@ mod tests {
                 lifecycle: None,
                 pr_number: None,
                 tags: vec![],
+                hidden: None,
             }],
         };
         let text = render_to_string(&list, 0, None);
@@ -582,13 +637,23 @@ mod tests {
                 lifecycle: Some(PrOpen),
                 pr_number: Some(42),
                 tags: vec![],
+                hidden: None,
             }],
         };
         // Selected, so the row also carries the selection background: it must
         // tint without flattening either foreground.
         let mut term = Terminal::new(TestBackend::new(80, 20)).unwrap();
         term.draw(|f| {
-            render_remote_workspace_list(f, f.area(), &list, 0, None, &theme, false);
+            render_remote_workspace_list(
+                f,
+                f.area(),
+                &list,
+                &Default::default(),
+                0,
+                None,
+                &theme,
+                false,
+            );
         })
         .unwrap();
         let buf = term.backend().buffer();
@@ -633,6 +698,7 @@ mod tests {
             lifecycle: Some(crate::git::forge::BranchLifecycle::PrOpen),
             pr_number: num,
             tags: vec![],
+            hidden: None,
         };
         RemoteList {
             host_name: "mini".into(),
@@ -677,6 +743,7 @@ mod tests {
                 lifecycle: None,
                 pr_number: None,
                 tags: vec![],
+                hidden: None,
             }],
         };
         let text = render_to_string(&list, usize::MAX, None);
@@ -685,6 +752,158 @@ mod tests {
             !text.contains('#'),
             "no #num when pr_number is None:\n{text}"
         );
+    }
+
+    /// `tagged_layout_list` with `beta` hidden by `pr:merged` and a second
+    /// repo after it.
+    fn grouped_list() -> RemoteList {
+        let mut l = tagged_layout_list();
+        l.records[1].hidden = Some("pr:merged".into());
+        let mut other = l.records[0].clone();
+        other.repo = "backend".into();
+        other.workspace = "api-fix".into();
+        l.records.push(other);
+        l
+    }
+
+    /// Render `list` at 72x14 with `expanded` and `selected`, one string per row.
+    fn render_grouped(
+        list: &RemoteList,
+        expanded: &RemoteExpanded,
+        selected: usize,
+    ) -> Vec<String> {
+        let theme = Theme::wsx();
+        let mut term = Terminal::new(TestBackend::new(72, 14)).unwrap();
+        term.draw(|f| {
+            render_remote_workspace_list(
+                f,
+                f.area(),
+                list,
+                expanded,
+                selected,
+                None,
+                &theme,
+                false,
+            );
+        })
+        .unwrap();
+        let buf = term.backend().buffer();
+        (0..buf.area.height)
+            .map(|y| (0..buf.area.width).map(|x| buf[(x, y)].symbol()).collect())
+            .collect()
+    }
+
+    #[test]
+    fn rows_sit_under_repo_headers_with_hidden_groups_folded_like_the_dashboard() {
+        let list = grouped_list();
+        let lines = render_grouped(&list, &RemoteExpanded::new(), 1);
+        let body: Vec<&str> = lines
+            .iter()
+            .map(|l| l.trim())
+            .filter(|l| !l.is_empty() && !l.starts_with("── "))
+            .collect();
+        assert!(body[0].starts_with("repo ─"), "{lines:#?}");
+        assert!(body[1].contains("alpha"), "{lines:#?}");
+        assert_eq!(body[2], "▸ ⎇ merged  ·  1 hidden", "{lines:#?}");
+        assert!(body[3].starts_with("backend ─"), "{lines:#?}");
+        assert!(body[4].contains("api-fix"), "{lines:#?}");
+        assert!(
+            !lines.join("\n").contains("beta"),
+            "a folded group's rows stay hidden"
+        );
+        assert!(body[5].contains("h/l  fold"), "{lines:#?}");
+
+        // Entry 1 is the group (headers aren't entries): it carries the
+        // selection background.
+        let theme = Theme::wsx();
+        let mut term = Terminal::new(TestBackend::new(72, 14)).unwrap();
+        term.draw(|f| {
+            render_remote_workspace_list(
+                f,
+                f.area(),
+                &list,
+                &RemoteExpanded::new(),
+                1,
+                None,
+                &theme,
+                false,
+            );
+        })
+        .unwrap();
+        let buf = term.backend().buffer();
+        let y = lines.iter().position(|l| l.contains("merged")).unwrap() as u16;
+        let x = lines[y as usize]
+            .find('▸')
+            .map(|b| lines[y as usize][..b].chars().count())
+            .unwrap() as u16;
+        assert_eq!(buf[(x, y)].style().bg, theme.selected_bg_style().bg);
+    }
+
+    #[test]
+    fn opening_a_group_lists_its_rows_without_moving_the_columns() {
+        let list = grouped_list();
+        let folded = render_grouped(&list, &RemoteExpanded::new(), 0);
+        let open: RemoteExpanded = [("mini:".into(), "repo".into(), "pr:merged".into())].into();
+        let opened = render_grouped(&list, &open, 0);
+        let joined = opened.join("\n");
+        assert!(joined.contains("▾ ⎇ merged  ·  1 hidden"), "{joined}");
+        let line = |lines: &[String], needle: &str| {
+            lines.iter().find(|l| l.contains(needle)).cloned().unwrap()
+        };
+        let beta = line(&opened, "beta");
+        assert!(
+            opened.iter().position(|l| l.contains("beta"))
+                > opened.iter().position(|l| l.contains("merged")),
+            "the group's rows follow it:\n{joined}"
+        );
+        let col = |l: &str, needle: &str| l[..l.find(needle).unwrap()].chars().count();
+        assert_eq!(col(&line(&folded, "alpha"), "alpha"), col(&beta, "beta"));
+        assert_eq!(line(&folded, "alpha"), line(&opened, "alpha"));
+    }
+
+    #[test]
+    fn the_selected_row_scrolls_into_view_when_the_list_outgrows_the_panel() {
+        let mut list = layout_list();
+        let base = list.records[0].clone();
+        list.records = (0..20)
+            .map(|n| {
+                let mut r = base.clone();
+                r.workspace = format!("ws{n:02}");
+                r
+            })
+            .collect();
+        let theme = Theme::wsx();
+        let mut term = Terminal::new(TestBackend::new(72, 10)).unwrap();
+        term.draw(|f| {
+            render_remote_workspace_list(
+                f,
+                f.area(),
+                &list,
+                &RemoteExpanded::new(),
+                19,
+                None,
+                &theme,
+                false,
+            );
+        })
+        .unwrap();
+        let buf = term.backend().buffer();
+        let text: String = (0..buf.area.height)
+            .map(|y| {
+                (0..buf.area.width)
+                    .map(|x| buf[(x, y)].symbol())
+                    .collect::<String>()
+                    + "\n"
+            })
+            .collect();
+        assert!(text.contains("ws19"), "{text}");
+        assert!(!text.contains("ws00"), "{text}");
+    }
+
+    #[test]
+    fn a_host_without_hide_rules_offers_no_fold_keys() {
+        let lines = render_grouped(&tagged_layout_list(), &RemoteExpanded::new(), 0);
+        assert!(!lines.join("\n").contains("fold"));
     }
 
     /// `layout_list` with tags on both rows, of different total widths.
@@ -700,7 +919,16 @@ mod tests {
         let theme = Theme::wsx();
         let mut term = Terminal::new(TestBackend::new(width, 12)).unwrap();
         term.draw(|f| {
-            render_remote_workspace_list(f, f.area(), list, usize::MAX, None, &theme, false);
+            render_remote_workspace_list(
+                f,
+                f.area(),
+                list,
+                &Default::default(),
+                usize::MAX,
+                None,
+                &theme,
+                false,
+            );
         })
         .unwrap();
         let buf = term.backend().buffer();
@@ -715,7 +943,16 @@ mod tests {
         let theme = Theme::wsx();
         let mut term = Terminal::new(TestBackend::new(80, 20)).unwrap();
         term.draw(|f| {
-            render_remote_workspace_list(f, f.area(), &list, 0, None, &theme, false);
+            render_remote_workspace_list(
+                f,
+                f.area(),
+                &list,
+                &Default::default(),
+                0,
+                None,
+                &theme,
+                false,
+            );
         })
         .unwrap();
         let buf = term.backend().buffer();
@@ -732,7 +969,7 @@ mod tests {
         let (x_x, _) = find("#x");
         assert_eq!(infra_x, x_x, "tags column not aligned");
         // The column sits past the workspace one, not inside the branch cell.
-        assert!(infra_x > find("repo/alpha").0);
+        assert!(infra_x > find("alpha").0);
         let cell = &buf[(infra_x, y)];
         assert_eq!(cell.style().fg, theme.row_dim_style().fg);
         // Selected row: the tags take the selection bg like every other span.
@@ -744,7 +981,7 @@ mod tests {
         // An untagged host lays out exactly as before tags existed: each row
         // ends at its workspace cell, with nothing reserved after it.
         let lines = render_lines(&layout_list(), 80);
-        for ws in ["repo/alpha", "repo/beta"] {
+        for ws in ["alpha", "beta"] {
             let line = lines.iter().find(|l| l.contains(ws)).unwrap();
             let end = line.find(ws).unwrap() + ws.len();
             let tail = line[end..].trim_end_matches(['│', ' ']);
@@ -761,8 +998,8 @@ mod tests {
         let lines = render_lines(&list, 80);
         let joined = lines.join("\n");
         assert!(!joined.contains('\x1b'), "{joined}");
-        let r1 = lines.iter().find(|l| l.contains("repo/alpha")).unwrap();
-        let r2 = lines.iter().find(|l| l.contains("repo/beta")).unwrap();
+        let r1 = lines.iter().find(|l| l.contains("alpha")).unwrap();
+        let r2 = lines.iter().find(|l| l.contains("beta")).unwrap();
         assert!(r1.contains("#a"), "{joined}");
         let col = |l: &str, needle: &str| l[..l.find(needle).unwrap()].chars().count();
         assert_eq!(col(r1, "#a"), col(r2, "#x"), "{joined}");
@@ -779,9 +1016,9 @@ mod tests {
         assert!(text.contains(" +"), "overflow count missing:\n{text}");
         assert!(text.contains("a-much-longer-branch-name"), "{text}");
         let lines: Vec<&str> = text.lines().collect();
-        let r1 = lines.iter().find(|l| l.contains("repo/alpha")).unwrap();
-        let r2 = lines.iter().find(|l| l.contains("repo/beta")).unwrap();
-        assert_eq!(r1.find("repo/alpha"), r2.find("repo/beta"), "{text}");
+        let r1 = lines.iter().find(|l| l.contains("alpha")).unwrap();
+        let r2 = lines.iter().find(|l| l.contains("beta")).unwrap();
+        assert_eq!(r1.find("alpha"), r2.find("beta"), "{text}");
         assert_eq!(r1.find("#tag-number-1"), r2.find("#x"), "{text}");
     }
 
@@ -799,7 +1036,7 @@ mod tests {
         for width in 44..=80 {
             let lines = render_lines(&tagged_layout_list(), width);
             let joined = lines.join("\n");
-            if !joined.contains("repo/alpha") {
+            if !joined.contains("alpha") {
                 assert!(!joined.contains("#infra"), "width {width}:\n{joined}");
             }
         }
@@ -811,8 +1048,8 @@ mod tests {
         // repo/workspace column must start at the same x on every row.
         let text = render_to_string(&layout_list(), usize::MAX, None);
         let lines: Vec<&str> = text.lines().collect();
-        let r1 = lines.iter().find(|l| l.contains("repo/alpha")).unwrap();
-        let r2 = lines.iter().find(|l| l.contains("repo/beta")).unwrap();
+        let r1 = lines.iter().find(|l| l.contains("alpha")).unwrap();
+        let r2 = lines.iter().find(|l| l.contains("beta")).unwrap();
         // Branch column (glyph is ⎇ in plain-font render) aligns.
         assert_eq!(
             r1.find('\u{2387}'),
@@ -821,8 +1058,8 @@ mod tests {
         );
         // Workspace column aligns.
         assert_eq!(
-            r1.find("repo/alpha"),
-            r2.find("repo/beta"),
+            r1.find("alpha"),
+            r2.find("beta"),
             "workspace column not aligned:\n{text}"
         );
     }
@@ -850,12 +1087,22 @@ mod tests {
                 lifecycle: None,
                 pr_number: None,
                 tags: vec![],
+                hidden: None,
             }],
         };
         let theme = Theme::wsx();
         let mut term = Terminal::new(TestBackend::new(80, 12)).unwrap();
         term.draw(|f| {
-            render_remote_workspace_list(f, f.area(), &list, usize::MAX, None, &theme, false);
+            render_remote_workspace_list(
+                f,
+                f.area(),
+                &list,
+                &Default::default(),
+                usize::MAX,
+                None,
+                &theme,
+                false,
+            );
         })
         .unwrap();
         let buf = term.backend().buffer();
@@ -873,7 +1120,8 @@ mod tests {
             })
             .collect::<Vec<_>>()
             .join("\n");
-        for name in ["エージェント", "機能ブランチ", "倉庫/作業スペース"] {
+        for name in ["エージェント", "機能ブランチ", "作業スペース", " 倉庫 ─"]
+        {
             assert!(text.contains(name), "{name} cut short:\n{text}");
         }
     }
@@ -921,7 +1169,16 @@ mod tests {
         let width: u16 = 44;
         let mut term = Terminal::new(TestBackend::new(width, 12)).unwrap();
         term.draw(|f| {
-            render_remote_workspace_list(f, f.area(), &list, usize::MAX, None, &theme, false);
+            render_remote_workspace_list(
+                f,
+                f.area(),
+                &list,
+                &Default::default(),
+                usize::MAX,
+                None,
+                &theme,
+                false,
+            );
         })
         .unwrap();
         let buf = term.backend().buffer();
@@ -944,7 +1201,7 @@ mod tests {
         // overflowing row would clip; its (truncated) presence proves the row
         // fits and `fit_columns` shrank rather than letting Ratatui clip.
         assert!(
-            joined.contains("rep"),
+            joined.contains("alp"),
             "workspace column clipped off a too-wide row:\n{joined}"
         );
     }

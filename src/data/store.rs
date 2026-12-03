@@ -383,6 +383,36 @@ impl Store {
         Ok(())
     }
 
+    /// Record whether the dashboard sees `id` in progress, for `shared list`
+    /// to hide it the way the dashboard does (see `HideSubject::in_progress`).
+    pub fn set_workspace_hide_in_progress(&self, id: WorkspaceId, in_progress: bool) -> Result<()> {
+        self.conn.execute(
+            "UPDATE workspaces SET hide_in_progress = ?1 WHERE id = ?2",
+            rusqlite::params![in_progress, id.0],
+        )?;
+        Ok(())
+    }
+
+    /// Forget every recorded `hide_in_progress`, for a dashboard shutting
+    /// down: with nobody watching, the snapshot would only go stale.
+    pub fn clear_workspace_hide_in_progress(&self) -> Result<()> {
+        self.conn.execute(
+            "UPDATE workspaces SET hide_in_progress = NULL WHERE hide_in_progress IS NOT NULL",
+            [],
+        )?;
+        Ok(())
+    }
+
+    /// Each workspace's last recorded `hide_in_progress`; workspaces the
+    /// dashboard never recorded are absent.
+    pub fn workspace_hide_in_progress(&self) -> Result<HashMap<WorkspaceId, bool>> {
+        let mut stmt = self.conn.prepare(
+            "SELECT id, hide_in_progress FROM workspaces WHERE hide_in_progress IS NOT NULL",
+        )?;
+        let rows = stmt.query_map([], |r| Ok((WorkspaceId(r.get(0)?), r.get::<_, bool>(1)?)))?;
+        Ok(rows.collect::<std::result::Result<_, _>>()?)
+    }
+
     pub fn workspaces(&self, repo_id: RepoId) -> Result<Vec<Workspace>> {
         let mut stmt = self.conn.prepare(&format!(
             "SELECT {WORKSPACE_COLS} FROM workspaces WHERE repo_id = ?1 ORDER BY id"
@@ -947,6 +977,36 @@ mod tests {
             )
             .unwrap();
         assert_eq!(n, 1, "hide_rules column must exist exactly once");
+    }
+
+    #[test]
+    fn migrate_v35_adds_hide_in_progress_to_a_v34_store() {
+        let store = Store::open_in_memory().unwrap();
+        let repo = store.add_repo(Path::new("/some/repo"), "demo", "").unwrap();
+        let ws = store
+            .insert_workspace(&NewWorkspace {
+                repo_id: repo,
+                name: "w",
+                branch: "demo/w",
+                worktree_path: Path::new("/some/repo/w"),
+                yolo: false,
+                agent: AgentKind::Claude,
+                shared: false,
+            })
+            .unwrap();
+        store
+            .conn()
+            .execute("ALTER TABLE workspaces DROP COLUMN hide_in_progress", [])
+            .unwrap();
+        store.remigrate_from(34).unwrap();
+        assert!(store.workspace_hide_in_progress().unwrap().is_empty());
+        store.set_workspace_hide_in_progress(ws, false).unwrap();
+        assert_eq!(
+            store.workspace_hide_in_progress().unwrap().get(&ws),
+            Some(&false)
+        );
+        store.clear_workspace_hide_in_progress().unwrap();
+        assert!(store.workspace_hide_in_progress().unwrap().is_empty());
     }
 
     #[test]

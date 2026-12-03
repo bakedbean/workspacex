@@ -71,6 +71,7 @@ The `F` picker lists every tag in use above the PR states. A tag rule hides ever
 - The updates panel (`Ctrl-x u`) shows the same group rows as the dashboard. Expanding a group in either place expands it in both.
 - The attached view's top bar leaves them out, except workspaces carrying a tag listed in the `top_bar_show_tags` [setting](../configuration/settings.md). Those stay in the bar unless a PR rule hides them.
 - The by-attention view (`G`) lists them in a HIDDEN section.
+- Another machine browsing this host's workspaces with `H` collapses them into the same groups. See [Browse another machine](../integrations/shared-workspaces.md#browse-another-machine).
 
 If the selected workspace becomes hidden, for example when its PR merges, the selection moves to its group's row.
 

@@ -482,3 +482,32 @@ mod select_by_name_tests {
         );
     }
 }
+
+impl App {
+    /// Write each workspace's `HideSubject::in_progress` to the store when it
+    /// changes, so `wsx shared list` on this host hides workspaces the way
+    /// this dashboard does: it can test every other fact itself, but not a
+    /// running session or recent activity. Runs on the event loop, so a busy
+    /// store is skipped and the change written on a later tick.
+    pub(crate) fn record_hide_in_progress(&mut self) {
+        let ids: Vec<_> = self.workspaces.iter().map(|(_, w)| w.id).collect();
+        for id in ids {
+            let now = self.hide_subject(id).in_progress();
+            if self.hide_in_progress_recorded.get(&id) == Some(&now) {
+                continue;
+            }
+            let wrote = self
+                .store
+                .without_busy_wait(|| self.store.set_workspace_hide_in_progress(id, now));
+            match wrote {
+                Ok(()) => {
+                    self.hide_in_progress_recorded.insert(id, now);
+                }
+                Err(e) => {
+                    tracing::debug!(error = %e, "hide_in_progress not recorded; retrying");
+                    return;
+                }
+            }
+        }
+    }
+}

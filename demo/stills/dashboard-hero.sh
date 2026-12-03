@@ -18,7 +18,7 @@
 #   - the last takes open the F hide-rules picker in the bottom drawer
 #     (dashboard-drawer-N.png)
 #
-# The bars wear the orange example bar theme over the jellybeans palette;
+# The bars wear the starship example bar theme (scene.sh picks the palette);
 # STILL_THEME=<file> shoots another theme.toml, STILL_THEME= the stock bars.
 #
 # Needs tmux and Chrome/Chromium (CHROME_BIN to override the lookup).

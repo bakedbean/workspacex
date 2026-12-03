@@ -25,6 +25,7 @@ source "$ROOT/demo/stills/still.sh"
 source "$HERE/record.sh"
 
 "$WSX" config set remote_control off >/dev/null
+scene_bar_theme
 # Room for the tag after the branch name instead of a `+1` overflow count.
 "$WSX" config set dashboard_branch_width 34 >/dev/null
 READY='(bypass permissions on|auto mode on)'

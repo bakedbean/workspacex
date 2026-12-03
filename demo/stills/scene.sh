@@ -29,11 +29,11 @@ recap() { # <repo> <slug> <goal> <goal-short> <state> <state-short> <next> <next
 status() { in_ws "$1" "$2" status set "$3" --message "$4" >/dev/null; }
 
 # Bar theme for the stills. STILL_THEME is a theme.toml to install into the
-# sandbox's config dir — the orange example by default; set it empty for the
+# sandbox's config dir — the starship example by default; set it empty for the
 # stock bars. STILL_PALETTE is the base palette (`theme` setting) it pairs
 # with. The file is validated before the switch is flipped, so a bad theme
 # fails the take here rather than showing up as a red footer notice.
-STILL_THEME="${STILL_THEME-$SCENE_ROOT/docs/examples/theme-orange.toml}"
+STILL_THEME="${STILL_THEME-$SCENE_ROOT/docs/examples/theme-starship.toml}"
 STILL_PALETTE="${STILL_PALETTE:-jellybeans}"
 scene_bar_theme() {
   [ -n "$STILL_THEME" ] || return 0

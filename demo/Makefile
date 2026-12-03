@@ -46,4 +46,4 @@ agent-chat-still:
 
 # Unit checks for the scripted (non-recording) pieces.
 check:
-	cd $(ROOT)/demo && bash clips/test-timeline.sh
+	cd $(ROOT)/demo && bash clips/test-timeline.sh && bash stills/test-scene.sh

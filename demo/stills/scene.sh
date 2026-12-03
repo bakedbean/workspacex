@@ -11,7 +11,6 @@
 #   scene_bar_theme                             install $STILL_THEME and turn bar_theme on
 #   scene_background_workspaces                 stage the eight background workspaces
 #   scene_modules                               install the widget stills' detail bar modules
-#   scene_base_branches                         set base branch main on the toy repos
 #   scene_tags                                  tag the scene's rows and park three
 #                                               agentless workspaces under a `#parked` hide rule
 SCENE_ROOT="$(cd "$(dirname "${BASH_SOURCE[0]}")/../.." && pwd)"
@@ -66,12 +65,6 @@ scene_modules() {
   fi
   cp "$src/unreviewed_prs.lua" "$dir/"
   echo "modules: todos repo_overview unreviewed_prs"
-}
-
-# The git and changed_files modules compare against the repo's base branch.
-scene_base_branches() {
-  local r
-  for r in toy-api toy-cli toy-web; do "$WSX" repo set-base-branch "$r" main >/dev/null; done
 }
 
 # Tail for every "just do it" prompt; the stills' own workspaces reuse it.

@@ -3,7 +3,7 @@ SHELL := /usr/bin/env bash
 # (demo/out/...), so every recipe runs from the root.
 ROOT := $(realpath $(dir $(lastword $(MAKEFILE_LIST)))/..)
 
-.PHONY: all clips clean hero parallel hero-still agent-chat-still check
+.PHONY: all clips clean hero parallel hero-still agent-chat-still modules-still check
 
 all: clips
 clips: hero parallel
@@ -43,6 +43,13 @@ hero-still:
 agent-chat-still:
 	cd $(ROOT) && bash sandbox/bootstrap.sh
 	cd $(ROOT) && bash demo/stills/agent-chat.sh
+
+# Stills — the detail bar as a widget dashboard (built-ins, examples and the
+# published unreviewed_prs on the stub gh), the b layout editor, and a repo
+# header bar running repo_overview.
+modules-still:
+	cd $(ROOT) && bash sandbox/bootstrap.sh
+	cd $(ROOT) && bash demo/stills/modules.sh
 
 # Unit checks for the scripted (non-recording) pieces.
 check:

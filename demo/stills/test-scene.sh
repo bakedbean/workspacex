@@ -51,15 +51,4 @@ done
   grep -q 'unreviewed_prs.lua not found' "$tmp/err" || fail "scene_modules gave no clear error"
 ) || exit 1
 
-# --- scene_base_branches sets main on every toy repo -----------------------
-(
-  : > "$CALLS"; export WSX="$STUB_WSX"
-  # shellcheck source=/dev/null
-  source "$HERE/scene.sh"
-  scene_base_branches >/dev/null
-  for r in toy-api toy-cli toy-web; do
-    grep -qx "repo set-base-branch $r main" "$CALLS" || fail "no base branch for $r"
-  done
-) || exit 1
-
 echo "PASS"

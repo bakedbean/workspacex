@@ -123,13 +123,14 @@ fi
 # ahead of $WSX_BIN. A ZDOTDIR shim sources the real rc files and then puts the
 # provisioning binary's directory back in front, so `wsx status set` / `wsx recap
 # set` from inside an agent hit the sandbox db. Exported by env.sh; tapes pass
-# it with `Env ZDOTDIR`.
+# it with `Env ZDOTDIR`. sandbox/bin (the stub gh) goes in front too, since the
+# TUI is launched through this shell and the rc files rebuild PATH.
 ZDOT="$WSX_SANDBOX_ROOT/zdot"
 mkdir -p "$ZDOT"
 WSX_BIN_DIR="$(cd "$(dirname "$(command -v "$WSX_BIN")")" && pwd)"
 for rc in .zshenv .zprofile .zshrc; do
   printf '[ -f "$HOME/%s" ] && source "$HOME/%s"\nexport PATH="%s:$PATH"\n' \
-    "$rc" "$rc" "$WSX_BIN_DIR" > "$ZDOT/$rc"
+    "$rc" "$rc" "$HERE/bin:$WSX_BIN_DIR" > "$ZDOT/$rc"
 done
 
 # --- Synthetic repos ---

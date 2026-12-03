@@ -251,22 +251,31 @@ fn items_with<'a>(
     open: impl Fn(&str, &crate::data::hide_rules::HideRule) -> bool,
 ) -> Vec<RemoteItem<'a>> {
     use crate::data::hide_rules::HideRule;
-    let mut repos: Vec<&str> = Vec::new();
+    // One pass over the records, keeping repos in first-seen order: the
+    // listing comes from another host, so its size isn't ours to bound.
+    type Sections<'r> = Vec<(
+        &'r str,
+        Vec<&'r crate::commands::shared::SharedWorkspaceRecord>,
+        std::collections::BTreeMap<
+            HideRule,
+            Vec<&'r crate::commands::shared::SharedWorkspaceRecord>,
+        >,
+    )>;
+    let mut sections: Sections = Vec::new();
+    let mut index: std::collections::HashMap<&str, usize> = Default::default();
     for rec in &list.records {
-        if !repos.contains(&rec.repo.as_str()) {
-            repos.push(&rec.repo);
+        let i = *index.entry(&rec.repo).or_insert_with(|| {
+            sections.push((&rec.repo, Vec::new(), Default::default()));
+            sections.len() - 1
+        });
+        let (_, shown, groups) = &mut sections[i];
+        match rec.hidden.as_deref().and_then(HideRule::from_token) {
+            Some(rule) => groups.entry(rule).or_default().push(rec),
+            None => shown.push(rec),
         }
     }
     let mut items = Vec::new();
-    for repo in repos {
-        let mut shown = Vec::new();
-        let mut groups: std::collections::BTreeMap<HideRule, Vec<_>> = Default::default();
-        for rec in list.records.iter().filter(|r| r.repo == repo) {
-            match rec.hidden.as_deref().and_then(HideRule::from_token) {
-                Some(rule) => groups.entry(rule).or_default().push(rec),
-                None => shown.push(rec),
-            }
-        }
+    for (repo, shown, groups) in sections {
         let rows = record_rows(list, &shown, None);
         if rows.is_empty() && groups.is_empty() {
             continue;
@@ -602,6 +611,34 @@ mod remote_rows_tests {
         assert!(describe(&remote_items(&list, &elsewhere)).contains(&"▸ merged 2".into()));
         // Every row, open or folded, for sizing columns.
         assert_eq!(remote_rows(&list).len(), list.records.len());
+    }
+
+    #[test]
+    fn a_host_with_thousands_of_repos_groups_in_one_pass() {
+        let records: Vec<_> = (0..20_000)
+            .map(|n| {
+                in_repo(
+                    &format!("repo{n}"),
+                    "w",
+                    (n % 2 == 0).then_some("pr:merged"),
+                )
+            })
+            .collect();
+        let list = RemoteList {
+            host_name: "mini".into(),
+            dest: "d".into(),
+            can_share: true,
+            records,
+        };
+        let start = std::time::Instant::now();
+        let items = remote_items(&list, &RemoteExpanded::new());
+        assert!(start.elapsed() < std::time::Duration::from_secs(2));
+        // A header and one row or group line per repo, in the host's order.
+        assert_eq!(items.len(), 40_000);
+        assert_eq!(
+            describe(&items[..4]),
+            ["repo:repo0", "▸ merged 1", "repo:repo1", "row:w"]
+        );
     }
 
     #[test]

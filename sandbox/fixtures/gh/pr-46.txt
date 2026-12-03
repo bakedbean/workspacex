@@ -1,0 +1,15 @@
+Context for GitHub pull request #46: Fix CORS preflight on /login
+
+Author: ari
+Branch: fix/cors-preflight → main
+URL: https://github.invalid/toy-api/pull/46
+Size: +9 −2 in 1 files
+
+Description:
+
+OPTIONS /login returned 405, so browsers blocked the login form.
+
+Changed files:
+  src/app.py (+9 −2)
+
+Check it out with `gh pr checkout 46`; `gh pr diff 46` shows the diff.

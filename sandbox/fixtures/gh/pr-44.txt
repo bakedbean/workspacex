@@ -1,0 +1,25 @@
+Context for GitHub pull request #44: Cache token lookups in auth.verify()
+
+Author: lee
+Branch: perf/token-cache → main
+URL: https://github.invalid/toy-api/pull/44
+Size: +403 −97 in 11 files
+
+Description:
+
+Memoise token lookups for 30s with an LRU so login() stops hitting the store on every request.
+
+Changed files:
+  src/auth.py (+96 −41)
+  src/cache.py (+120 −0)
+  tests/test_cache.py (+88 −0)
+  src/app.py (+14 −6)
+  README.md (+9 −2)
+  src/config.py (+11 −3)
+  tests/test_auth.py (+40 −22)
+  src/tokens.py (+12 −9)
+  src/metrics.py (+8 −0)
+  pyproject.toml (+3 −1)
+  CHANGELOG.md (+2 −13)
+
+Check it out with `gh pr checkout 44`; `gh pr diff 44` shows the diff.

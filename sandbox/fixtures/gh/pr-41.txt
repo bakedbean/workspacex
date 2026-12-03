@@ -1,0 +1,20 @@
+Context for GitHub pull request #41: Add request-id middleware
+
+Author: dana
+Branch: feat/request-id → main
+URL: https://github.invalid/toy-api/pull/41
+Size: +212 −18 in 6 files
+
+Description:
+
+Every request gets an X-Request-Id (honouring an incoming one) and it is threaded through the logs.
+
+Changed files:
+  src/middleware.py (+98 −0)
+  src/app.py (+22 −9)
+  tests/test_middleware.py (+71 −0)
+  src/logging.py (+15 −7)
+  README.md (+4 −0)
+  pyproject.toml (+2 −2)
+
+Check it out with `gh pr checkout 41`; `gh pr diff 41` shows the diff.

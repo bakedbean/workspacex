@@ -21,6 +21,7 @@ tapes, which tmux replaced; the agent-side findings still hold.
 | Clip | Shows | Output |
 |---|---|---|
 | **hero** (~70s) | One workspace, two agents coordinating with no human in the loop: the workspace is created from the dashboard's bottom drawer and Codex is added from the agents drawer; Claude reviews & finds the planted SQL-injection bug, then hands the fix to Codex over `wsx agent send`; Codex fixes, commits, and reports back the commit hash; Claude verifies. | `out/01-hero.mp4` |
+| **modules** (~40s) | The detail bar as a dashboard of widgets (`session_summary`, `recent_chat`, the published `unreviewed_prs` Lua module, `git`, `changed_files`). Tab into `unreviewed_prs`, pick #41, Enter starts a `pr-41` review workspace whose agent replies that it has the context and waits; then `b` adds the `todos` module to an empty container on camera. | `out/03-modules.mp4` |
 | **parallel** (~70s) | Three isolated worktrees in one repo (`toy-api`), each created from the bottom drawer with an agent fixing + committing one planted bug, then a tour of the live detail bars (SESSION SUMMARY / RECENT CHAT / RECENT FILES with `+X −Y` counts). It ends by tagging one workspace from the `#` drawer and hiding that tag from the `F` drawer, which folds it into a `▸ #parked · 1 hidden` group row that expands in place. | `out/02-parallel.mp4` |
 
 ## Stills
@@ -29,11 +30,14 @@ tapes, which tmux replaced; the agent-side findings still hold.
 |---|---|---|
 | **dashboard-hero** | The dashboard under load: three repos, nine live workspaces, Claude + Codex sharing one of them, `?`/`✓`/spinner statuses, workspace tags on the rows, `#parked` workspaces folded into hidden-group rows, recaps inline and in the detail bar. Used as the site hero image. | `out/dashboard-hero-N.png` (several takes) |
 | **dashboard-drawer** | The same scene with the `F` hide-rules picker open in the bottom drawer: tags with their counts above the PR states. Shot at the end of `hero-still`. | `out/dashboard-drawer-N.png` |
+| **modules-widgets** / **modules-editor** / **modules-repobar** | The scene with a two-row widget detail bar (the module focused in later takes), the `b` layout editor with its module menu, and toy-api's repo header bar running `repo_overview`. | `out/modules-{widgets,editor,repobar}-N.png` |
+| **dashboard-focus** / **dashboard-diff** | The repo focus view (`f`) and the side panel's diff viewer (`c`, `5`, `→`, `enter`, then `]` through the files). Shot at the end of `hero-still`. | `out/dashboard-{focus,diff}-N.png` |
 | **agent-chat** | The attached view: Claude reviews, hands the fix to Codex over `wsx agent send`, Codex fixes + commits + reports back, Claude verifies — with the pinned-command chips, the footer agents row, and the hero scene's other workspaces filling the top bar as they finish or ask. Progress is gated on wsx's own mail table, not sleeps. | `out/agent-chat-N.png` (several takes) |
 
 ```bash
 make -C demo hero-still         # bootstrap + demo/stills/dashboard-hero.sh
 make -C demo agent-chat-still   # bootstrap + demo/stills/agent-chat.sh
+make -C demo modules-still      # bootstrap + demo/stills/modules.sh
 ```
 
 `demo/stills/dashboard-hero.sh` seeds the whole scene from the CLI — workspaces
@@ -42,8 +46,8 @@ background on launch and no per-row attach choreography is needed — then drive
 the TUI in tmux and renders the colored capture through headless Chrome
 (`demo/stills/still.sh`).
 
-Both stills dress the bars in the orange example bar theme
-(`docs/examples/theme-orange.toml`) over the jellybeans palette, installed into
+Every still and clip dresses the bars in the starship example bar theme
+(`docs/examples/theme-starship.toml`) over the jellybeans palette, installed into
 the sandbox's own `$XDG_CONFIG_HOME/wsx/theme.toml`. `STILL_THEME=<file>` shoots
 another theme file (`STILL_PALETTE` picks the base palette it pairs with);
 `STILL_THEME=` (empty) shoots the stock bars. The rendering font is
@@ -56,15 +60,20 @@ another theme file (`STILL_PALETTE` picks the base palette it pairs with);
   FiraCode Nerd Font, when installed, renders the powerline caps and icons.
 - The `claude` and `codex` CLIs installed and **logged in** (the harness copies
   their credentials into an isolated config — see Isolation below).
+- For the modules still and clip, the published `unreviewed_prs.lua`: set
+  `WSX_LUA_MODULES` to a checkout of
+  [wsx-lua-modules](https://github.com/bakedbean/wsx-lua-modules), or allow
+  network so `scene_modules` can shallow-clone it into the sandbox.
 - Run with `WSX_BIN=./target/debug/wsx` (or another local build) to shoot the
   code in this checkout rather than whatever `wsx` is on PATH.
 
 ## Usage
 
 ```bash
-make -C demo clips      # render both clips end-to-end
+make -C demo clips      # render all three clips end-to-end
 make -C demo hero       # just the hero clip
 make -C demo parallel   # just the parallel clip
+make -C demo modules    # just the modules clip
 make -C demo check      # unit-check the timeline builder (no recording)
 make -C demo clean      # wipe the sandbox and out/
 ```
@@ -111,6 +120,12 @@ Every `wsx`/agent invocation is redirected into `$WSX_SANDBOX_ROOT` (default
 - `CODEX_HOME` → copied `auth.json` + `config.toml` with pre-seeded per-repo-root
   trust.
 
+`unreviewed_prs` talks to a stub `gh` (`sandbox/bin/gh`, data in
+`sandbox/fixtures/gh/`): it answers only that module's calls and fails like a
+signed-out `gh` for everything else, so wsx's own PR polling sees no PRs and
+no real GitHub data ever reaches a shot. The sandbox's ZDOTDIR shim puts it
+first on the TUI's PATH.
+
 Your real `~/.local/state/wsx`, `~/.claude.json`, `~/.claude/settings.json`, and
 `~/.codex` are never written. The **only** thing written outside the sandbox is a
 set of transient symlinks under `~/.claude/projects/<encoded-worktree>` pointing
@@ -144,6 +159,7 @@ The hero shows agents working *together* over wsx's own CLI, no human relaying:
   the beat they describe however long the agents take.
 - **Dead-air cap / quality / resolution:** `MAX_HOLD`, `CRF`, `SCALE` for
   `demo/clips/render.sh`.
-- **Tests:** `make -C demo check` runs `clips/test-timeline.sh` (no recording).
+- **Tests:** `make -C demo check` runs `clips/test-timeline.sh` and
+  `stills/test-scene.sh` (no recording).
   The provisioning tests live in `sandbox/`: run them with
-  `bash sandbox/test-{gen-repos,bootstrap,agent-env,env}.sh`.
+  `bash sandbox/test-{gen-repos,bootstrap,agent-env,env,gh-stub}.sh`.

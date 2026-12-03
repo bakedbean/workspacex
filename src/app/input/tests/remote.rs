@@ -1523,3 +1523,131 @@ async fn a_late_remote_tag_result_skips_another_hosts_listing() {
     let g = app.lock().await;
     assert_eq!(listed_tags(&g), ["mine"]);
 }
+
+/// A host whose repo `r` shows `w` and hides `old` (merged) and `idea`
+/// (tagged `parked`), so the list reads: `w`, `▸ #parked`, `▸ merged`.
+fn grouped_remote_app() -> (Arc<Mutex<App>>, tempfile::TempDir) {
+    let mut list = shareable_remote_list();
+    let base = list.records[0].clone();
+    for (ws, hidden) in [("old", "pr:merged"), ("idea", "tag:parked")] {
+        let mut rec = base.clone();
+        rec.workspace = ws.into();
+        rec.hidden = Some(hidden.into());
+        list.records.push(rec);
+    }
+    let tmp = tempfile::TempDir::new().unwrap();
+    let mut app = App::new(Store::open_in_memory().unwrap(), tmp.path().to_path_buf()).unwrap();
+    app.remote_list = Some(list);
+    app.modal = Some(Modal::RemoteWorkspaceList {
+        selected: 0,
+        notice: None,
+    });
+    (Arc::new(Mutex::new(app)), tmp)
+}
+
+/// The list's entries as `row:<ws>` / `▸ <label>` / `▾ <label>`, the
+/// selected one starred.
+async fn shown_entries(app: &Arc<Mutex<App>>) -> Vec<String> {
+    let g = app.lock().await;
+    let Some(Modal::RemoteWorkspaceList { selected, .. }) = &g.modal else {
+        panic!("expected the remote list, got {:?}", g.modal);
+    };
+    crate::app::remote_entries(g.remote_list.as_ref().unwrap(), &g.remote_expanded)
+        .iter()
+        .enumerate()
+        .map(|(i, e)| {
+            let s = match e {
+                crate::app::RemoteItem::Group(gr) => {
+                    format!(
+                        "{} {}",
+                        if gr.expanded { "▾" } else { "▸" },
+                        gr.rule.label()
+                    )
+                }
+                crate::app::RemoteItem::Row(r) => format!("row:{}", r.workspace),
+                crate::app::RemoteItem::Repo(_) => unreachable!(),
+            };
+            if i == *selected { format!("*{s}") } else { s }
+        })
+        .collect()
+}
+
+#[tokio::test]
+async fn hidden_groups_open_and_fold_like_the_dashboards() {
+    use crossterm::event::KeyCode;
+    let (app, _tmp) = grouped_remote_app();
+    assert_eq!(
+        shown_entries(&app).await,
+        ["*row:w", "▸ #parked", "▸ merged"]
+    );
+
+    // Enter on a group opens it, keeping the cursor on the group.
+    key(&app, KeyCode::Char('j')).await;
+    key(&app, KeyCode::Char('j')).await;
+    key(&app, KeyCode::Enter).await;
+    assert_eq!(
+        shown_entries(&app).await,
+        ["row:w", "▸ #parked", "*▾ merged", "row:old"]
+    );
+
+    // `h` on a row inside the group folds it and lands on the group.
+    key(&app, KeyCode::Char('j')).await;
+    key(&app, KeyCode::Char('h')).await;
+    assert_eq!(
+        shown_entries(&app).await,
+        ["row:w", "▸ #parked", "*▸ merged"]
+    );
+
+    // `l` opens; `l` again leaves it open; Enter toggles it shut.
+    key(&app, KeyCode::Char('k')).await;
+    key(&app, KeyCode::Char('l')).await;
+    key(&app, KeyCode::Char('l')).await;
+    assert_eq!(
+        shown_entries(&app).await,
+        ["row:w", "*▾ #parked", "row:idea", "▸ merged"]
+    );
+    key(&app, KeyCode::Enter).await;
+    assert_eq!(
+        shown_entries(&app).await,
+        ["row:w", "*▸ #parked", "▸ merged"]
+    );
+
+    // `h` on a row outside any group does nothing.
+    key(&app, KeyCode::Char('k')).await;
+    key(&app, KeyCode::Char('h')).await;
+    assert_eq!(
+        shown_entries(&app).await,
+        ["*row:w", "▸ #parked", "▸ merged"]
+    );
+}
+
+#[tokio::test]
+async fn an_open_group_stays_open_across_a_refresh() {
+    use crossterm::event::KeyCode;
+    let (app, _tmp) = grouped_remote_app();
+    key(&app, KeyCode::Char('j')).await;
+    key(&app, KeyCode::Enter).await;
+    // What `r` and `H` land in: a fresh listing for the same host.
+    let (gen_, records) = {
+        let mut g = app.lock().await;
+        (
+            g.alloc_remote_gen(),
+            g.remote_list.as_ref().unwrap().records.clone(),
+        )
+    };
+    crate::app::reconcile_remote_list(
+        app.clone(),
+        gen_,
+        "mini".into(),
+        "eben@mini".into(),
+        Ok(crate::commands::shared_hosts::SharedListing {
+            records,
+            can_share: true,
+        }),
+    )
+    .await;
+    assert_eq!(
+        shown_entries(&app).await,
+        ["*row:w", "▾ #parked", "row:idea", "▸ merged"]
+    );
+}

@@ -22,9 +22,30 @@ pub fn hidden_group_line(
     nerd_fonts: bool,
     theme: &Theme,
 ) -> Line<'static> {
-    let lc = g.rule.lifecycle();
-    let fold = if g.expanded { '▾' } else { '▸' };
-    let text = if g.expanded {
+    group_line(
+        &g.rule,
+        g.expanded,
+        g.workspaces.len(),
+        repo_prefix,
+        nerd_fonts,
+        theme,
+    )
+}
+
+/// The line for `count` workspaces hidden by `rule`; see `hidden_group_line`.
+/// The remote workspace list draws its groups with this too, so a host's
+/// groups look the same browsed from another machine.
+pub fn group_line(
+    rule: &HideRule,
+    expanded: bool,
+    count: usize,
+    repo_prefix: Option<&str>,
+    nerd_fonts: bool,
+    theme: &Theme,
+) -> Line<'static> {
+    let lc = rule.lifecycle();
+    let fold = if expanded { '▾' } else { '▸' };
+    let text = if expanded {
         Style::default()
     } else {
         theme.dim_style()
@@ -41,7 +62,7 @@ pub fn hidden_group_line(
         ));
     }
     spans.push(Span::styled(
-        format!("{}  ·  {} hidden", g.rule.label(), g.workspaces.len()),
+        format!("{}  ·  {count} hidden", rule.label()),
         text,
     ));
     Line::from(spans)

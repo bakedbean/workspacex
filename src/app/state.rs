@@ -154,6 +154,7 @@ impl App {
             next_archive_gen: 0,
             pending_archive_gen: None,
             remote_list: None,
+            remote_expanded: Default::default(),
             remote: None,
             remote_target: None,
             remote_tag_writes: None,
@@ -669,6 +670,8 @@ pub struct App {
     /// fetch has completed. Consumed by `Modal::RemoteWorkspaceList`
     /// rendering.
     pub remote_list: Option<RemoteList>,
+    /// Hidden groups expanded in remote lists. See `RemoteExpanded`.
+    pub remote_expanded: crate::app::RemoteExpanded,
     /// The live ssh-attach session while in `View::AttachedRemote`, else None.
     /// The child is a local `ssh -t … tmux attach` client; its `tmux_session`
     /// is deliberately None so `kill()`/`Drop` sever only that client, never

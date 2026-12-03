@@ -167,6 +167,8 @@ pub(crate) struct RemoteRow<'a> {
     /// The workspace's tags (see `SharedWorkspaceRecord::tags`), drawn dim
     /// after the branch name when there's room.
     pub tags: &'a [String],
+    /// The hidden group the row is listed under, when it is in one.
+    pub group: Option<crate::data::hide_rules::HideRule>,
 }
 
 impl RemoteRow<'_> {
@@ -176,17 +178,156 @@ impl RemoteRow<'_> {
     }
 }
 
-/// Flatten `list.records` into rows: first one live row per attachable agent
+/// Which hidden groups are expanded in remote lists, by host: `(ssh
+/// destination, repo, rule token)`. Lives on `App` rather than the listing,
+/// so a group stays open across a refresh and a reopen, until wsx restarts —
+/// as on the dashboard.
+pub type RemoteExpanded = std::collections::HashSet<(String, String, String)>;
+
+/// A group of a repo's workspaces that its hide rule keeps off the host's
+/// dashboard, drawn as one `▸ merged  ·  2 hidden` row like the dashboard's.
+pub(crate) struct RemoteGroup<'a> {
+    pub repo: &'a str,
+    pub rule: crate::data::hide_rules::HideRule,
+    /// Workspaces in the group (not rows: a workspace can have several).
+    pub count: usize,
+    pub expanded: bool,
+}
+
+/// One line of the remote list, laid out like the dashboard: a header per
+/// repo in the host's repo order, its shown rows, then a row per hidden
+/// group, each followed by its rows when expanded.
+pub(crate) enum RemoteItem<'a> {
+    Repo(&'a str),
+    Group(RemoteGroup<'a>),
+    Row(RemoteRow<'a>),
+}
+
+impl<'a> RemoteItem<'a> {
+    pub(crate) fn row(&self) -> Option<&RemoteRow<'a>> {
+        match self {
+            RemoteItem::Row(r) => Some(r),
+            _ => None,
+        }
+    }
+
+    /// The repo the item belongs to.
+    pub(crate) fn repo(&self) -> &'a str {
+        match self {
+            RemoteItem::Repo(repo) => repo,
+            RemoteItem::Group(g) => g.repo,
+            RemoteItem::Row(r) => r.repo,
+        }
+    }
+}
+
+/// Every line of the list. See `RemoteItem`.
+///
+/// Within a repo (or group), rows are one live row per attachable agent
 /// (`alive` AND carrying a `tmux_session` — the predicate `Enter` needs to
 /// build a `RemoteTarget`), in record/agent order; then, when the host
 /// `can_share`, one dormant row per workspace with no live agent at all.
 /// An older host lists only shared workspaces and can't share more, so its
 /// dead sessions are hidden rather than listed as rows that could only
-/// answer Enter with "no live session to attach to".
+/// answer Enter with "no live session to attach to"; a repo left with
+/// nothing to show is left out. A record whose `hidden` token this wsx
+/// doesn't know is shown.
+pub(crate) fn remote_items<'a>(
+    list: &'a RemoteList,
+    expanded: &RemoteExpanded,
+) -> Vec<RemoteItem<'a>> {
+    items_with(list, |repo, rule| {
+        expanded.contains(&(
+            list.dest.clone(),
+            repo.to_string(),
+            rule.token().into_owned(),
+        ))
+    })
+}
+
+/// `remote_items`, with `open(repo, rule)` saying which groups are expanded.
+fn items_with<'a>(
+    list: &'a RemoteList,
+    open: impl Fn(&str, &crate::data::hide_rules::HideRule) -> bool,
+) -> Vec<RemoteItem<'a>> {
+    use crate::data::hide_rules::HideRule;
+    let mut repos: Vec<&str> = Vec::new();
+    for rec in &list.records {
+        if !repos.contains(&rec.repo.as_str()) {
+            repos.push(&rec.repo);
+        }
+    }
+    let mut items = Vec::new();
+    for repo in repos {
+        let mut shown = Vec::new();
+        let mut groups: std::collections::BTreeMap<HideRule, Vec<_>> = Default::default();
+        for rec in list.records.iter().filter(|r| r.repo == repo) {
+            match rec.hidden.as_deref().and_then(HideRule::from_token) {
+                Some(rule) => groups.entry(rule).or_default().push(rec),
+                None => shown.push(rec),
+            }
+        }
+        let rows = record_rows(list, &shown, None);
+        if rows.is_empty() && groups.is_empty() {
+            continue;
+        }
+        items.push(RemoteItem::Repo(repo));
+        items.extend(rows.into_iter().map(RemoteItem::Row));
+        for (rule, recs) in groups {
+            let open = open(repo, &rule);
+            let rows = if open {
+                record_rows(list, &recs, Some(&rule))
+            } else {
+                Vec::new()
+            };
+            items.push(RemoteItem::Group(RemoteGroup {
+                repo,
+                rule,
+                count: recs.len(),
+                expanded: open,
+            }));
+            items.extend(rows.into_iter().map(RemoteItem::Row));
+        }
+    }
+    items
+}
+
+/// The items the cursor can land on — every one but the repo headers. This
+/// is what `Modal::RemoteWorkspaceList`'s `selected` indexes, for both its
+/// key handler and its renderer, so the row drawn selected is always the
+/// one `Enter` acts on.
+pub(crate) fn remote_entries<'a>(
+    list: &'a RemoteList,
+    expanded: &RemoteExpanded,
+) -> Vec<RemoteItem<'a>> {
+    remote_items(list, expanded)
+        .into_iter()
+        .filter(|i| !matches!(i, RemoteItem::Repo(_)))
+        .collect()
+}
+
+/// Every row, in or out of a group. The renderer sizes its columns on
+/// these, so they hold still as groups open and fold.
 pub(crate) fn remote_rows(list: &RemoteList) -> Vec<RemoteRow<'_>> {
+    items_with(list, |_, _| true)
+        .into_iter()
+        .filter_map(|e| match e {
+            RemoteItem::Row(r) => Some(r),
+            _ => None,
+        })
+        .collect()
+}
+
+/// The rows of `recs`: live agents first, then (when the host can share)
+/// one dormant row per workspace without one. See `remote_items`.
+fn record_rows<'a>(
+    list: &RemoteList,
+    recs: &[&'a crate::commands::shared::SharedWorkspaceRecord],
+    group: Option<&crate::data::hide_rules::HideRule>,
+) -> Vec<RemoteRow<'a>> {
     let mut live = Vec::new();
     let mut dormant = Vec::new();
-    for rec in &list.records {
+    for &rec in recs {
         let row = |label, tmux_session, alive| RemoteRow {
             workspace: &rec.workspace,
             repo: &rec.repo,
@@ -198,6 +339,7 @@ pub(crate) fn remote_rows(list: &RemoteList) -> Vec<RemoteRow<'_>> {
             lifecycle: rec.lifecycle,
             pr_number: rec.pr_number,
             tags: &rec.tags,
+            group: group.cloned(),
         };
         let before = live.len();
         for agent in &rec.agents {
@@ -371,6 +513,111 @@ mod remote_rows_tests {
         assert!(rows[1].attach_session().is_none() && !rows[1].shared);
         // A dead session name is not something to attach to.
         assert!(rows[2].attach_session().is_none() && rows[2].shared);
+    }
+
+    fn in_repo(repo: &str, ws: &str, hidden: Option<&str>) -> SharedWorkspaceRecord {
+        let mut r = rec(ws, true, vec![agent(Some(&format!("wsx-{ws}")), true)]);
+        r.repo = repo.into();
+        r.hidden = hidden.map(Into::into);
+        r
+    }
+
+    /// `items` as short strings: `repo:a`, `row:one`, `▸ #parked 1`.
+    fn describe(items: &[RemoteItem]) -> Vec<String> {
+        items
+            .iter()
+            .map(|i| match i {
+                RemoteItem::Repo(r) => format!("repo:{r}"),
+                RemoteItem::Group(g) => format!(
+                    "{} {} {}",
+                    if g.expanded { "▾" } else { "▸" },
+                    g.rule.label(),
+                    g.count
+                ),
+                RemoteItem::Row(r) => format!("row:{}", r.workspace),
+            })
+            .collect()
+    }
+
+    fn grouped_list() -> RemoteList {
+        RemoteList {
+            host_name: "mini".into(),
+            dest: "d".into(),
+            can_share: true,
+            records: vec![
+                in_repo("a", "one", None),
+                in_repo("b", "two", None),
+                in_repo("a", "merged", Some("pr:merged")),
+                in_repo("a", "parked", Some("tag:parked")),
+                in_repo("a", "three", None),
+                // A rule this wsx doesn't know: shown, not dropped.
+                in_repo("a", "odd", Some("idle:14d")),
+                in_repo("a", "merged-too", Some("pr:merged")),
+            ],
+        }
+    }
+
+    #[test]
+    fn remote_items_lay_out_repos_in_host_order_with_hidden_groups_last() {
+        let list = grouped_list();
+        let items = remote_items(&list, &RemoteExpanded::new());
+        assert_eq!(
+            describe(&items),
+            [
+                "repo:a",
+                "row:one",
+                "row:three",
+                "row:odd",
+                // Tag groups before PR ones, as the dashboard orders rules.
+                "▸ #parked 1",
+                "▸ merged 2",
+                "repo:b",
+                "row:two",
+            ]
+        );
+        // Headers aren't selectable; everything else is.
+        let entries = remote_entries(&list, &RemoteExpanded::new());
+        assert_eq!(entries.len(), items.len() - 2);
+        assert!(entries.iter().all(|e| !matches!(e, RemoteItem::Repo(_))));
+    }
+
+    #[test]
+    fn an_expanded_group_lists_its_rows_after_it() {
+        let list = grouped_list();
+        let open: RemoteExpanded = [("d".into(), "a".into(), "pr:merged".into())].into();
+        let items = remote_items(&list, &open);
+        assert_eq!(
+            describe(&items)[4..8],
+            ["▸ #parked 1", "▾ merged 2", "row:merged", "row:merged-too"]
+        );
+        let RemoteItem::Row(row) = &items[6] else {
+            unreachable!()
+        };
+        assert_eq!(
+            row.group.as_ref().map(|r| r.token()),
+            Some("pr:merged".into())
+        );
+        // The same group on another host stays folded.
+        let elsewhere: RemoteExpanded = [("x".into(), "a".into(), "pr:merged".into())].into();
+        assert!(describe(&remote_items(&list, &elsewhere)).contains(&"▸ merged 2".into()));
+        // Every row, open or folded, for sizing columns.
+        assert_eq!(remote_rows(&list).len(), list.records.len());
+    }
+
+    #[test]
+    fn a_repo_with_nothing_to_show_is_left_out() {
+        let mut dead = rec("gone", true, vec![agent(Some("wsx-gone"), false)]);
+        dead.repo = "b".into();
+        let list = RemoteList {
+            host_name: "mini".into(),
+            dest: "d".into(),
+            can_share: false,
+            records: vec![in_repo("a", "one", None), dead],
+        };
+        assert_eq!(
+            describe(&remote_items(&list, &RemoteExpanded::new())),
+            ["repo:a", "row:one"]
+        );
     }
 
     #[test]
@@ -710,9 +957,17 @@ pub(crate) async fn reconcile_remote_create(
                 None => notice.push_str(". [enter] attaches"),
             }
             adopt(list, created.record);
-            let selected = remote_rows(list)
-                .iter()
-                .position(|r| r.repo == repo && r.workspace == workspace)
+            let app: &App = &g;
+            let selected = app
+                .remote_list
+                .as_ref()
+                .map(|list| remote_entries(list, &app.remote_expanded))
+                .and_then(|entries| {
+                    entries.iter().position(|e| {
+                        e.row()
+                            .is_some_and(|r| r.repo == repo && r.workspace == workspace)
+                    })
+                })
                 .unwrap_or(0);
             g.modal = Some(crate::ui::modal::Modal::RemoteWorkspaceList {
                 selected,

@@ -97,6 +97,7 @@ pub(super) fn draw_modal(f: &mut ratatui::Frame, app: &mut App, area: ratatui::l
                     f,
                     area,
                     list,
+                    &app.remote_expanded,
                     *selected,
                     notice.as_deref(),
                     &app.theme,

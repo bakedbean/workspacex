@@ -81,7 +81,7 @@ Lists tmux-shared workspaces as tab-separated `repo  slug  session  alive` rows,
 | Flag | Effect |
 | --- | --- |
 | `--all` | Also list every ready workspace that isn't shared. |
-| `--json` | Print records with each workspace's PR status. Needs `gh` for the PR status. |
+| `--json` | Print records with each workspace's PR status, and the hide rule that hides it on this host's dashboard, if any. Needs `gh` for the PR status. |
 
 ## wsx setup install-skill
 

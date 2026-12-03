@@ -284,8 +284,9 @@ async fn tail_instance_events(
         evt.last_assistant_text = Some(text);
     }
     if evt.first_user_text.is_none() {
+        // Every agent's opening prompt lands here, so normalise it once.
         if let Some(t) = first_user_text {
-            evt.first_user_text = Some(t);
+            evt.first_user_text = Some(crate::activity::prompt_text::strip_pasted_content(&t));
         }
     }
     evt.tool_use_counts.read = evt
@@ -457,6 +458,27 @@ mod instance_event_tests {
         terminal
             .draw(|frame| crate::app::render::draw_for_test(frame, app))
             .unwrap();
+    }
+
+    /// A prompt wsx delivers as a bracketed paste reaches the dashboard
+    /// without Claude Code's `<pasted_content>` wrapper, whatever the agent.
+    #[tokio::test]
+    async fn first_user_text_drops_the_pasted_content_wrapper() {
+        let dir = tempfile::TempDir::new().unwrap();
+        let (app, ws, _, _, primary_file, _) = setup(dir.path());
+        let wrapped = "\n\n<pasted_content id=\"6022\">\nReview PR #41\n\nThen report back.\n</pasted_content id=\"6022\">\n";
+        let transcript = TRANSCRIPT.replace(
+            "Run the bash command 'echo hello from omp' and then tell me what it printed.",
+            serde_json::to_string(wrapped).unwrap().trim_matches('\"'),
+        );
+        assert_ne!(transcript, TRANSCRIPT);
+        std::fs::write(&primary_file, transcript).unwrap();
+        tail_workspace_events(app.clone(), ws, dir.path().into(), AgentKind::Omp).await;
+        let g = app.lock().await;
+        assert_eq!(
+            g.workspace_events[&ws].first_user_text.as_deref(),
+            Some("Review PR #41\n\nThen report back.")
+        );
     }
 
     /// Subagents are gathered from every Claude session in the workspace —

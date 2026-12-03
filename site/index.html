@@ -99,6 +99,7 @@
         <div class="nav-links">
           <a href="#how">Quickstart</a>
           <a href="#features">Features</a>
+          <a href="#modules">Modules</a>
           <a href="docs/" target="_blank" rel="noopener">Docs</a>
           <a
             class="btn btn-ghost"
@@ -176,7 +177,7 @@
               src="assets/dashboard-hero.png"
               width="2728"
               height="1196"
-              alt="The wsx dashboard with three repos and nine workspaces: agents thinking, one waiting on a question, per-workspace diff counts, workspace tags after each branch name, parked workspaces folded into dimmed hidden-group rows, goal/state/next recaps inline, and the selected workspace's session summary, recent chat and recent files in the detail bar."
+              alt="The wsx dashboard in the starship bar theme: a powerline header tallying one question, two thinking and six complete across three repos; agents thinking, one asking a question, one waiting; per-workspace diff counts, workspace tags after each branch name, parked workspaces folded into #parked hidden-group rows, goal/state/next recaps inline, and the selected workspace's session summary, recent chat and recent files in the detail bar."
               loading="eager"
               decoding="async"
             />
@@ -184,87 +185,70 @@
           <figcaption>
             three repos · nine live workspaces · Claude and Codex sharing one of
             them · tags on the rows, parked work folded into
-            <span class="accent">#parked</span> groups · every row is a real
-            agent session
+            <span class="accent">#parked</span> groups · starship-style
+            powerline bars, every segment
+            <a href="docs/configuration/themes.html" target="_blank" rel="noopener">configurable</a>
           </figcaption>
         </figure>
 
-        <!-- bar-theme thumbnails: the same two views in a starship-style theme; click opens the full still in a lightbox -->
+        <!-- more views: click opens the full still in the lightbox -->
         <div class="thumbs reveal" data-d="3">
-          <p class="thumbs-label">
-            starship style themes are also available with
-            configurable segments via config.toml, showing a custom "orange" theme ·
-            <a
-              href="docs/configuration/themes.html"
-              target="_blank"
-              rel="noopener"
-              >themes</a
-            >
-          </p>
+          <p class="thumbs-label">more of the dashboard · click to enlarge</p>
           <div class="thumb-row">
             <button
               class="thumb term"
               type="button"
-              data-full="assets/dashboard-hero-orange.png"
-              data-full-webp="assets/dashboard-hero-orange.webp"
-              data-caption="dashboard · orange bar theme over the jellybeans palette · fleet token, alert and dirty-tree counts along the footer"
+              data-full="assets/dashboard-focus.png"
+              data-full-webp="assets/dashboard-focus.webp"
+              data-caption="repo focus view · f shows one repo in detail · workspaces sectioned by PR state, each with its agents, model, context, tags and commits"
             >
               <picture>
-                <source
-                  srcset="assets/dashboard-hero-orange.webp"
-                  type="image/webp"
-                />
+                <source srcset="assets/dashboard-focus.webp" type="image/webp" />
                 <img
-                  src="assets/dashboard-hero-orange.png"
+                  src="assets/dashboard-focus.png"
                   width="2728"
                   height="1196"
-                  alt="The same dashboard in the orange bar theme: powerline header and footer, Claude and Codex both on one workspace, per-workspace diff counts and recaps, and fleet-wide token, alert and dirty-tree counts along the bottom. Opens full size."
+                  alt="The repo focus view on toy-api: workspaces under a No PR section, each with its done status, commits ahead of main, a diff bar and line counts, its next step, and the Claude and Codex agents working in it. Opens full size."
                   loading="lazy"
                   decoding="async"
                 />
               </picture>
-              <span class="thumb-cap">dashboard · orange bar theme</span>
+              <span class="thumb-cap">repo focus view</span>
             </button>
             <button
               class="thumb term"
               type="button"
-              data-full="assets/agent-chat-orange.png"
-              data-full-webp="assets/agent-chat-orange.webp"
-              data-caption="attached view · orange bar theme · the workspace on an orange block, the other workspaces that need you folding into the bar, each agent under its own icon"
+              data-full="assets/dashboard-diff.png"
+              data-full-webp="assets/dashboard-diff.webp"
+              data-caption="diff viewer · opened from the side panel&#39;s Files tab · [ and ] step through the branch&#39;s files, with a minimap of the whole diff"
             >
               <picture>
-                <source
-                  srcset="assets/agent-chat-orange.webp"
-                  type="image/webp"
-                />
+                <source srcset="assets/dashboard-diff.webp" type="image/webp" />
                 <img
-                  src="assets/agent-chat-orange.png"
-                  width="2738"
+                  src="assets/dashboard-diff.png"
+                  width="2728"
                   height="1196"
-                  alt="The attached view in the orange bar theme: the workspace name on an orange block, the other workspaces needing attention beside it, a [message from codex] commit report in Claude's chat, and the agents row with Claude and Codex under their own icons. Opens full size."
+                  alt="The diff viewer on src/auth.py: the f-string SQL query removed in red and a parameterized query added in green, with a minimap of the file&#39;s changes down the right. Opens full size."
                   loading="lazy"
                   decoding="async"
                 />
               </picture>
-              <span class="thumb-cap">attached view · orange bar theme</span>
+              <span class="thumb-cap">side panel · diff viewer</span>
             </button>
             <button
               class="thumb term"
               type="button"
-              data-full="assets/dashboard-drawer-orange.png"
-              data-full-webp="assets/dashboard-drawer-orange.webp"
-              data-caption="bottom drawer · F opens toy-api's hide rules under the dashboard · tags with their counts above the PR states · modals, panels and the ^x menu all open here"
+              data-full="assets/dashboard-drawer.png"
+              data-full-webp="assets/dashboard-drawer.webp"
+              data-caption="bottom drawer · F opens toy-api&#39;s hide rules under the dashboard · tags with their counts above the PR states · modals, panels and the ^x menu all open here"
             >
               <picture>
-                <source
-                  srcset="assets/dashboard-drawer-orange.webp"
-                  type="image/webp"
-                />
+                <source srcset="assets/dashboard-drawer.webp" type="image/webp" />
                 <img
-                  src="assets/dashboard-drawer-orange.png"
+                  src="assets/dashboard-drawer.png"
                   width="2728"
                   height="1196"
-                  alt="The dashboard with the hide-workspaces picker open in a full-width bottom drawer: toy-api's workspace tags with how many workspaces carry each, then the PR states, with the tagged rules checked. Opens full size."
+                  alt="The dashboard with the hide-workspaces picker open in a full-width bottom drawer: toy-api&#39;s workspace tags with how many workspaces carry each, then the PR states, with the tagged rules checked. Opens full size."
                   loading="lazy"
                   decoding="async"
                 />
@@ -333,9 +317,26 @@
             ><span class="name">one scannable view</span>
             <p class="desc">
               Original prompt, latest agent update, git diff and workspace
-              details, sorted so questions and stalls surface first. Tag
-              workspaces and hide them by tag or PR state; they fold into one
-              row you can open in place.
+              details, sorted so questions and stalls surface first. A side
+              panel and diff viewer for every branch. Tag workspaces and hide
+              them by tag or PR state; they fold into one row you can open in
+              place.
+            </p>
+          </li>
+          <li class="prop reveal">
+            <span class="g g-violet mono">▦</span
+            ><span class="name">lua modules</span>
+            <p class="desc">
+              Write detail bar widgets in a few lines of Lua. Modules can be
+              interactive: pick a line, press Enter, start a workspace.
+            </p>
+          </li>
+          <li class="prop reveal">
+            <span class="g g-blue mono">▥</span
+            ><span class="name">your own dashboard</span>
+            <p class="desc">
+              Press <span class="mono">b</span> to arrange modules into rows and
+              columns, globally or per repo, and drag the edges to resize.
             </p>
           </li>
           <li class="prop reveal">
@@ -385,6 +386,117 @@
       </div>
     </section>
 
+    <hr class="divider" />
+    <!-- ── modules ─────────────────────────────────────────────────────────── -->
+    <section id="modules">
+      <div class="wrap">
+        <div class="sec-head reveal">
+          <h2 class="mono"><span class="pfx">$ </span>wsx --modules</h2>
+          <span class="rule"></span>
+          <p class="note">built-in and user-defined widgets for the detail bar</p>
+        </div>
+        <figure class="still term reveal">
+          <picture>
+            <source srcset="assets/modules-widgets.webp" type="image/webp" />
+            <img
+              src="assets/modules-widgets.png"
+              width="3272"
+              height="1632"
+              alt="The dashboard with a two-row detail bar of widgets: session summary, recent chat and an unreviewed-PRs module listing four pull requests with author, file count, lines added and removed and age, one of them highlighted; below, a git module with commits ahead of main and a commit-size bar, a changed-files module with per-file line counts, and a TODOs module counting TODO comments per file."
+              loading="lazy"
+              decoding="async"
+            />
+          </picture>
+          <figcaption>
+            two rows of widgets · <span class="accent">session_summary</span>
+            <span class="accent">recent_chat</span>
+            <span class="accent">git</span>
+            <span class="accent">changed_files</span> are built in ·
+            <span class="accent">todos</span> and
+            <span class="accent">unreviewed_prs</span> are Lua files · Tab into
+            a module, pick a PR, Enter starts its review workspace
+          </figcaption>
+        </figure>
+        <div class="mod-grid">
+          <div class="reveal">
+            <button
+              class="thumb term"
+              type="button"
+              data-full="assets/modules-editor.png"
+              data-full-webp="assets/modules-editor.webp"
+              data-caption="layout editor · b opens it under the dashboard · built-in and Lua modules in one menu, each marked with the container it sits in · rows, columns and per-repo layouts, saved as you go"
+            >
+              <picture>
+                <source srcset="assets/modules-editor.webp" type="image/webp" />
+                <img
+                  src="assets/modules-editor.png"
+                  width="3272"
+                  height="1632"
+                  alt="The detail bar layout editor open under the dashboard, listing every module with a description: the built-ins and the TODOs and unreviewed-PRs Lua modules, each marked with the row and container it sits in. Opens full size."
+                  loading="lazy"
+                  decoding="async"
+                />
+              </picture>
+              <span class="thumb-cap">b · the layout editor</span>
+            </button>
+          </div>
+          <div class="mod-code reveal" data-d="1">
+<pre class="lua" aria-label="A wsx detail bar module in Lua"><code><span class="t-c">-- ~/.config/wsx/modules/branch_age.lua</span>
+<span class="t-k">return</span> {
+  title = <span class="t-s">"BRANCH AGE"</span>,
+  interval = <span class="t-n">60</span>,
+  render = <span class="t-k">function</span>(ctx, width)
+    <span class="t-k">local</span> first = ctx.commits[#ctx.commits]
+    <span class="t-k">if not</span> first <span class="t-k">then</span>
+      <span class="t-k">return</span> { { { <span class="t-s">"no commits yet"</span>, <span class="t-s">"dim"</span> } } }
+    <span class="t-k">end</span>
+    <span class="t-k">local</span> r = wsx.exec({ <span class="t-s">"git"</span>, <span class="t-s">"log"</span>, <span class="t-s">"-1"</span>,
+      <span class="t-s">"--format=%cr"</span>, first.hash })
+    <span class="t-k">return</span> {
+      { <span class="t-s">"started "</span>, { r.stdout:gsub(<span class="t-s">"\n"</span>, <span class="t-s">""</span>), <span class="t-s">"ok bold"</span> } },
+      { { first.subject, <span class="t-s">"dim"</span> } },
+    }
+  <span class="t-k">end</span>,
+}</code></pre>
+            <p class="hero-note">
+              Drop a file in <span class="accent">~/.config/wsx/modules</span>
+              and it shows up in the <span class="mono">b</span> menu. Add
+              <span class="mono">actions</span> to make it interactive. See
+              <a href="docs/dashboard/custom-modules.html" target="_blank" rel="noopener">custom modules</a>,
+              or install ready-made ones from
+              <a href="https://github.com/bakedbean/wsx-lua-modules" target="_blank" rel="noopener">wsx-lua-modules</a>.
+            </p>
+          </div>
+        </div>
+        <div class="casts casts-one reveal">
+          <div>
+            <div class="term">
+              <div class="cast-media">
+                <video
+                  controls
+                  muted
+                  loop
+                  playsinline
+                  preload="metadata"
+                  data-src="assets/03-modules.mp4"
+                ></video>
+                <div class="cast-ph">
+                  <span class="play"
+                    ><svg viewBox="0 0 24 24" fill="currentColor">
+                      <path d="M8 5v14l11-7z" /></svg
+                  ></span>
+                  <span>screencast coming soon</span>
+                </div>
+              </div>
+            </div>
+            <span class="cast-cap"
+              ><span class="n">03</span> · pick a PR in a module, start a review
+              workspace, rearrange the bar</span
+            >
+          </div>
+        </div>
+      </div>
+    </section>
     <hr class="divider" />
 
     <!-- ── quickstart ──────────────────────────────────────────────────────── -->
@@ -582,6 +694,7 @@
             <h4>Product</h4>
             <a href="#how">Quickstart</a>
             <a href="#features">Features</a>
+            <a href="#modules">Modules</a>
             <a href="#see">Screencasts</a>
           </div>
           <div class="foot-col">

@@ -35,6 +35,7 @@ a:hover{color:var(--accent)}
 .btn-ghost{background:transparent}
 /* phones: the nav has no room for four links plus the Star button; GitHub is still one tap away in the hero and footer */
 @media (max-width:600px){.nav-inner{gap:14px}.nav-links{gap:2px}.nav-links a{font-size:13px;padding:8px 7px}.nav-links .btn-ghost{display:none}}
+@media (max-width:460px){.nav-links a[href="#modules"]{display:none}}
 @media (max-width:380px){.nav-links a[href="#how"]{display:none}}
 
 /* ── hero ─────────────────────────────────────────────────────────────── */
@@ -152,3 +153,10 @@ footer{border-top:1px solid var(--rule);padding:48px 0 56px}
 .reveal[data-d="2"]{transition-delay:.12s}
 .reveal[data-d="3"]{transition-delay:.18s}
 @media (prefers-reduced-motion:reduce){.reveal{opacity:1;transform:none;transition:none}}
+/* #modules: the editor still beside a module's source; one wide cast below */
+.mod-grid{display:grid;grid-template-columns:minmax(0,1fr) minmax(0,1fr);gap:20px;margin:20px 0}
+@media (max-width:860px){.mod-grid{grid-template-columns:minmax(0,1fr)}}
+.mod-code .hero-note a{color:var(--accent);text-decoration:underline;text-underline-offset:3px;text-decoration-color:color-mix(in srgb,var(--accent) 45%,transparent)}
+pre.lua{margin:0;padding:14px 16px;background:var(--bg-1);border:1px solid var(--rule);border-radius:6px;overflow-x:auto;font-family:var(--mono);font-size:13px;line-height:1.6;color:var(--fg-dim)}
+pre.lua .t-c{color:var(--fg-muted)}pre.lua .t-k{color:var(--c-thinking)}pre.lua .t-s{color:var(--c-complete)}pre.lua .t-n{color:var(--c-question)}
+.casts-one{grid-template-columns:minmax(0,1fr)}

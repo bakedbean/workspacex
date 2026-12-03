@@ -331,20 +331,28 @@ pub async fn enrich_with_pr_status(records: &mut [SharedWorkspaceRecord]) {
 /// Run after `enrich_with_pr_status`: PR rules test `lifecycle`, and an
 /// unknown one hides nothing, as on the dashboard. Whether the workspace is
 /// in progress — which spares it `pr:none` — is what the host's dashboard
-/// last recorded; one it never recorded counts as in progress, so `pr:none`
-/// hides it only once a dashboard has seen it idle.
+/// last recorded; one it never recorded (or a dashboard that quit and
+/// cleared its record) counts as in progress, so `pr:none` hides it only
+/// while a dashboard sees it idle. What this listing can see for itself
+/// overrides an idle record: a live agent session, or a workspace created
+/// within `NO_PR_RECENT_DAYS`.
 pub fn apply_hide_rules(store: &Store, records: &mut [SharedWorkspaceRecord]) -> Result<()> {
     use crate::data::hide_rules::HideSubject;
     use std::collections::HashMap;
     let in_progress = store.workspace_hide_in_progress()?;
     // Keyed by worktree path, the one field unique across every repo.
+    // `worktree_path` is UNIQUE in the store, so two workspaces could share a
+    // key only if two non-UTF-8 paths decoded to the same lossy string.
     let mut facts: HashMap<String, (crate::data::hide_rules::HideRules, bool)> = HashMap::new();
+    let recent_ms = crate::data::hide_rules::NO_PR_RECENT_DAYS as i64 * 86_400_000;
+    let now_ms = crate::util::time::now_ms();
     for r in crate::data::repo::list(store)? {
         if r.hide_rules.is_empty() {
             continue;
         }
         for w in store.workspaces(r.id)? {
-            let busy = in_progress.get(&w.id).copied().unwrap_or(true);
+            let fresh = w.created_at > 0 && now_ms - w.created_at < recent_ms;
+            let busy = fresh || in_progress.get(&w.id).copied().unwrap_or(true);
             facts.insert(
                 w.worktree_path.to_string_lossy().into_owned(),
                 (r.hide_rules.clone(), busy),
@@ -353,9 +361,10 @@ pub fn apply_hide_rules(store: &Store, records: &mut [SharedWorkspaceRecord]) ->
     }
     for rec in records {
         rec.hidden = facts.get(&rec.worktree_path).and_then(|(rules, busy)| {
+            let live = rec.agents.iter().any(|a| a.alive);
             let subject = HideSubject {
                 lifecycle: rec.lifecycle,
-                work_in_progress: *busy,
+                work_in_progress: *busy || live,
                 tags: rec
                     .tags
                     .iter()
@@ -870,6 +879,20 @@ mod tests {
         // An unknown PR status hides nothing, as on the dashboard.
         assert_eq!(hidden(&records(&store, None, &[]), "w"), None);
 
+        // A workspace created within the last few days counts as in
+        // progress whatever the dashboard recorded.
+        store
+            .set_workspace_hide_in_progress(direct.id, false)
+            .unwrap();
+        assert_eq!(hidden(&records(&store, Some(NoPr), &[]), "direct"), None);
+        let old_ms = crate::util::time::now_ms()
+            - (crate::data::hide_rules::NO_PR_RECENT_DAYS as i64 + 1) * 86_400_000;
+        store
+            .conn()
+            .execute("UPDATE workspaces SET created_at = ?1", [old_ms])
+            .unwrap();
+        store.clear_workspace_hide_in_progress().unwrap();
+
         // `pr:none` spares a workspace no dashboard has recorded as idle...
         assert_eq!(hidden(&records(&store, Some(NoPr), &[]), "direct"), None);
         // ...and hides it once the dashboard has.
@@ -881,6 +904,26 @@ mod tests {
         store
             .set_workspace_hide_in_progress(direct.id, true)
             .unwrap();
+        assert_eq!(hidden(&records(&store, Some(NoPr), &[]), "direct"), None);
+
+        // A live agent session overrides an idle record: the agent may have
+        // started after the dashboard last looked.
+        for ws in store.workspaces(repo.id).unwrap() {
+            store.set_workspace_hide_in_progress(ws.id, false).unwrap();
+        }
+        let mut live = shared_list_records(&store, true, |_| true).unwrap();
+        for rec in &mut live {
+            rec.lifecycle = Some(NoPr);
+        }
+        apply_hide_rules(&store, &mut live).unwrap();
+        let w = live.iter().find(|r| r.workspace == "w").unwrap();
+        assert!(w.agents.iter().any(|a| a.alive));
+        assert_eq!(w.hidden, None, "the live agent keeps it shown");
+        let direct_rec = live.iter().find(|r| r.workspace == "direct").unwrap();
+        assert_eq!(direct_rec.hidden.as_deref(), Some("pr:none"));
+
+        // A dashboard that quit cleared its record: shown again.
+        store.clear_workspace_hide_in_progress().unwrap();
         assert_eq!(hidden(&records(&store, Some(NoPr), &[]), "direct"), None);
 
         // A tag rule wins over a PR rule, and hides work in progress.

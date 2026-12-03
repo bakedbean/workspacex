@@ -393,6 +393,16 @@ impl Store {
         Ok(())
     }
 
+    /// Forget every recorded `hide_in_progress`, for a dashboard shutting
+    /// down: with nobody watching, the snapshot would only go stale.
+    pub fn clear_workspace_hide_in_progress(&self) -> Result<()> {
+        self.conn.execute(
+            "UPDATE workspaces SET hide_in_progress = NULL WHERE hide_in_progress IS NOT NULL",
+            [],
+        )?;
+        Ok(())
+    }
+
     /// Each workspace's last recorded `hide_in_progress`; workspaces the
     /// dashboard never recorded are absent.
     pub fn workspace_hide_in_progress(&self) -> Result<HashMap<WorkspaceId, bool>> {
@@ -967,6 +977,36 @@ mod tests {
             )
             .unwrap();
         assert_eq!(n, 1, "hide_rules column must exist exactly once");
+    }
+
+    #[test]
+    fn migrate_v35_adds_hide_in_progress_to_a_v34_store() {
+        let store = Store::open_in_memory().unwrap();
+        let repo = store.add_repo(Path::new("/some/repo"), "demo", "").unwrap();
+        let ws = store
+            .insert_workspace(&NewWorkspace {
+                repo_id: repo,
+                name: "w",
+                branch: "demo/w",
+                worktree_path: Path::new("/some/repo/w"),
+                yolo: false,
+                agent: AgentKind::Claude,
+                shared: false,
+            })
+            .unwrap();
+        store
+            .conn()
+            .execute("ALTER TABLE workspaces DROP COLUMN hide_in_progress", [])
+            .unwrap();
+        store.remigrate_from(34).unwrap();
+        assert!(store.workspace_hide_in_progress().unwrap().is_empty());
+        store.set_workspace_hide_in_progress(ws, false).unwrap();
+        assert_eq!(
+            store.workspace_hide_in_progress().unwrap().get(&ws),
+            Some(&false)
+        );
+        store.clear_workspace_hide_in_progress().unwrap();
+        assert!(store.workspace_hide_in_progress().unwrap().is_empty());
     }
 
     #[test]

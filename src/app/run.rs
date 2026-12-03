@@ -427,6 +427,11 @@ pub async fn run<B: Backend<Error = std::io::Error> + std::io::Write>(
             }
         }
     }
+    // With no dashboard watching, what it recorded goes stale: drop it, so
+    // `shared list` falls back to treating every workspace as in progress.
+    if let Err(e) = app.lock().await.store.clear_workspace_hide_in_progress() {
+        tracing::warn!(error = %e, "failed to clear hide_in_progress");
+    }
     Ok(())
 }
 

@@ -162,6 +162,7 @@ impl App {
             // Look once on the first tick: a request queued before this
             // dashboard started produces no later commit to wake the drain.
             share_drain_pending: true,
+            hide_in_progress_recorded: std::collections::HashMap::new(),
             chip_rects: Vec::new(),
             tag_chip_rects: Vec::new(),
             tags_manager_rect: None,
@@ -687,6 +688,9 @@ pub struct App {
     /// Share requests were left for another dashboard (or the claim failed):
     /// drain again on the next tick rather than waiting for a sibling commit.
     pub share_drain_pending: bool,
+    /// Each workspace's `hide_in_progress` as last written to the store, so
+    /// `record_hide_in_progress` writes only what changed.
+    pub hide_in_progress_recorded: std::collections::HashMap<crate::data::store::WorkspaceId, bool>,
     pub dashboard: DashboardState,
     /// The attached view's commits / files side panel (`Ctrl-x c`), apart
     /// from the dashboard's so opening one doesn't narrow the other.

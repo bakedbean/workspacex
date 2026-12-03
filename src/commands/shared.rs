@@ -48,6 +48,12 @@ pub struct SharedWorkspaceRecord {
     /// no tags.
     #[serde(default)]
     pub tags: Vec<String>,
+    /// The rule hiding the workspace on its host's dashboard, as the rule's
+    /// token (`pr:merged`, `tag:parked`), filled in by `apply_hide_rules`, so
+    /// a remote picker can fold it into the same group the dashboard does.
+    /// `None` when the dashboard shows it, and from an older host.
+    #[serde(default, skip_serializing_if = "Option::is_none")]
+    pub hidden: Option<String>,
 }
 
 /// What `wsx workspace create --start --json` prints: the new workspace's
@@ -133,6 +139,8 @@ pub fn shared_list_records(
                 lifecycle: None,
                 pr_number: None,
                 tags: w.tags.iter().map(|t| t.to_string()).collect(),
+                // Needs the PR status; see `apply_hide_rules`.
+                hidden: None,
             });
         }
     }
@@ -317,6 +325,50 @@ pub async fn enrich_with_pr_status(records: &mut [SharedWorkspaceRecord]) {
         rec.lifecycle = status.as_ref().map(|s| s.lifecycle);
         rec.pr_number = status.and_then(|s| s.number);
     }
+}
+
+/// Set each record's `hidden` to the rule its repo's dashboard hides it by.
+/// Run after `enrich_with_pr_status`: PR rules test `lifecycle`, and an
+/// unknown one hides nothing, as on the dashboard. Whether the workspace is
+/// in progress — which spares it `pr:none` — is what the host's dashboard
+/// last recorded; one it never recorded counts as in progress, so `pr:none`
+/// hides it only once a dashboard has seen it idle.
+pub fn apply_hide_rules(store: &Store, records: &mut [SharedWorkspaceRecord]) -> Result<()> {
+    use crate::data::hide_rules::HideSubject;
+    use std::collections::HashMap;
+    let in_progress = store.workspace_hide_in_progress()?;
+    // Keyed by worktree path, the one field unique across every repo.
+    let mut facts: HashMap<String, (crate::data::hide_rules::HideRules, bool)> = HashMap::new();
+    for r in crate::data::repo::list(store)? {
+        if r.hide_rules.is_empty() {
+            continue;
+        }
+        for w in store.workspaces(r.id)? {
+            let busy = in_progress.get(&w.id).copied().unwrap_or(true);
+            facts.insert(
+                w.worktree_path.to_string_lossy().into_owned(),
+                (r.hide_rules.clone(), busy),
+            );
+        }
+    }
+    for rec in records {
+        rec.hidden = facts.get(&rec.worktree_path).and_then(|(rules, busy)| {
+            let subject = HideSubject {
+                lifecycle: rec.lifecycle,
+                work_in_progress: *busy,
+                tags: rec
+                    .tags
+                    .iter()
+                    .map(|t| std::sync::Arc::from(t.as_str()))
+                    .collect(),
+                ..Default::default()
+            };
+            rules
+                .classify(&subject)
+                .map(|rule| rule.token().into_owned())
+        });
+    }
+    Ok(())
 }
 
 #[cfg(test)]
@@ -671,6 +723,7 @@ mod tests {
                 lifecycle: None,
                 pr_number: None,
                 tags: vec![],
+                hidden: None,
             },
             setup_exit_code: None,
             setup_log: None,
@@ -770,9 +823,107 @@ mod tests {
             lifecycle: None,
             pr_number: None,
             tags: vec![],
+            hidden: None,
         }];
         enrich_with_pr_status(&mut records).await;
         assert_eq!(records[0].lifecycle, None);
         assert_eq!(records[0].pr_number, None);
+    }
+
+    #[test]
+    fn apply_hide_rules_names_the_rule_the_host_dashboard_hides_by() {
+        use crate::data::hide_rules::HideRules;
+        use crate::git::forge::BranchLifecycle::{NoPr, PrMerged};
+        let store = Store::open_in_memory().unwrap();
+        seed(&store);
+        let repo = &crate::data::repo::list(&store).unwrap()[0];
+        store
+            .set_repo_hide_rules(
+                repo.id,
+                &HideRules::parse(Some("pr:merged,pr:none,tag:parked")),
+            )
+            .unwrap();
+        let direct = store
+            .workspaces(repo.id)
+            .unwrap()
+            .into_iter()
+            .find(|w| w.name == "direct")
+            .unwrap();
+        let records = |store: &Store, lifecycle, tags: &[&str]| {
+            let mut records = shared_list_records(store, true, |_| false).unwrap();
+            for rec in &mut records {
+                rec.lifecycle = lifecycle;
+                rec.tags = tags.iter().map(|t| t.to_string()).collect();
+            }
+            apply_hide_rules(store, &mut records).unwrap();
+            records
+                .into_iter()
+                .map(|r| (r.workspace, r.hidden))
+                .collect::<Vec<_>>()
+        };
+        let hidden = |r: &[(String, Option<String>)], ws: &str| {
+            r.iter().find(|(w, _)| w == ws).unwrap().1.clone()
+        };
+
+        let merged = records(&store, Some(PrMerged), &[]);
+        assert_eq!(hidden(&merged, "w").as_deref(), Some("pr:merged"));
+        // An unknown PR status hides nothing, as on the dashboard.
+        assert_eq!(hidden(&records(&store, None, &[]), "w"), None);
+
+        // `pr:none` spares a workspace no dashboard has recorded as idle...
+        assert_eq!(hidden(&records(&store, Some(NoPr), &[]), "direct"), None);
+        // ...and hides it once the dashboard has.
+        store
+            .set_workspace_hide_in_progress(direct.id, false)
+            .unwrap();
+        let idle = records(&store, Some(NoPr), &[]);
+        assert_eq!(hidden(&idle, "direct").as_deref(), Some("pr:none"));
+        store
+            .set_workspace_hide_in_progress(direct.id, true)
+            .unwrap();
+        assert_eq!(hidden(&records(&store, Some(NoPr), &[]), "direct"), None);
+
+        // A tag rule wins over a PR rule, and hides work in progress.
+        let tagged = records(&store, Some(PrMerged), &["parked"]);
+        assert_eq!(hidden(&tagged, "direct").as_deref(), Some("tag:parked"));
+    }
+
+    #[test]
+    fn a_repo_without_hide_rules_hides_nothing() {
+        let store = Store::open_in_memory().unwrap();
+        seed(&store);
+        let mut records = shared_list_records(&store, true, |_| false).unwrap();
+        for rec in &mut records {
+            rec.lifecycle = Some(crate::git::forge::BranchLifecycle::PrMerged);
+        }
+        apply_hide_rules(&store, &mut records).unwrap();
+        assert!(records.iter().all(|r| r.hidden.is_none()));
+    }
+
+    #[test]
+    fn hidden_is_left_off_the_wire_when_shown_and_defaults_when_absent() {
+        let rec = SharedWorkspaceRecord {
+            repo: "r".into(),
+            workspace: "w".into(),
+            branch: "b".into(),
+            worktree_path: "/x".into(),
+            shared: true,
+            agents: vec![],
+            lifecycle: None,
+            pr_number: None,
+            tags: vec![],
+            hidden: None,
+        };
+        let json = serde_json::to_string(&rec).unwrap();
+        assert!(!json.contains("hidden"), "{json}");
+        let back: SharedWorkspaceRecord = serde_json::from_str(&json).unwrap();
+        assert_eq!(back.hidden, None);
+        let shown = SharedWorkspaceRecord {
+            hidden: Some("tag:parked".into()),
+            ..rec
+        };
+        let back: SharedWorkspaceRecord =
+            serde_json::from_str(&serde_json::to_string(&shown).unwrap()).unwrap();
+        assert_eq!(back.hidden.as_deref(), Some("tag:parked"));
     }
 }

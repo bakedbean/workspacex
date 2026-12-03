@@ -715,3 +715,27 @@ async fn new_workspace_ignores_the_group_under_a_status_filter() {
     press(&mut app, 'n', KeyModifiers::NONE).await;
     assert_eq!(new_workspace_tags(&app), "");
 }
+
+#[tokio::test]
+async fn the_dashboard_records_which_workspaces_it_sees_in_progress() {
+    let (mut app, _, ids) = app_with_no_pr_hidden();
+    report_working(&mut app, ids[0]);
+    app.record_hide_in_progress();
+    let recorded = app.store.workspace_hide_in_progress().unwrap();
+    assert_eq!(recorded.get(&ids[0]), Some(&true));
+    assert_eq!(recorded.get(&ids[1]), Some(&false));
+
+    // A change is written on the next pass; an unchanged one isn't rewritten.
+    app.workspace_ahead_of_base.insert(ids[1], 2);
+    app.store
+        .set_workspace_hide_in_progress(ids[0], false)
+        .unwrap();
+    app.record_hide_in_progress();
+    let recorded = app.store.workspace_hide_in_progress().unwrap();
+    assert_eq!(recorded.get(&ids[1]), Some(&true));
+    assert_eq!(
+        recorded.get(&ids[0]),
+        Some(&false),
+        "an unchanged verdict is not written again"
+    );
+}

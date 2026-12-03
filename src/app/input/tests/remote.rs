@@ -406,6 +406,7 @@ async fn remote_bottom_bar_shows_global_pinned_and_pr_chip() {
                 lifecycle: Some(crate::git::forge::BranchLifecycle::PrOpen),
                 pr_number: Some(142),
                 tags: vec![],
+                hidden: None,
             }],
         }
     });
@@ -776,6 +777,7 @@ fn shareable_remote_list() -> crate::app::RemoteList {
             lifecycle: None,
             pr_number: None,
             tags: vec![],
+            hidden: None,
         }],
     }
 }
@@ -1339,6 +1341,7 @@ async fn remote_tag_editor(tags: &[&str]) -> (Arc<Mutex<App>>, tempfile::TempDir
             lifecycle: None,
             pr_number: None,
             tags: tags.iter().map(|t| t.to_string()).collect(),
+            hidden: None,
         }],
     });
     crate::app::attach_remote(

@@ -325,6 +325,7 @@ mod tests {
                 lifecycle: None,
                 pr_number: None,
                 tags: vec![],
+                hidden: None,
             }],
         }
     }
@@ -366,6 +367,7 @@ mod tests {
             lifecycle: None,
             pr_number: None,
             tags: vec![],
+            hidden: None,
         };
         list.records.push(dormant("direct", false));
         list.records.push(dormant("idle", true));
@@ -412,6 +414,7 @@ mod tests {
                 lifecycle,
                 pr_number: None,
                 tags: vec![],
+                hidden: None,
             }],
         };
         let mut term = Terminal::new(TestBackend::new(80, 20)).unwrap();
@@ -480,6 +483,7 @@ mod tests {
                 lifecycle: None,
                 pr_number: None,
                 tags: vec![],
+                hidden: None,
             }],
         };
         let text = render_to_string(&list, 0, None);
@@ -582,6 +586,7 @@ mod tests {
                 lifecycle: Some(PrOpen),
                 pr_number: Some(42),
                 tags: vec![],
+                hidden: None,
             }],
         };
         // Selected, so the row also carries the selection background: it must
@@ -633,6 +638,7 @@ mod tests {
             lifecycle: Some(crate::git::forge::BranchLifecycle::PrOpen),
             pr_number: num,
             tags: vec![],
+            hidden: None,
         };
         RemoteList {
             host_name: "mini".into(),
@@ -677,6 +683,7 @@ mod tests {
                 lifecycle: None,
                 pr_number: None,
                 tags: vec![],
+                hidden: None,
             }],
         };
         let text = render_to_string(&list, usize::MAX, None);
@@ -850,6 +857,7 @@ mod tests {
                 lifecycle: None,
                 pr_number: None,
                 tags: vec![],
+                hidden: None,
             }],
         };
         let theme = Theme::wsx();

@@ -18,7 +18,7 @@ use crate::error::Result;
 
 /// The `user_version` the last step of `migrate()` sets. Bump it with each
 /// new step.
-pub(crate) const SCHEMA_VERSION: i64 = 34;
+pub(crate) const SCHEMA_VERSION: i64 = 35;
 
 impl Store {
     pub(crate) fn migrate(&self) -> Result<()> {
@@ -284,6 +284,18 @@ impl Store {
             self.add_column_if_missing("repos", "repo_bar_height", "repo_bar_height INTEGER")?;
             self.add_column_if_missing("repos", "repo_bar_widths", "repo_bar_widths TEXT")?;
             self.conn().execute("PRAGMA user_version = 34", [])?;
+        }
+        if v < 35 {
+            // Whether the dashboard last saw the workspace in progress (work,
+            // a live agent, recent activity), the one hide-rule fact only the
+            // dashboard can know. `shared list` reads it to hide a workspace
+            // the way the host's dashboard does. NULL: never recorded.
+            self.add_column_if_missing(
+                "workspaces",
+                "hide_in_progress",
+                "hide_in_progress INTEGER",
+            )?;
+            self.conn().execute("PRAGMA user_version = 35", [])?;
         }
         debug_assert_eq!(
             self.conn()

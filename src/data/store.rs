@@ -383,6 +383,26 @@ impl Store {
         Ok(())
     }
 
+    /// Record whether the dashboard sees `id` in progress, for `shared list`
+    /// to hide it the way the dashboard does (see `HideSubject::in_progress`).
+    pub fn set_workspace_hide_in_progress(&self, id: WorkspaceId, in_progress: bool) -> Result<()> {
+        self.conn.execute(
+            "UPDATE workspaces SET hide_in_progress = ?1 WHERE id = ?2",
+            rusqlite::params![in_progress, id.0],
+        )?;
+        Ok(())
+    }
+
+    /// Each workspace's last recorded `hide_in_progress`; workspaces the
+    /// dashboard never recorded are absent.
+    pub fn workspace_hide_in_progress(&self) -> Result<HashMap<WorkspaceId, bool>> {
+        let mut stmt = self.conn.prepare(
+            "SELECT id, hide_in_progress FROM workspaces WHERE hide_in_progress IS NOT NULL",
+        )?;
+        let rows = stmt.query_map([], |r| Ok((WorkspaceId(r.get(0)?), r.get::<_, bool>(1)?)))?;
+        Ok(rows.collect::<std::result::Result<_, _>>()?)
+    }
+
     pub fn workspaces(&self, repo_id: RepoId) -> Result<Vec<Workspace>> {
         let mut stmt = self.conn.prepare(&format!(
             "SELECT {WORKSPACE_COLS} FROM workspaces WHERE repo_id = ?1 ORDER BY id"

@@ -468,6 +468,7 @@ pub async fn run_cli(action: CliAction, dirs: &Dirs) -> Result<()> {
             // per-workspace `gh` calls for the plain path.
             if json {
                 crate::commands::shared::enrich_with_pr_status(&mut records).await;
+                crate::commands::shared::apply_hide_rules(&store, &mut records)?;
             }
             if json {
                 println!("{}", serde_json::to_string_pretty(&records)?);

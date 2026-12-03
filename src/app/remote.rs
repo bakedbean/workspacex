@@ -252,6 +252,7 @@ mod remote_rows_tests {
                 lifecycle: None,
                 pr_number: None,
                 tags: vec![],
+                hidden: None,
             }],
         };
         let rows = remote_rows(&list);
@@ -283,6 +284,7 @@ mod remote_rows_tests {
                 lifecycle: None,
                 pr_number: None,
                 tags: vec![],
+                hidden: None,
             }],
         };
         assert!(remote_rows(&list).is_empty());
@@ -309,6 +311,7 @@ mod remote_rows_tests {
                 lifecycle: None,
                 pr_number: None,
                 tags: vec![],
+                hidden: None,
             }],
         };
         assert!(remote_rows(&list).is_empty());
@@ -336,6 +339,7 @@ mod remote_rows_tests {
             lifecycle: None,
             pr_number: None,
             tags: vec![],
+            hidden: None,
         }
     }
 
@@ -755,6 +759,7 @@ mod reconcile_remote_tests {
             lifecycle: None,
             pr_number: None,
             tags: vec![],
+            hidden: None,
         };
         // Stale gen: ignored entirely.
         reconcile_remote_list(
@@ -829,6 +834,7 @@ mod reconcile_remote_tests {
             lifecycle: None,
             pr_number: None,
             tags: vec![],
+            hidden: None,
         };
         reconcile_remote_list(
             shared.clone(),

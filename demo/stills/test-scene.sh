@@ -27,4 +27,39 @@ for clip in 01-hero 02-parallel; do
   grep -q scene_bar_theme "$ROOT/demo/clips/$clip.sh" || fail "$clip does not apply the bar theme"
 done
 
+# --- scene_modules copies the examples and the published unreviewed_prs ---
+(
+  export XDG_CONFIG_HOME="$tmp/cfg2" WSX_SANDBOX_ROOT="$tmp/sb" WSX="$STUB_WSX"
+  mkdir -p "$tmp/lua"; echo 'return {}' > "$tmp/lua/unreviewed_prs.lua"
+  export WSX_LUA_MODULES="$tmp/lua"
+  # shellcheck source=/dev/null
+  source "$HERE/scene.sh"
+  scene_modules >/dev/null
+  for m in todos repo_overview unreviewed_prs; do
+    [ -f "$XDG_CONFIG_HOME/wsx/modules/$m.lua" ] || fail "scene_modules didn't install $m"
+  done
+) || exit 1
+
+# --- scene_modules fails loudly with no checkout and no network -------------
+(
+  export XDG_CONFIG_HOME="$tmp/cfg3" WSX_SANDBOX_ROOT="$tmp/sb3" WSX="$STUB_WSX"
+  mkdir -p "$tmp/empty"; export WSX_LUA_MODULES="$tmp/empty"
+  # shellcheck source=/dev/null
+  source "$HERE/scene.sh"
+  git() { return 128; }
+  if scene_modules 2>"$tmp/err" >/dev/null; then fail "scene_modules succeeded without the module"; fi
+  grep -q 'unreviewed_prs.lua not found' "$tmp/err" || fail "scene_modules gave no clear error"
+) || exit 1
+
+# --- scene_base_branches sets main on every toy repo -----------------------
+(
+  : > "$CALLS"; export WSX="$STUB_WSX"
+  # shellcheck source=/dev/null
+  source "$HERE/scene.sh"
+  scene_base_branches >/dev/null
+  for r in toy-api toy-cli toy-web; do
+    grep -qx "repo set-base-branch $r main" "$CALLS" || fail "no base branch for $r"
+  done
+) || exit 1
+
 echo "PASS"

@@ -232,6 +232,21 @@ pub async fn run<B: Backend<Error = std::io::Error> + std::io::Write>(
     terminal: &mut Terminal<B>,
     app: SharedApp,
 ) -> Result<()> {
+    let result = run_loop(terminal, &app).await;
+    // With no dashboard watching, what it recorded goes stale: drop it, so
+    // `shared list` falls back to treating every workspace as in progress.
+    // On every way out of the loop, an error included; only a crash skips it.
+    if let Err(e) = app.lock().await.store.clear_workspace_hide_in_progress() {
+        tracing::warn!(error = %e, "failed to clear hide_in_progress");
+    }
+    result
+}
+
+async fn run_loop<B: Backend<Error = std::io::Error> + std::io::Write>(
+    terminal: &mut Terminal<B>,
+    app: &SharedApp,
+) -> Result<()> {
+    let app = app.clone();
     let mut events = EventStream::new();
     let mut tick = housekeeping_interval();
     let mut last_frame: Option<std::time::Instant> = None;
@@ -426,11 +441,6 @@ pub async fn run<B: Backend<Error = std::io::Error> + std::io::Write>(
                 }
             }
         }
-    }
-    // With no dashboard watching, what it recorded goes stale: drop it, so
-    // `shared list` falls back to treating every workspace as in progress.
-    if let Err(e) = app.lock().await.store.clear_workspace_hide_in_progress() {
-        tracing::warn!(error = %e, "failed to clear hide_in_progress");
     }
     Ok(())
 }

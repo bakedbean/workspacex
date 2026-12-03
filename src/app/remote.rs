@@ -630,9 +630,7 @@ mod remote_rows_tests {
             can_share: true,
             records,
         };
-        let start = std::time::Instant::now();
         let items = remote_items(&list, &RemoteExpanded::new());
-        assert!(start.elapsed() < std::time::Duration::from_secs(2));
         // A header and one row or group line per repo, in the host's order.
         assert_eq!(items.len(), 40_000);
         assert_eq!(

@@ -45,6 +45,7 @@ cat > "$API/README.md" <<'MD'
 # toy-api
 A minimal example service used for wsx demo recordings.
 MD
+printf '__pycache__/\n*.pyc\n' > "$API/.gitignore"
 init_repo "$API"
 git -C "$API" add -A
 git -C "$API" commit -qm "feat: initial toy-api service"
@@ -80,6 +81,7 @@ cat > "$CLI/README.md" <<'MD'
 # toy-cli
 A minimal example CLI used for wsx demo recordings.
 MD
+printf '__pycache__/\n*.pyc\n' > "$CLI/.gitignore"
 init_repo "$CLI"
 git -C "$CLI" add -A
 git -C "$CLI" commit -qm "feat: initial toy-cli"

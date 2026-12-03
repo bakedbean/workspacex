@@ -41,7 +41,9 @@ WSX="$(cd "$(dirname "$WSX")" && pwd)/$(basename "$WSX")"
 source "$HERE/scene.sh"
 
 # Taller detail bar: at ~36 rows the default 30% leaves a gap under the list.
-"$WSX" config set detail_bar_config '{"height": {"percent": 45, "max_rows": 18}}' >/dev/null
+# changed_files instead of the default processes / recent_files: the first is
+# empty in the scene and the second shows absolute sandbox paths.
+"$WSX" config set detail_bar_config '{"height": {"percent": 45, "max_rows": 18}, "containers": [["session_summary"], ["recent_chat"], ["changed_files"]]}' >/dev/null
 scene_bar_theme
 
 ws toy-api security-review claude \

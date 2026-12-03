@@ -51,4 +51,10 @@ done
   grep -q 'unreviewed_prs.lua not found' "$tmp/err" || fail "scene_modules gave no clear error"
 ) || exit 1
 
+# --- the hero still's detail bar has no module that renders empty or shows
+# absolute sandbox paths (processes, recent_files) -------------------------
+cfg="$(grep -o "detail_bar_config '[^']*'" "$HERE/dashboard-hero.sh")" || fail "dashboard-hero.sh sets no detail_bar_config"
+case "$cfg" in *'"rows"'*|*'"containers"'*) ;; *) fail "hero layout falls back to the default (processes, recent_files)";; esac
+case "$cfg" in *processes*|*recent_files*) fail "hero layout includes processes or recent_files";; esac
+
 echo "PASS"

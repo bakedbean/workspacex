@@ -25,6 +25,7 @@ source "$HERE/record.sh"
 
 # No claude.ai session URL on camera — the clip is public.
 "$WSX" config set remote_control off >/dev/null
+scene_bar_theme
 READY='(bypass permissions on|auto mode on)'
 
 wait_sql() { # <timeout-s> <sql returning a count>

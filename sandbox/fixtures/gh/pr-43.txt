@@ -1,0 +1,17 @@
+Context for GitHub pull request #43: Paginate GET /users
+
+Author: sam
+Branch: feat/users-pagination → main
+URL: https://github.invalid/toy-api/pull/43
+Size: +88 −12 in 3 files
+
+Description:
+
+Adds `?page=` and `?per_page=` to GET /users with a Link header.
+
+Changed files:
+  src/app.py (+44 −12)
+  tests/test_users.py (+40 −0)
+  README.md (+4 −0)
+
+Check it out with `gh pr checkout 43`; `gh pr diff 43` shows the diff.

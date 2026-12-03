@@ -1,0 +1,16 @@
+#!/usr/bin/env bash
+# Demo-only gh: canned data for the published unreviewed_prs module
+# (bakedbean/wsx-lua-modules), signed-out failure for everything else so
+# wsx's own PR polling sees no PRs. Fixtures: sandbox/fixtures/gh/.
+FIX="$(cd "$(dirname "$0")/../fixtures/gh" && pwd)"
+signed_out() { echo "To get started with GitHub CLI, please run:  gh auth login" >&2; exit 1; }
+
+if [ "${1:-}" = api ] && [ "${2:-}" = graphql ]; then
+  for a in "$@"; do case "$a" in *review:none*) cat "$FIX/prs.tsv"; exit 0;; esac; done
+  signed_out
+fi
+if [ "${1:-}" = pr ] && [ "${2:-}" = view ] && [[ "${3:-}" =~ ^[0-9]+$ ]]; then
+  for a in "${@:4}"; do [ "$a" = --web ] && exit 0; done
+  [ -f "$FIX/pr-$3.txt" ] && { cat "$FIX/pr-$3.txt"; exit 0; }
+fi
+signed_out

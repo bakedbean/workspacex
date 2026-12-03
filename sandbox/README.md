@@ -45,5 +45,12 @@ are removed by `demo`'s `make clean` and the test harness's `harness.sh down`.
 ## Tests
 
 `bash sandbox/test-gen-repos.sh`, `bash sandbox/test-bootstrap.sh`,
-`bash sandbox/test-agent-env.sh`, `bash sandbox/test-env.sh` — no recording, just the
+`bash sandbox/test-agent-env.sh`, `bash sandbox/test-env.sh`, `bash sandbox/test-gh-stub.sh` — no recording, just the
 provisioning pieces.
+
+## Stub `gh`
+
+`bin/gh` is a demo-only `gh`: it serves `fixtures/gh/` to the published
+`unreviewed_prs` Lua module and fails like a signed-out `gh` for everything
+else. `bootstrap.sh`'s ZDOTDIR shim puts `bin/` first on the PATH of the TUI
+and its agent shells.

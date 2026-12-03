@@ -3,10 +3,10 @@ SHELL := /usr/bin/env bash
 # (demo/out/...), so every recipe runs from the root.
 ROOT := $(realpath $(dir $(lastword $(MAKEFILE_LIST)))/..)
 
-.PHONY: all clips clean hero parallel hero-still agent-chat-still check
+.PHONY: all clips clean hero parallel modules hero-still agent-chat-still modules-still check
 
 all: clips
-clips: hero parallel
+clips: hero parallel modules
 
 clean:
 	@root="$${WSX_SANDBOX_ROOT:-$${WSX_DEMO_ROOT:-/tmp/wsx-demo}}"; \
@@ -30,6 +30,12 @@ parallel:
 	cd $(ROOT) && bash sandbox/bootstrap.sh
 	cd $(ROOT) && bash demo/clips/02-parallel.sh
 
+# Clip 3 — the detail bar as widgets: Tab into unreviewed_prs (stub gh), Enter
+# starts a review workspace whose agent waits, then b adds a module live.
+modules:
+	cd $(ROOT) && bash sandbox/bootstrap.sh
+	cd $(ROOT) && bash demo/clips/03-modules.sh
+
 # Still — the dashboard under load (site hero image). Three repos, nine
 # workspaces, Claude + Codex on one of them, recaps inline and in the detail
 # bar, tags and #parked hidden groups; the last takes open the F drawer.
@@ -44,6 +50,13 @@ agent-chat-still:
 	cd $(ROOT) && bash sandbox/bootstrap.sh
 	cd $(ROOT) && bash demo/stills/agent-chat.sh
 
+# Stills — the detail bar as a widget dashboard (built-ins, examples and the
+# published unreviewed_prs on the stub gh), the b layout editor, and a repo
+# header bar running repo_overview.
+modules-still:
+	cd $(ROOT) && bash sandbox/bootstrap.sh
+	cd $(ROOT) && bash demo/stills/modules.sh
+
 # Unit checks for the scripted (non-recording) pieces.
 check:
-	cd $(ROOT)/demo && bash clips/test-timeline.sh
+	cd $(ROOT)/demo && bash clips/test-timeline.sh && bash stills/test-scene.sh

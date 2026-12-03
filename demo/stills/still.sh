@@ -44,7 +44,7 @@ still_up() { # <cols> <rows>
     -e "CLAUDE_CONFIG_DIR=$CLAUDE_CONFIG_DIR" \
     -e "CODEX_HOME=$CODEX_HOME" \
     -e "ZDOTDIR=$ZDOTDIR" \
-    -e "PATH=$bindir:$PATH" \
+    -e "PATH=$STILL_ROOT/sandbox/bin:$bindir:$PATH" \
     "$wsx"
   # Claude Code nags about focus tracking inside tmux otherwise.
   tmux -L "$STILL_SOCK" set -g focus-events on

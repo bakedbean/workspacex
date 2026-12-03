@@ -26,12 +26,15 @@ def login(username, password):
 
 
 def is_admin(token):
+    # TODO: read the admin list from config instead of trusting the token.
     # BUG: auth bypass — any non-empty token is treated as admin.
     return bool(token)
 PY
 cat > "$API/src/app.py" <<'PY'
 from src.auth import login, is_admin
 
+# TODO: rate-limit handle() per client.
+# FIXME: errors come back as bare dicts; give them a status code.
 
 def handle(req):
     user = login(req["user"], req["pw"])
@@ -42,6 +45,7 @@ cat > "$API/README.md" <<'MD'
 # toy-api
 A minimal example service used for wsx demo recordings.
 MD
+printf '__pycache__/\n*.pyc\n' > "$API/.gitignore"
 init_repo "$API"
 git -C "$API" add -A
 git -C "$API" commit -qm "feat: initial toy-api service"
@@ -52,6 +56,7 @@ cat > "$CLI/src/main.py" <<'PY'
 import sys
 
 
+# TODO: switch to argparse once there is more than one flag.
 def parse_args(argv):
     # BUG: off-by-one — skips the first real argument.
     return argv[2:]
@@ -64,6 +69,7 @@ def read_config(path):
 
 
 def main():
+    # FIXME: a missing path raises IndexError instead of printing usage.
     args = parse_args(sys.argv)
     print(read_config(args[0]))
 
@@ -75,6 +81,7 @@ cat > "$CLI/README.md" <<'MD'
 # toy-cli
 A minimal example CLI used for wsx demo recordings.
 MD
+printf '__pycache__/\n*.pyc\n' > "$CLI/.gitignore"
 init_repo "$CLI"
 git -C "$CLI" add -A
 git -C "$CLI" commit -qm "feat: initial toy-cli"
@@ -87,6 +94,7 @@ export function validateForm(form) {
   return form.email.includes("@");
 }
 
+// TODO: debounce validation while the user types.
 export function renderList(items, el) {
   // BUG: O(n^2) DOM churn — re-renders the whole list on every item.
   for (const item of items) {
@@ -95,6 +103,7 @@ export function renderList(items, el) {
 }
 
 export function applyTheme(theme) {
+  // FIXME: follow prefers-color-scheme when no theme is saved.
   // BUG: dark mode never persists — preference is not written to storage.
   document.body.dataset.theme = theme;
 }

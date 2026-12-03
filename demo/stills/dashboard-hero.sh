@@ -16,9 +16,10 @@
 #   - rows carry workspace tags, and three `#parked` workspaces fold into
 #     hidden-group rows under toy-api and toy-web
 #   - the last takes open the F hide-rules picker in the bottom drawer
-#     (dashboard-drawer-N.png)
+#     (dashboard-drawer-N.png), the repo focus view (dashboard-focus-N.png)
+#     and the side panel's diff viewer (dashboard-diff-N.png)
 #
-# The bars wear the orange example bar theme over the jellybeans palette;
+# The bars wear the starship example bar theme (scene.sh picks the palette);
 # STILL_THEME=<file> shoots another theme.toml, STILL_THEME= the stock bars.
 #
 # Needs tmux and Chrome/Chromium (CHROME_BIN to override the lookup).
@@ -40,7 +41,9 @@ WSX="$(cd "$(dirname "$WSX")" && pwd)/$(basename "$WSX")"
 source "$HERE/scene.sh"
 
 # Taller detail bar: at ~36 rows the default 30% leaves a gap under the list.
-"$WSX" config set detail_bar_config '{"height": {"percent": 45, "max_rows": 18}}' >/dev/null
+# changed_files instead of the default processes / recent_files: the first is
+# empty in the scene and the second shows absolute sandbox paths.
+"$WSX" config set detail_bar_config '{"height": {"percent": 45, "max_rows": 18}, "containers": [["session_summary"], ["recent_chat"], ["changed_files"]]}' >/dev/null
 scene_bar_theme
 
 ws toy-api security-review claude \
@@ -85,5 +88,14 @@ still_keys Up; still_keys Up; sleep 40; still_shot "$OUT/dashboard-hero-8.png"
 # The bottom drawer: toy-api's hide rules, tags above PR states.
 still_keys F; sleep 1.5; still_shot "$OUT/dashboard-drawer-1.png"
 still_keys Down; sleep 1; still_shot "$OUT/dashboard-drawer-2.png"
-still_keys Escape
-echo "stills in demo/out/dashboard-{hero,drawer}-*.png"
+still_keys Escape; sleep 0.5
+# The repo focus view on the selected workspace's repo.
+still_keys f; sleep 2; still_shot "$OUT/dashboard-focus-1.png"
+still_keys j; sleep 1; still_shot "$OUT/dashboard-focus-2.png"
+still_keys f; sleep 1
+# The side panel's Files tab, then the diff viewer on the first file.
+still_keys c; sleep 1.5; still_keys 5; sleep 1; still_keys Right; sleep 1; still_shot "$OUT/dashboard-diff-1.png"
+still_keys Enter; sleep 2; still_shot "$OUT/dashboard-diff-2.png"
+for n in 3 4 5 6; do still_keys "]"; sleep 1; still_shot "$OUT/dashboard-diff-$n.png"; done
+still_keys Escape; sleep 0.5; still_keys Escape; sleep 0.5; still_keys c
+echo "stills in demo/out/dashboard-{hero,drawer,focus,diff}-*.png"

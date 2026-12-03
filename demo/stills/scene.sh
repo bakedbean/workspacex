@@ -10,6 +10,7 @@
 #   status <repo> <slug> <state> <message>
 #   scene_bar_theme                             install $STILL_THEME and turn bar_theme on
 #   scene_background_workspaces                 stage the eight background workspaces
+#   scene_modules                               install the widget stills' detail bar modules
 #   scene_tags                                  tag the scene's rows and park three
 #                                               agentless workspaces under a `#parked` hide rule
 SCENE_ROOT="$(cd "$(dirname "${BASH_SOURCE[0]}")/../.." && pwd)"
@@ -29,11 +30,11 @@ recap() { # <repo> <slug> <goal> <goal-short> <state> <state-short> <next> <next
 status() { in_ws "$1" "$2" status set "$3" --message "$4" >/dev/null; }
 
 # Bar theme for the stills. STILL_THEME is a theme.toml to install into the
-# sandbox's config dir — the orange example by default; set it empty for the
+# sandbox's config dir — the starship example by default; set it empty for the
 # stock bars. STILL_PALETTE is the base palette (`theme` setting) it pairs
 # with. The file is validated before the switch is flipped, so a bad theme
 # fails the take here rather than showing up as a red footer notice.
-STILL_THEME="${STILL_THEME-$SCENE_ROOT/docs/examples/theme-orange.toml}"
+STILL_THEME="${STILL_THEME-$SCENE_ROOT/docs/examples/theme-starship.toml}"
 STILL_PALETTE="${STILL_PALETTE:-jellybeans}"
 scene_bar_theme() {
   [ -n "$STILL_THEME" ] || return 0
@@ -43,6 +44,27 @@ scene_bar_theme() {
   "$WSX" config set theme "$STILL_PALETTE" >/dev/null
   "$WSX" theme check >/dev/null
   echo "bar theme: $STILL_THEME ($STILL_PALETTE palette)"
+}
+
+# Detail bar modules for the widget stills: two in-repo examples plus the
+# published unreviewed_prs (bakedbean/wsx-lua-modules), taken from
+# $WSX_LUA_MODULES or a shallow clone. Fails before the take, never shoots a
+# `[unknown: …]` placeholder.
+scene_modules() {
+  local dir="$XDG_CONFIG_HOME/wsx/modules" src="${WSX_LUA_MODULES:-}"
+  mkdir -p "$dir"
+  cp "$SCENE_ROOT"/docs/examples/modules/{todos,repo_overview}.lua "$dir/"
+  if [ -z "$src" ] || [ ! -f "$src/unreviewed_prs.lua" ]; then
+    src="$WSX_SANDBOX_ROOT/wsx-lua-modules"
+    [ -f "$src/unreviewed_prs.lua" ] ||
+      git clone -q --depth 1 https://github.com/bakedbean/wsx-lua-modules "$src" 2>/dev/null || true
+  fi
+  if [ ! -f "$src/unreviewed_prs.lua" ]; then
+    echo "scene: unreviewed_prs.lua not found (set WSX_LUA_MODULES or allow network)" >&2
+    return 1
+  fi
+  cp "$src/unreviewed_prs.lua" "$dir/"
+  echo "modules: todos repo_overview unreviewed_prs"
 }
 
 # Tail for every "just do it" prompt; the stills' own workspaces reuse it.

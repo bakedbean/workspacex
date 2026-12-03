@@ -14,18 +14,28 @@ Cloudflare Web Analytics beacon (cookieless) at the end of `index.html`.
                           (`WSX_BIN=./target/debug/wsx make -C demo hero`)
         02-parallel.mp4   screencast 02 — parallel agents across isolated worktrees,
                           then a workspace tagged and hidden (`make -C demo parallel`)
+        03-modules.mp4    screencast 03 — Tab into the unreviewed_prs Lua module,
+                          Enter starts a review workspace, then `b` adds a module
+                          live (`make -C demo modules`)
         og-cover.png      Open Graph / Twitter card image
-        dashboard-hero.{png,webp}  hero still — the dashboard under load, stock bars
-                          (regenerate with `STILL_THEME= make -C demo hero-still`)
-        agent-chat.{png,webp}      still in #see — the attached view, two agents
-                          coordinating, stock bars (`STILL_THEME= make -C demo agent-chat-still`)
-        *-orange.{png,webp}        the same two views in the orange bar theme —
-                          the clickable thumbnails under the hero, full size
-                          in the lightbox (`make -C demo hero-still` /
-                          `agent-chat-still` with the default STILL_THEME)
-        dashboard-drawer-orange.{png,webp}  third thumbnail — the F hide-rules
-                          picker in the bottom drawer (`dashboard-drawer-N.png`
-                          from the orange `hero-still` run)
+        dashboard-hero.{png,webp}    hero still — the dashboard under load
+                          (`make -C demo hero-still`, `dashboard-hero-N.png`)
+        dashboard-focus.{png,webp}   thumbnail — the repo focus view
+                          (`dashboard-focus-N.png` from the same run)
+        dashboard-diff.{png,webp}    thumbnail — the side panel's diff viewer
+                          (`dashboard-diff-N.png` from the same run)
+        dashboard-drawer.{png,webp}  thumbnail — the F hide-rules picker in the
+                          bottom drawer (`dashboard-drawer-N.png` from the same run)
+        modules-widgets.{png,webp}   #modules — the detail bar as a two-row widget
+                          dashboard (`make -C demo modules-still`)
+        modules-editor.{png,webp}    #modules — the `b` layout editor's module menu
+                          (`modules-editor-N.png` from the same run)
+        agent-chat.{png,webp}        still in #see — the attached view, two agents
+                          coordinating (`make -C demo agent-chat-still`)
+
+Every still and clip wears the starship example bar theme
+(`docs/examples/theme-starship.toml`) over the jellybeans palette; that is the
+look the site presents. `demo/stills/scene.sh` installs it.
 
 To publish a take: copy the chosen `demo/out/<name>-N.png` to `assets/` and
 re-encode the webp losslessly — a text UI compresses far better that way than
@@ -56,11 +66,14 @@ the video loads.
    bar stays on one line down to 320px.
 2. `header.hero` — h1, sub line, `$ wsx` prompt with blinking cursor, two hints, CTAs
 3. `#features` — value props as `.prop` rows (glyph / name / description)
-4. `#how` — quickstart command block with copy button; scrolls sideways
+4. `#modules` — the widget detail bar still, the layout editor (a lightbox
+   thumbnail) beside a Lua module's source, and screencast 03; the grid
+   stacks below 860px and the snippet scrolls sideways
+5. `#how` — quickstart command block with copy button; scrolls sideways
    below 620px instead of truncating commands
-5. `#see` — the attached-view still and two screencast slots
-6. `#cta` — clone line + buttons
-7. `footer` — links, tagline, license line
+6. `#see` — the attached-view still and two screencast slots
+7. `#cta` — clone line + buttons
+8. `footer` — links, tagline, license line
 
 ## Design system
 

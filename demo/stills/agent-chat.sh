@@ -12,7 +12,7 @@
 # Progress is tracked through wsx's own agent_messages table rather than fixed
 # sleeps, so a take waits exactly as long as the agents do.
 #
-# The bars wear the orange example bar theme over the jellybeans palette;
+# The bars wear the starship example bar theme (scene.sh picks the palette);
 # STILL_THEME=<file> shoots another theme.toml, STILL_THEME= the stock bars.
 #
 # Needs tmux, Chrome/Chromium, sqlite3 and logged-in `claude` + `codex` CLIs.

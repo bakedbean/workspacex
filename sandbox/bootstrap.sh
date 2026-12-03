@@ -195,6 +195,11 @@ DEMO_PATHS=(
   "$WORKTREES/toy-web/form-validation"
   "$WORKTREES/toy-web/persist-dark-mode"
   "$WORKTREES/toy-web/list-render-perf"
+  # pr-<n> review workspaces unreviewed_prs starts (sandbox/fixtures/gh/prs.tsv)
+  "$WORKTREES/toy-api/pr-41"
+  "$WORKTREES/toy-api/pr-43"
+  "$WORKTREES/toy-api/pr-44"
+  "$WORKTREES/toy-api/pr-46"
 )
 # Claude keys trust by its *canonical* cwd, so on macOS (where /tmp is a symlink
 # to /private/tmp) the physical form must be seeded as well as the tape-facing one.

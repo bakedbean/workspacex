@@ -3,10 +3,10 @@ SHELL := /usr/bin/env bash
 # (demo/out/...), so every recipe runs from the root.
 ROOT := $(realpath $(dir $(lastword $(MAKEFILE_LIST)))/..)
 
-.PHONY: all clips clean hero parallel hero-still agent-chat-still modules-still check
+.PHONY: all clips clean hero parallel modules hero-still agent-chat-still modules-still check
 
 all: clips
-clips: hero parallel
+clips: hero parallel modules
 
 clean:
 	@root="$${WSX_SANDBOX_ROOT:-$${WSX_DEMO_ROOT:-/tmp/wsx-demo}}"; \
@@ -29,6 +29,12 @@ hero:
 parallel:
 	cd $(ROOT) && bash sandbox/bootstrap.sh
 	cd $(ROOT) && bash demo/clips/02-parallel.sh
+
+# Clip 3 — the detail bar as widgets: Tab into unreviewed_prs (stub gh), Enter
+# starts a review workspace whose agent waits, then b adds a module live.
+modules:
+	cd $(ROOT) && bash sandbox/bootstrap.sh
+	cd $(ROOT) && bash demo/clips/03-modules.sh
 
 # Still — the dashboard under load (site hero image). Three repos, nine
 # workspaces, Claude + Codex on one of them, recaps inline and in the detail

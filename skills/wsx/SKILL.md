@@ -28,7 +28,7 @@ wsx workspace list --json      # + status, recap, agents, cached PR per workspac
 ## CLI surface
 
 ```
-wsx workspace create <repo> [--name <slug>] [--yolo] [--shared] [--start [--json]] [--agent claude|pi|hermes|codex|omp] [--prompt <text>] [--continues <slug>] [--stack-on <slug> [--at <rev>]]
+wsx workspace create <repo> [--name <slug>] [--yolo] [--shared] [--start [--json]] [--agent claude|pi|hermes|codex|omp|agy] [--prompt <text>] [--continues <slug>] [--stack-on <slug> [--at <rev>]]
 wsx new [--no-yolo] [--agent <kind>] [<repo> [task...]]
                                             # one step, for a person: create, start, send the task (yolo)
 wsx workspace path <repo> <slug>            # prints just the worktree path (script-friendly)
@@ -256,9 +256,15 @@ wsx workspace create <repo> --name <slug> --stack-on <layer below> \
     --at <last commit of this layer> --prompt "<brief>"
 ```
 
-`--at` must build on the layer below's branch tip, or create refuses and makes
-nothing. The new workspace joins the series as the next part, so
-`wsx series show --json` gives each part's `base` and `stacked_on`.
+After the reset, commits past it are reachable only through the noted SHA (or
+the reflog) until their layers exist, so create the layers right away. If this
+branch was already pushed, push the trim with `git push --force-with-lease`.
+
+`--at` takes a SHA or branch name. It resolves in the repo's main checkout, so
+don't pass HEAD-relative revs (`HEAD~2`). It must build on the layer below's
+branch tip, or create refuses and makes nothing. The new workspace joins the
+series as the next part, so `wsx series show --json` gives each part's `base`
+and `stacked_on`.
 
 **The layer brief** says: what the layer holds; that its PR is not open yet;
 to follow the user's rule on when to open it; to open it with `--base` from

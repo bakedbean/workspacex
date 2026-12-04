@@ -18,7 +18,7 @@ Creates a branch and worktree in `<repo>`, like `n` on the dashboard.
 | `--start` | Have the running dashboard start the agents in tmux, wait until they're live, and print the sessions to attach to. Implies `--shared`. |
 | `--json` | With `--start` only: print the workspace record on stdout, even when the start fails. |
 | `--agent <kind>` | `claude`, `pi`, `hermes`, `codex`, `omp` or `agy`. Overrides the `coding_agent` setting. See [Coding agents](../agents/coding-agents.md). |
-| `--prompt <text>` | Queue a first task for the primary agent, like an immediate [`wsx agent send`](agent.md#wsx-agent-send). It's queued as soon as the worktree is checked out, so the agent can start on it while the setup script is still running. If it can't be queued, the create fails. |
+| `--prompt <text>` | Queue a first task for the primary agent, like an immediate [`wsx agent send`](agent.md#wsx-agent-send). It's queued as soon as the worktree is checked out, so the agent can start on it while the setup script is still running; with `--stack-on` it's queued after the layer is linked to its series (after setup), not at checkout. If it can't be queued, the create fails. |
 | `--continues <slug>` | Join `<slug>`'s [series](#wsx-series-show) as its next part, starting a series if `<slug>` isn't in one. `<slug>` must be a workspace in the same repo. |
 | `--stack-on <slug>` | Start a stacked-PR layer: the new branch begins at `<slug>`'s branch tip, and the workspace joins `<slug>`'s series as its next part, recording `<slug>`'s part as its stack parent. Not combinable with `--continues`. `<slug>` must be a workspace in the same repo. |
 | `--at <rev>` | With `--stack-on` only: start from `<rev>` instead of the tip, to split a branch. `<rev>` must build on `<slug>`'s branch tip, or `create` refuses and makes nothing; trim `<slug>`'s branch to its layer first with `git reset --hard`. |
@@ -171,12 +171,16 @@ Names the feature the series builds. A new series has no title, and shows part 1
 wsx stack restack [--workspace <repo>/<slug>]
 ```
 
-Moves a stacked layer onto its new base after the layer below merges or changes. Layers come from `wsx workspace create --stack-on`; a workspace that isn't one is refused with `<slug> is not a stacked workspace`.
+Moves a stacked layer onto its new base after the layer below merges or changes. Layers come from `wsx workspace create --stack-on`; a workspace that isn't one is refused with `<slug> is not a stacked workspace`, and a layer already restacked onto the repo base with `<slug> already sits on the repo base`.
 
 It rebases the layer onto the parent's branch, or onto the repo's base branch once the parent has merged, and records that as the layer's new base. Then it prints:
 
 - `rebased onto <base> (<sha>)`, or `recorded <base> (<sha>) as the new base` when no rebase was needed, or `already up to date`;
 - `push: git push --force-with-lease`;
 - `check the PR base: gh pr edit --base <branch>` when the PR's base branch should change.
+
+It refuses, changing nothing, for:
+
+- uncommitted changes; a rebase, merge or cherry-pick in progress; a layer with no recorded base; a parent PR closed, or a parent workspace archived, without merging; a branch rewritten outside restack (a manual rebase, say), so its recorded base is no longer in its history.
 
 If the rebase stops on conflicts it prints `rebase onto <base> (<sha>) stopped on conflicts` and exits 1. Resolve them, run `git rebase --continue`, then run `wsx stack restack` again to record the new base. If GitHub can't be reached, it uses the last known PR state and says so.

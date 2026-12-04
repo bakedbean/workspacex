@@ -75,6 +75,10 @@ pub struct SeriesSlice {
     /// Parts before this one, oldest first.
     pub prior: Vec<PriorPart>,
     pub newest_part: u32,
+    /// The part this one is stacked on; `None` for a root part.
+    pub stacked_on: Option<PriorPart>,
+    /// The part below has merged, so this layer wants `wsx stack restack`.
+    pub needs_restack: bool,
 }
 
 /// `ws`'s slice of `series`, or `None` when it isn't a part. Live parts
@@ -85,28 +89,41 @@ pub fn series_slice(
     live_pr: impl Fn(WorkspaceId) -> Option<(u32, crate::git::forge::BranchLifecycle)>,
 ) -> Option<SeriesSlice> {
     let me = series.parts.iter().find(|p| p.workspace_id == ws)?;
+    let as_prior = |p: &crate::data::series::SeriesPart| {
+        let live = p
+            .archived_at
+            .is_none()
+            .then(|| live_pr(p.workspace_id))
+            .flatten();
+        PriorPart {
+            pr: live
+                .map(|(n, lc)| (n, Some(lc)))
+                .or(p.pr_number.map(|n| (n, p.pr_lifecycle))),
+            slug: p.slug.clone(),
+        }
+    };
     let prior = series
         .parts
         .iter()
         .filter(|p| p.part < me.part)
-        .map(|p| {
-            let live = p
-                .archived_at
-                .is_none()
-                .then(|| live_pr(p.workspace_id))
-                .flatten();
-            PriorPart {
-                pr: live
-                    .map(|(n, lc)| (n, Some(lc)))
-                    .or(p.pr_number.map(|n| (n, p.pr_lifecycle))),
-                slug: p.slug.clone(),
-            }
-        })
+        .map(as_prior)
         .collect();
+    let stacked_on = me
+        .stacked_on
+        .and_then(|n| series.parts.iter().find(|p| p.part == n))
+        .map(as_prior);
+    let needs_restack = stacked_on.as_ref().is_some_and(|p| {
+        matches!(
+            p.pr,
+            Some((_, Some(crate::git::forge::BranchLifecycle::PrMerged)))
+        )
+    });
     Some(SeriesSlice {
         part: me.part,
         title: series.display_title().to_string(),
         prior,
+        stacked_on,
+        needs_restack,
         newest_part: series.parts.iter().map(|p| p.part).max().unwrap_or(me.part),
     })
 }
@@ -118,7 +135,14 @@ const SERIES_TITLE_MIN: usize = 12;
 /// the oldest earlier parts fold into `+k` first, then the title is cut.
 fn part_line(s: &SeriesSlice, width: usize, theme: &Theme) -> Vec<Span<'static>> {
     use crate::ui::theme::lifecycle_chip;
-    let head = format!("{} · ", s.part);
+    let head = match &s.stacked_on {
+        Some(PriorPart {
+            pr: Some((n, _)), ..
+        }) => format!("{} on #{n} · ", s.part),
+        Some(p) => format!("{} on {} · ", s.part, p.slug),
+        None => format!("{} · ", s.part),
+    };
+    let restack = s.needs_restack.then_some("  restack");
     let tail = (s.newest_part > s.part).then(|| format!("  → part {}", s.newest_part));
     let items: Vec<Span<'static>> = s
         .prior
@@ -140,7 +164,9 @@ fn part_line(s: &SeriesSlice, width: usize, theme: &Theme) -> Vec<Span<'static>>
         items[k..].iter().map(|i| 2 + i.width()).sum::<usize>()
             + folded(k).map_or(0, |f| 2 + f.len())
     };
-    let fixed = display_width(&head) + tail.as_deref().map_or(0, display_width);
+    let fixed = display_width(&head)
+        + tail.as_deref().map_or(0, display_width)
+        + restack.map_or(0, display_width);
     let title_min = display_width(&s.title).min(SERIES_TITLE_MIN);
     let mut k = 0;
     while k < items.len() && fixed + title_min + prior_w(k) > width {
@@ -163,6 +189,9 @@ fn part_line(s: &SeriesSlice, width: usize, theme: &Theme) -> Vec<Span<'static>>
     }
     if let Some(t) = tail {
         out.push(Span::styled(t, theme.dim_style()));
+    }
+    if let Some(r) = restack {
+        out.push(Span::styled(r, theme.warn_style()));
     }
     out
 }
@@ -1468,6 +1497,7 @@ mod tests {
             title: "Focus view".into(),
             prior: vec![merged(466), merged(467), merged(468)],
             newest_part: 4,
+            ..Default::default()
         });
         let t = series_texts(&detail, 120);
         assert!(
@@ -1502,6 +1532,7 @@ mod tests {
             title: "T".into(),
             prior: vec![],
             newest_part: 3,
+            ..Default::default()
         });
         let t = series_texts(&detail, 120);
         assert!(t[1].trim_end().ends_with("→ part 3"), "{t:?}");
@@ -1518,6 +1549,7 @@ mod tests {
                 slug: "spike-it".into(),
             }],
             newest_part: 2,
+            ..Default::default()
         });
         assert!(series_texts(&detail, 120)[1].contains("spike-it"));
     }
@@ -1529,6 +1561,7 @@ mod tests {
             title: "word ".repeat(40),
             prior: (100..120).map(merged).collect(),
             newest_part: 22,
+            ..Default::default()
         });
         let t = series_texts(&detail, 60);
         let lines: Vec<&String> = t.iter().filter(|l| l.contains("part ")).collect();
@@ -1600,6 +1633,73 @@ mod tests {
         assert!(s1.prior.is_empty());
         assert_eq!(s1.newest_part, 3);
         assert!(series_slice(&sample_series(None), WorkspaceId(9), |_| None).is_none());
+    }
+
+    fn stacked_slice(parent: PriorPart, needs_restack: bool) -> SeriesSlice {
+        SeriesSlice {
+            part: 3,
+            title: "T".into(),
+            newest_part: 3,
+            stacked_on: Some(parent),
+            needs_restack,
+            ..Default::default()
+        }
+    }
+
+    #[test]
+    fn part_line_shows_stack_parent_pr() {
+        let open = PriorPart {
+            pr: Some((5228, Some(crate::git::forge::BranchLifecycle::PrOpen))),
+            slug: "layer-1".into(),
+        };
+        let t = series_texts(&with_series(stacked_slice(open, false)), 120);
+        assert!(t[1].contains("3 on #5228 · "), "{t:?}");
+    }
+
+    #[test]
+    fn part_line_shows_stack_parent_slug_without_pr() {
+        let none = PriorPart {
+            pr: None,
+            slug: "layer-1".into(),
+        };
+        let t = series_texts(&with_series(stacked_slice(none, false)), 120);
+        assert!(t[1].contains("3 on layer-1 · "), "{t:?}");
+    }
+
+    #[test]
+    fn part_line_flags_restack() {
+        let theme = Theme::wsx();
+        let spans = part_line(&stacked_slice(merged(1), true), 80, &theme);
+        let last = spans.last().unwrap();
+        assert!(last.content.trim_end().ends_with("restack"));
+        assert_eq!(last.style, theme.warn_style());
+        let t = series_texts(&with_series(stacked_slice(merged(1), true)), 120);
+        assert!(t[1].trim_end().ends_with("restack"), "{t:?}");
+    }
+
+    #[test]
+    fn series_slice_needs_restack_when_parent_merged() {
+        use crate::git::forge::BranchLifecycle::*;
+        let mut series = sample_series(Some("T"));
+        series.parts[1].stacked_on = Some(1);
+        let s = series_slice(&series, WorkspaceId(2), |_| None).unwrap();
+        assert_eq!(
+            s.stacked_on.as_ref().map(|p| p.slug.as_str()),
+            Some("focus-view-declutter")
+        );
+        assert!(s.needs_restack);
+        series.parts[1].stacked_on = None;
+        let s = series_slice(&series, WorkspaceId(2), |_| None).unwrap();
+        assert!(s.stacked_on.is_none() && !s.needs_restack);
+        series.parts[2].stacked_on = Some(2);
+        let s = series_slice(&series, WorkspaceId(3), |_| None).unwrap();
+        assert!(!s.needs_restack, "open parent: {:?}", s.stacked_on);
+        let live = |id: WorkspaceId| (id == WorkspaceId(2)).then_some((12, PrMerged));
+        assert!(
+            series_slice(&series, WorkspaceId(3), live)
+                .unwrap()
+                .needs_restack
+        );
     }
 
     #[test]

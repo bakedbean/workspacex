@@ -406,6 +406,29 @@ mod tests {
     }
 
     #[test]
+    fn v35_store_with_parts_upgrades_to_null_stack_fields() {
+        let (store, repo) = store_with_repo();
+        let (a, b) = (ws(&store, repo, "a"), ws(&store, repo, "b"));
+        store.continue_series(a, b).unwrap();
+        // Rewind to the v35 shape: parts exist, stack columns don't.
+        for c in ["stacked_on", "base_sha"] {
+            store
+                .conn()
+                .execute(&format!("ALTER TABLE series_parts DROP COLUMN {c}"), [])
+                .unwrap();
+        }
+        store.remigrate_from(35).unwrap();
+        let s = store.series_for_workspace(b).unwrap().unwrap();
+        assert_eq!(parts(&s), vec![(1, "a"), (2, "b")]);
+        assert!(
+            s.parts
+                .iter()
+                .all(|p| p.stacked_on.is_none() && p.base_sha.is_none())
+        );
+        store.set_part_stack(b, Some(1), Some("abc")).unwrap();
+    }
+
+    #[test]
     fn migration_reaches_v31_with_series_tables() {
         let (store, _) = store_with_repo();
         let v: i64 = store

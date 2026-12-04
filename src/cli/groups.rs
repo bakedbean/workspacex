@@ -31,7 +31,7 @@ pub static GROUPS: &[GroupInfo] = &[
         usage: None,
         commands: &[
             CmdInfo {
-                usage: "create <repo> [--name <slug>] [--yolo] [--shared] [--start [--json]] [--agent <kind>] [--prompt <text>] [--continues <slug>]",
+                usage: "create <repo> [--name <slug>] [--yolo] [--shared] [--start [--json]] [--agent <kind>] [--prompt <text>] [--continues <slug>] [--stack-on <slug> [--at <rev>]]",
                 blurb: "Create a workspace (branch + worktree), optionally seeding its agent",
             },
             CmdInfo {
@@ -326,6 +326,15 @@ pub static GROUPS: &[GroupInfo] = &[
                 blurb: "Name the feature the series builds (empty text clears it)",
             },
         ],
+    },
+    GroupInfo {
+        name: "stack",
+        blurb: "Stacked-PR layers (created with workspace create --stack-on)",
+        usage: None,
+        commands: &[CmdInfo {
+            usage: "restack [--workspace <repo>/<slug>]",
+            blurb: "Rebase this layer onto its new base after the layer below merges or changes",
+        }],
     },
     GroupInfo {
         name: "context",

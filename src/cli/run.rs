@@ -540,6 +540,8 @@ pub async fn run_cli(action: CliAction, dirs: &Dirs) -> Result<()> {
             start,
             json,
             continues,
+            stack_on,
+            at,
         } => {
             // With `--json`, stdout carries only the record, so the remote
             // picker can parse it; the human report moves to stderr.
@@ -550,6 +552,14 @@ pub async fn run_cli(action: CliAction, dirs: &Dirs) -> Result<()> {
             }
             let r = lookup_repo(&store, &repo)?;
             let continues_parent = resolve_continues(&store, &r, continues.as_deref())?;
+            // Before `create`, so a refusal makes no worktree.
+            let stack_start = match stack_on.as_deref() {
+                Some(slug) => Some(
+                    crate::commands::stack::prepare_stacked_create(&store, &r, slug, at.as_deref())
+                        .await?,
+                ),
+                None => None,
+            };
             let worktree_base = dirs.app_dir().join("worktrees");
             std::fs::create_dir_all(&worktree_base)?;
             // Inherit yolo + agent kind from the workspace this command runs
@@ -561,13 +571,14 @@ pub async fn run_cli(action: CliAction, dirs: &Dirs) -> Result<()> {
                 effective_create_flags(yolo, agent.as_deref(), parent.as_ref(), default_agent);
             // Queued once the worktree exists, so it can land while setup runs.
             // An agent that can't start gets no prompt; that's reported below.
-            let prompt_refusal = prompt.as_ref().and_then(|_| {
+            let mut prompt_refusal = prompt.as_ref().and_then(|_| {
                 let label = crate::data::agents::instance_label(agent_kind, 1);
                 refuse_missing_agent(agent_kind, &label, true).err()
             });
+            // A stacked create queues its prompt itself, once the link holds.
             let starter = prompt
                 .as_deref()
-                .filter(|_| prompt_refusal.is_none())
+                .filter(|_| prompt_refusal.is_none() && stack_start.is_none())
                 .map(|body| crate::data::workspace::StarterPrompt {
                     body,
                     from: sender_from_env(),
@@ -582,6 +593,7 @@ pub async fn run_cli(action: CliAction, dirs: &Dirs) -> Result<()> {
                 agent_kind,
                 &dirs.log_dir(),
                 starter,
+                stack_start.as_ref().map(|s| s.start.as_str()),
                 tokio_util::sync::CancellationToken::new(),
                 |_| {},
             )
@@ -625,6 +637,69 @@ pub async fn run_cli(action: CliAction, dirs: &Dirs) -> Result<()> {
                     ),
                 }
             }
+            let mut prompt_message_id = created.prompt_message_id;
+            let mut stack_failed = false;
+            if let Some(st) = &stack_start {
+                let p = &st.parent;
+                let linked = crate::commands::stack::link_stacked(
+                    &store,
+                    p.id,
+                    created.workspace.id,
+                    &st.parent_tip,
+                );
+                match linked {
+                    Ok(j) => {
+                        let series = store.series_for_workspace(created.workspace.id)?;
+                        let parent_part = series
+                            .as_ref()
+                            .and_then(|s| s.parts.iter().find(|x| x.workspace_id == p.id))
+                            .map_or(1, |x| x.part);
+                        let display = series
+                            .as_ref()
+                            .map(|s| s.display_title().to_string())
+                            .unwrap_or_default();
+                        say!(
+                            "{}",
+                            crate::commands::stack::stacked_report(
+                                &r.name,
+                                &p.name,
+                                parent_part,
+                                j.part,
+                                j.title.as_deref(),
+                                &display
+                            )
+                        );
+                        if let (Some(body), None) = (prompt.as_deref(), &prompt_refusal) {
+                            let id = store
+                                .primary_instance_id(created.workspace.id)?
+                                .ok_or_else(|| {
+                                    Error::UserInput(
+                                        "the new workspace has no primary agent".into(),
+                                    )
+                                })
+                                .and_then(|target| {
+                                    store.enqueue_message(
+                                        created.workspace.id,
+                                        target,
+                                        sender_from_env(),
+                                        body,
+                                    )
+                                });
+                            match id {
+                                Ok(id) => prompt_message_id = Some(id),
+                                Err(e) => prompt_refusal = Some(e),
+                            }
+                        }
+                    }
+                    Err(e) => {
+                        eprintln!(
+                            "error: created {}/{} but could not link it to {}'s stack: {e}; archive it and retry (wsx workspace archive {} {})",
+                            r.name, created.workspace.name, p.name, r.name, created.workspace.name
+                        );
+                        stack_failed = true;
+                    }
+                }
+            }
             if let Some(p) = &parent {
                 let mut inherited: Vec<String> = Vec::new();
                 if effective_yolo && !yolo {
@@ -656,8 +731,11 @@ pub async fn run_cli(action: CliAction, dirs: &Dirs) -> Result<()> {
                     say!("setup log: {}", log.display());
                 }
             }
+            if stack_failed {
+                std::process::exit(1);
+            }
             if let Some(prompt) = prompt.as_deref() {
-                match (created.prompt_message_id, prompt_refusal) {
+                match (prompt_message_id, prompt_refusal) {
                     (Some(id), _) => {
                         say!("queued starter prompt #{id} to primary");
                         warn_without_dashboard();
@@ -1310,9 +1388,18 @@ pub async fn run_cli(action: CliAction, dirs: &Dirs) -> Result<()> {
         CliAction::SeriesShow { workspace, json } => {
             let ws = target_workspace(&store, workspace.as_deref())?;
             let series = store.series_for_workspace(ws.id)?;
+            let mut repo_base = "main".to_string();
+            if series.is_some()
+                && let Some(repo) = store.repos()?.into_iter().find(|r| r.id == ws.repo_id)
+                && let Ok(r) =
+                    crate::git::resolve_repo_base_ref(&repo.path, repo.base_branch.as_deref()).await
+            {
+                let remotes = crate::git::remote_names(&repo.path).await;
+                repo_base = crate::git::base_branch_name(&r, &remotes);
+            }
             print!(
                 "{}",
-                crate::commands::series::show_output(series.as_ref(), json)
+                crate::commands::series::show_output(series.as_ref(), &repo_base, json)
             );
         }
         CliAction::SeriesTitle { title, workspace } => {
@@ -1324,6 +1411,36 @@ pub async fn run_cli(action: CliAction, dirs: &Dirs) -> Result<()> {
             match title.trim() {
                 "" => println!("series title cleared"),
                 t => println!("series title set: {t}"),
+            }
+        }
+        CliAction::StackRestack { workspace } => {
+            let ws = target_workspace(&store, workspace.as_deref())?;
+            let out = crate::commands::stack::restack(&store, &ws).await?;
+            for slug in &out.from_cache {
+                println!("note: couldn't reach GitHub; used the last known PR state for {slug}");
+            }
+            let short: String = out.sha.chars().take(7).collect();
+            use crate::commands::stack::RestackResult;
+            match &out.result {
+                RestackResult::UpToDate => println!("already up to date"),
+                RestackResult::Conflict { onto } => {
+                    println!("rebase onto {onto} ({short}) stopped on conflicts");
+                    println!(
+                        "resolve the conflicts, run git rebase --continue, then run wsx stack restack again to record the new base"
+                    );
+                    std::process::exit(1);
+                }
+                RestackResult::Recorded { onto } | RestackResult::Rebased { onto } => {
+                    if matches!(out.result, RestackResult::Recorded { .. }) {
+                        println!("recorded {onto} ({short}) as the new base");
+                    } else {
+                        println!("rebased onto {onto} ({short})");
+                    }
+                    println!("push: git push --force-with-lease");
+                    if let Some(base) = &out.retarget {
+                        println!("check the PR base: gh pr edit --base {base}");
+                    }
+                }
             }
         }
         CliAction::RecapClear => {

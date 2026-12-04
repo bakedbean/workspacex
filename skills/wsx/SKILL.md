@@ -28,13 +28,17 @@ wsx workspace list --json      # + status, recap, agents, cached PR per workspac
 ## CLI surface
 
 ```
-wsx workspace create <repo> [--name <slug>] [--yolo] [--shared] [--start [--json]] [--agent claude|pi|hermes|codex|omp] [--prompt <text>] [--continues <slug>]
+wsx workspace create <repo> [--name <slug>] [--yolo] [--shared] [--start [--json]] [--agent claude|pi|hermes|codex|omp|agy] [--prompt <text>] [--continues <slug>] [--stack-on <slug> [--at <rev>]]
 wsx new [--no-yolo] [--agent <kind>] [<repo> [task...]]
                                             # one step, for a person: create, start, send the task (yolo)
 wsx workspace path <repo> <slug>            # prints just the worktree path (script-friendly)
 wsx workspace rename <repo> <old> <new>     # renames slug AND git branch in sync;
                                             # the worktree directory does NOT move
 wsx workspace archive <repo> <slug> [--keep-worktree] [--force-delete-branch]
+wsx stack restack [--workspace <repo>/<slug>]
+                                            # rebase this stacked layer onto its new base
+wsx series show [--workspace <repo>/<slug>] [--json]
+                                            # parts, each with its PR base and stack parent
 
 wsx repo list
 wsx repo set-prefix <repo> <prefix>
@@ -235,6 +239,47 @@ The sibling session does not share your context — the brief is your handoff
 channel for the initial task. For anything that must outlive either session,
 propagate it via commits and PR bodies.
 
+## Stacking PRs
+
+**Every layer of a stack is its own workspace.** Never push a stack ref from a
+SHA (`git push origin <sha>:refs/heads/<branch>`) or from a workspace whose
+branch isn't that layer: the dashboard then shows no PR for the workspace, and
+the PR belongs to none.
+
+**Splitting a branch.** This workspace keeps the bottom layer; each later layer
+gets a workspace, bottom up:
+
+```
+git rev-parse HEAD                          # note it: the tip of the full branch
+git reset --hard <last commit of bottom layer>
+wsx workspace create <repo> --name <slug> --stack-on <layer below> \
+    --at <last commit of this layer> --prompt "<brief>"
+```
+
+After the reset, commits past it are reachable only through the noted SHA (or
+the reflog) until their layers exist, so create the layers right away. If this
+branch was already pushed, push the trim with `git push --force-with-lease`.
+
+`--at` takes a SHA or branch name. It resolves in the repo's main checkout, so
+don't pass HEAD-relative revs (`HEAD~2`). It must build on the layer below's
+branch tip, or create refuses and makes nothing. The new workspace joins the
+series as the next part, so `wsx series show --json` gives each part's `base`
+and `stacked_on`.
+
+**The layer brief** says: what the layer holds; that its PR is not open yet;
+to follow the user's rule on when to open it; to open it with `--base` from
+`wsx series show --json`; and to run `wsx stack restack` once the layer below
+merges or changes, then `git push --force-with-lease`.
+
+**New work on top of a layer** (not a split): `--stack-on <slug>` without `--at`
+starts from that layer's tip.
+
+**Restack.** `wsx stack restack` rebases this layer onto its new base (the
+parent's branch, or the repo base once the parent merged). It prints the push
+command and any `gh pr edit --base` to run; on conflicts, resolve, run
+`git rebase --continue`, then rerun it. The dashboard flags a layer that needs
+it with `restack`.
+
 ## Common mistakes (verbatim from baseline testing)
 
 - **Hallucinating syntax.** "I'll just try `wsx workspace create frontend bakedbean/foo`." Always re-read this skill's CLI surface before typing.
@@ -242,6 +287,7 @@ propagate it via commits and PR bodies.
 - **Editing files in a related repo's source path** (`/work/<repo>`). Those are read-only mirrors on whatever branch the source's main worktree is on — never write there. If the task needs changes in that repo, create a workspace and hand it off (see [Handing off to a new workspace](#handing-off-to-a-new-workspace)); `wsx workspace path` is for reading the sibling worktree, not for `cd`-ing in and editing it yourself.
 - **Committing on a placeholder branch.** If `git branch --show-current` shows the auto-generated slug (e.g. `bakedbean/merry-birch`) and you've decided what you're doing, rename via `wsx workspace rename` BEFORE committing.
 - **Assuming a sibling session "knows" what you decided.** Different sessions don't share state — the PR body and commit messages are your handoff channel.
+- **Pushing a stack layer from a SHA** instead of creating its workspace with `--stack-on`.
 - **Driving a workspace you created.** Creating a workspace and then `cd`-ing
   into it leaves it idle on the dashboard and piles its history into the wrong
   session. Create, brief, hand off.

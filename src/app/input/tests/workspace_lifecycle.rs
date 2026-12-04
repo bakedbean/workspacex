@@ -281,6 +281,7 @@ async fn y_in_confirm_archive_backgrounds_immediately_and_spawns_task() {
         crate::pty::session::AgentKind::Claude,
         log_dir_tmp.path(),
         None,
+        None,
         tokio_util::sync::CancellationToken::new(),
         |_| {},
     )
@@ -372,6 +373,7 @@ async fn y_in_confirm_archive_registers_in_flight_and_keeps_running_past_esc() {
         false,
         crate::pty::session::AgentKind::Claude,
         log_dir_tmp.path(),
+        None,
         None,
         tokio_util::sync::CancellationToken::new(),
         |_| {},
@@ -792,6 +794,7 @@ async fn create_in_folded_repo_unfolds_and_keeps_new_workspace_selected() {
         false,
         crate::pty::session::AgentKind::Claude,
         log_dir_tmp.path(),
+        None,
         None,
         tokio_util::sync::CancellationToken::new(),
         |_| {},

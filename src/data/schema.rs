@@ -18,7 +18,7 @@ use crate::error::Result;
 
 /// The `user_version` the last step of `migrate()` sets. Bump it with each
 /// new step.
-pub(crate) const SCHEMA_VERSION: i64 = 35;
+pub(crate) const SCHEMA_VERSION: i64 = 36;
 
 impl Store {
     pub(crate) fn migrate(&self) -> Result<()> {
@@ -296,6 +296,13 @@ impl Store {
                 "hide_in_progress INTEGER",
             )?;
             self.conn().execute("PRAGMA user_version = 35", [])?;
+        }
+        if v < 36 {
+            // Stacked workspaces: the part this one is stacked on and the
+            // base commit of its layer. NULL: not stacked.
+            self.add_column_if_missing("series_parts", "stacked_on", "stacked_on INTEGER")?;
+            self.add_column_if_missing("series_parts", "base_sha", "base_sha TEXT")?;
+            self.conn().execute("PRAGMA user_version = 36", [])?;
         }
         debug_assert_eq!(
             self.conn()

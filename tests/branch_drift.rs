@@ -49,6 +49,7 @@ async fn branch_rename_propagates_to_store() {
         wsx::pty::session::AgentKind::Claude,
         log_dir_tmp.path(),
         None,
+        None,
         tokio_util::sync::CancellationToken::new(),
         |_| {},
     )
@@ -186,6 +187,7 @@ async fn drift_does_not_repoll_pr_for_the_superseded_branch() {
         false,
         wsx::pty::session::AgentKind::Claude,
         log_dir_tmp.path(),
+        None,
         None,
         tokio_util::sync::CancellationToken::new(),
         |_| {},

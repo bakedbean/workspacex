@@ -40,7 +40,7 @@ pub(in crate::cli) fn parse_workspace(it: &mut Args) -> Result<CliAction> {
             let repo = it.next().ok_or_else(|| Error::Usage {
                 group: None,
                 msg:
-                    "workspace create <repo> [--name <slug>] [--yolo] [--shared] [--start [--json]] [--agent claude|pi|hermes|codex|omp|agy] [--prompt <text>] [--continues <slug>]"
+                    "workspace create <repo> [--name <slug>] [--yolo] [--shared] [--start [--json]] [--agent claude|pi|hermes|codex|omp|agy] [--prompt <text>] [--continues <slug>] [--stack-on <slug> [--at <rev>]]"
                         .into(),
             })?;
             let mut name: Option<String> = None;
@@ -51,6 +51,8 @@ pub(in crate::cli) fn parse_workspace(it: &mut Args) -> Result<CliAction> {
             let mut start = false;
             let mut json = false;
             let mut continues: Option<String> = None;
+            let mut stack_on: Option<String> = None;
+            let mut at: Option<String> = None;
             while let Some(arg) = it.next() {
                 match arg.as_str() {
                     "--continues" => {
@@ -58,6 +60,22 @@ pub(in crate::cli) fn parse_workspace(it: &mut Args) -> Result<CliAction> {
                             group: None,
                             msg: "--continues needs value (the slug of the workspace this continues)"
                                 .into(),
+                        })?);
+                    }
+                    "--stack-on" => {
+                        stack_on = Some(it.next().ok_or_else(|| {
+                            Error::Usage {
+                                group: None,
+                                msg:
+                                    "--stack-on needs value (the slug of the workspace to stack on)"
+                                        .into(),
+                            }
+                        })?);
+                    }
+                    "--at" => {
+                        at = Some(it.next().ok_or_else(|| Error::Usage {
+                            group: None,
+                            msg: "--at needs value (a commit on the --stack-on branch)".into(),
                         })?);
                     }
                     "--name" => {
@@ -121,6 +139,19 @@ pub(in crate::cli) fn parse_workspace(it: &mut Args) -> Result<CliAction> {
                     msg: "--json needs --start".into(),
                 });
             }
+            if stack_on.is_some() && continues.is_some() {
+                return Err(Error::Usage {
+                    group: None,
+                    msg: "--stack-on and --continues can't be combined (--stack-on already joins the series)"
+                        .into(),
+                });
+            }
+            if at.is_some() && stack_on.is_none() {
+                return Err(Error::Usage {
+                    group: None,
+                    msg: "--at needs --stack-on".into(),
+                });
+            }
             Ok(CliAction::WorkspaceCreate {
                 repo,
                 name,
@@ -131,6 +162,8 @@ pub(in crate::cli) fn parse_workspace(it: &mut Args) -> Result<CliAction> {
                 start,
                 json,
                 continues,
+                stack_on,
+                at,
             })
         }
         Some("list") => {

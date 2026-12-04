@@ -15,6 +15,7 @@ pub(crate) mod new;
 pub(crate) mod repo;
 pub(crate) mod reporting;
 pub(crate) mod series;
+pub(crate) mod stack;
 pub(crate) mod theme;
 pub(crate) mod workspace;
 
@@ -25,6 +26,7 @@ use new::parse_new;
 use repo::parse_repo;
 use reporting::{parse_context, parse_recap, parse_status};
 use series::parse_series;
+use stack::parse_stack;
 use theme::parse_theme;
 use workspace::{parse_shared, parse_workspace};
 
@@ -160,6 +162,7 @@ pub fn parse_args(args: Vec<String>) -> Result<CliAction> {
         "status" => parse_status(&mut it).map_err(|e| tag_group(e, group)),
         "recap" => parse_recap(&mut it).map_err(|e| tag_group(e, group)),
         "series" => parse_series(&mut it).map_err(|e| tag_group(e, group)),
+        "stack" => parse_stack(&mut it).map_err(|e| tag_group(e, group)),
         "context" => parse_context(&mut it).map_err(|e| tag_group(e, group)),
         "waybar" => parse_waybar(&mut it).map_err(|e| tag_group(e, group)),
         "desktop" => parse_desktop(&mut it).map_err(|e| tag_group(e, group)),

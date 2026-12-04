@@ -161,6 +161,7 @@ pub async fn create<F: FnMut(SetupLine) + Send>(
     agent: AgentKind,
     log_dir: &Path,
     prompt: Option<StarterPrompt<'_>>,
+    start_point: Option<&str>,
     cancel: tokio_util::sync::CancellationToken,
     on_setup_line: F,
 ) -> Result<CreatedWorkspace> {
@@ -177,11 +178,14 @@ pub async fn create<F: FnMut(SetupLine) + Send>(
     ensure_valid_branch(&repo.path, &branch).await?;
     let worktree_path = worktree_base.join(&repo.name).join(&name);
 
-    let base = repo
+    let repo_base = repo
         .base_branch
         .as_deref()
         .map(str::trim)
         .filter(|s| !s.is_empty());
+    // An explicit start point (a stacked layer's parent commit) replaces the
+    // repo base and is a local commit, so there is nothing to fetch.
+    let base = start_point.or(repo_base);
 
     // Insert the row BEFORE any slow I/O so the dashboard can show it the
     // instant creation starts — that immediacy is the whole point of
@@ -206,7 +210,11 @@ pub async fn create<F: FnMut(SetupLine) + Send>(
     let fetch_result = {
         let lock = crate::data::repo_lock::for_repo(repo.id);
         let _guard = lock.lock().await;
-        git::fetch_for_base(&repo.path, base).await
+        if start_point.is_none() {
+            git::fetch_for_base(&repo.path, base).await
+        } else {
+            Ok(())
+        }
     };
     if let Err(e) = fetch_result {
         store.set_workspace_state(id, WorkspaceState::Failed)?;
@@ -912,6 +920,7 @@ mod tests {
             crate::pty::session::AgentKind::Claude,
             log_dir_tmp.path(),
             None,
+            None,
             tokio_util::sync::CancellationToken::new(),
             |_| {},
         )
@@ -956,6 +965,7 @@ mod tests {
             false,
             crate::pty::session::AgentKind::Claude,
             log_dir_tmp.path(),
+            None,
             None,
             tokio_util::sync::CancellationToken::new(),
             |_| {},
@@ -1004,6 +1014,7 @@ mod tests {
                 false,
                 crate::pty::session::AgentKind::Claude,
                 log_dir_tmp.path(),
+                None,
                 None,
                 tokio_util::sync::CancellationToken::new(),
                 |_| {},
@@ -1076,6 +1087,7 @@ mod tests {
             crate::pty::session::AgentKind::Claude,
             log_dir_tmp.path(),
             None,
+            None,
             tokio_util::sync::CancellationToken::new(),
             |_| {},
         )
@@ -1087,6 +1099,60 @@ mod tests {
         assert_eq!(created.workspace.setup_status, SetupStatus::Skipped);
         assert!(!created.workspace.yolo);
         assert!(created.workspace.worktree_path.join(".git").exists());
+    }
+
+    #[tokio::test]
+    async fn create_with_start_point_branches_from_it() {
+        let store = Store::open_in_memory().unwrap();
+        let repo_dir = init_git_repo();
+        let git = |args: &[&str]| {
+            let out = std::process::Command::new("git")
+                .current_dir(repo_dir.path())
+                .args(args)
+                .output()
+                .unwrap();
+            assert!(out.status.success());
+            String::from_utf8(out.stdout).unwrap().trim().to_string()
+        };
+        git(&["commit", "--allow-empty", "-q", "-m", "c1"]);
+        let c1 = git(&["rev-parse", "HEAD"]);
+        git(&["commit", "--allow-empty", "-q", "-m", "c2"]);
+        let id = crate::data::repo::add(&store, repo_dir.path(), "demo", "wsx")
+            .await
+            .unwrap();
+        // No such remote: a fetch would fail, so success proves it was skipped.
+        store.set_repo_base_branch(id, Some("origin/main")).unwrap();
+        let repo = store
+            .repos()
+            .unwrap()
+            .into_iter()
+            .find(|r| r.id == id)
+            .unwrap();
+        let base = TempDir::new().unwrap();
+
+        let log_dir_tmp = tempfile::TempDir::new().unwrap();
+        let created = create(
+            &store,
+            &repo,
+            Some("alpha"),
+            base.path(),
+            false,
+            false,
+            crate::pty::session::AgentKind::Claude,
+            log_dir_tmp.path(),
+            None,
+            Some(&c1),
+            tokio_util::sync::CancellationToken::new(),
+            |_| {},
+        )
+        .await
+        .unwrap();
+        let head = std::process::Command::new("git")
+            .current_dir(&created.workspace.worktree_path)
+            .args(["rev-parse", "HEAD"])
+            .output()
+            .unwrap();
+        assert_eq!(String::from_utf8(head.stdout).unwrap().trim(), c1);
     }
 
     #[tokio::test]
@@ -1114,6 +1180,7 @@ mod tests {
             false,
             crate::pty::session::AgentKind::Claude,
             log_dir_tmp.path(),
+            None,
             None,
             tokio_util::sync::CancellationToken::new(),
             |_| {},
@@ -1147,6 +1214,7 @@ mod tests {
             false,
             crate::pty::session::AgentKind::Claude,
             log_dir_tmp.path(),
+            None,
             None,
             tokio_util::sync::CancellationToken::new(),
             |_| {},
@@ -1182,6 +1250,7 @@ mod tests {
             crate::pty::session::AgentKind::Claude,
             log_dir_tmp.path(),
             None,
+            None,
             tokio_util::sync::CancellationToken::new(),
             |_| {},
         )
@@ -1215,6 +1284,7 @@ mod tests {
             false,
             crate::pty::session::AgentKind::Claude,
             log_dir_tmp.path(),
+            None,
             None,
             tokio_util::sync::CancellationToken::new(),
             |_| {},
@@ -1343,6 +1413,7 @@ mod tests {
             false,
             crate::pty::session::AgentKind::Claude,
             log_dir_tmp.path(),
+            None,
             None,
             tokio_util::sync::CancellationToken::new(),
             |_| {},
@@ -1486,6 +1557,7 @@ mod tests {
             crate::pty::session::AgentKind::Claude,
             log_dir_tmp.path(),
             None,
+            None,
             tokio_util::sync::CancellationToken::new(),
             |_| {},
         )
@@ -1569,6 +1641,7 @@ mod tests {
             false,
             crate::pty::session::AgentKind::Claude,
             log_dir_tmp.path(),
+            None,
             None,
             tokio_util::sync::CancellationToken::new(),
             |_| {},
@@ -1664,6 +1737,7 @@ mod tests {
             crate::pty::session::AgentKind::Claude,
             log_dir_tmp.path(),
             None,
+            None,
             tokio_util::sync::CancellationToken::new(),
             |_| {},
         )
@@ -1707,6 +1781,7 @@ mod tests {
             false,
             crate::pty::session::AgentKind::Claude,
             log_dir_tmp.path(),
+            None,
             None,
             tokio_util::sync::CancellationToken::new(),
             |_| {},
@@ -1754,6 +1829,7 @@ mod tests {
             false,
             crate::pty::session::AgentKind::Claude,
             log_dir_tmp.path(),
+            None,
             None,
             tokio_util::sync::CancellationToken::new(),
             |_| {},
@@ -1828,6 +1904,7 @@ mod tests {
             false,
             crate::pty::session::AgentKind::Claude,
             log_dir_tmp.path(),
+            None,
             None,
             tokio_util::sync::CancellationToken::new(),
             |_| {},
@@ -1905,6 +1982,7 @@ mod tests {
             crate::pty::session::AgentKind::Claude,
             log_dir_tmp.path(),
             None,
+            None,
             cancel,
             |_| {},
         )
@@ -1969,6 +2047,7 @@ mod tests {
             false,
             crate::pty::session::AgentKind::Claude,
             log_dir_tmp.path(),
+            None,
             None,
             cancel,
             |_| {},
@@ -2185,6 +2264,7 @@ mod tests {
                 body: "hi",
                 from: None,
             }),
+            None,
             CancellationToken::new(),
             |_| {},
         )
@@ -2255,6 +2335,7 @@ mod tests {
                 body: "look at ticket 42",
                 from: None,
             }),
+            None,
             CancellationToken::new(),
             |_| {},
         )
@@ -2786,6 +2867,7 @@ mod tests {
             crate::pty::session::AgentKind::Claude,
             log_dir_tmp.path(),
             None,
+            None,
             tokio_util::sync::CancellationToken::new(),
             |_| {},
         )
@@ -2842,6 +2924,7 @@ mod tests {
             false,
             crate::pty::session::AgentKind::Claude,
             &log_dir,
+            None,
             None,
             tokio_util::sync::CancellationToken::new(),
             move |line| {
@@ -2904,6 +2987,7 @@ mod tests {
             false,
             crate::pty::session::AgentKind::Claude,
             log_dir_tmp.path(),
+            None,
             None,
             tokio_util::sync::CancellationToken::new(),
             |_| {},
@@ -3057,6 +3141,7 @@ mod tests {
             false,
             crate::pty::session::AgentKind::Claude,
             log_dir_tmp.path(),
+            None,
             None,
             tokio_util::sync::CancellationToken::new(),
             |_| {},
@@ -3418,6 +3503,7 @@ mod tests {
             crate::pty::session::AgentKind::Claude,
             log_dir_tmp.path(),
             None,
+            None,
             tokio_util::sync::CancellationToken::new(),
             |_| {},
         )
@@ -3486,6 +3572,7 @@ mod tests {
             false,
             crate::pty::session::AgentKind::Claude,
             log_dir_tmp.path(),
+            None,
             None,
             tokio_util::sync::CancellationToken::new(),
             |_| {},

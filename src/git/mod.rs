@@ -1099,13 +1099,13 @@ pub async fn rebase_onto(worktree: &Path, onto: &str, upstream: &str) -> Result<
 pub async fn resolve_repo_base_ref(repo: &Path, base_branch: Option<&str>) -> Result<String> {
     let value = base_branch.map(str::trim).filter(|s| !s.is_empty());
     let Some(value) = value else {
-        // origin/HEAD gives `origin/<b>`; its bare `main` fallback goes
-        // through `origin/<name>` so a local branch is never the base.
-        let base = resolve_base_branch(repo).await;
-        let candidate = match base.contains('/') {
-            true => base,
-            false => format!("origin/{base}"),
-        };
+        // origin/HEAD read unshortened: `--short` turns `origin/main` into
+        // `remotes/origin/main` when a tag shadows it. Fallback: origin/main.
+        let candidate = run(repo, &["symbolic-ref", "refs/remotes/origin/HEAD"])
+            .await
+            .ok()
+            .and_then(|o| o.trim().strip_prefix("refs/remotes/").map(str::to_string))
+            .unwrap_or_else(|| "origin/main".to_string());
         return match rev_parse(repo, &format!("refs/remotes/{candidate}")).await {
             Ok(_) => Ok(candidate),
             Err(_) => Err(Error::UserInput(format!(

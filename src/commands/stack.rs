@@ -39,7 +39,9 @@ pub async fn prepare_stacked_create(
                 repo.name
             ))
         })?;
-    let parent_tip = crate::git::rev_parse(&repo.path, &parent.branch).await?;
+    // Qualified so a same-named tag can't stand in for the branch.
+    let parent_tip =
+        crate::git::rev_parse(&repo.path, &format!("refs/heads/{}", parent.branch)).await?;
     let start = match at {
         Some(rev) => crate::git::rev_parse(&repo.path, rev).await?,
         None => parent_tip.clone(),
@@ -269,6 +271,13 @@ where
             ws.name
         )));
     }
+    // `rebase_onto` rewrites whatever HEAD is, so it must be this layer.
+    if crate::git::current_branch(wt).await? != ws.branch {
+        return Err(Error::UserInput(format!(
+            "{}'s worktree is not on its branch; check out {} before restacking",
+            ws.name, ws.branch
+        )));
+    }
     let status = crate::git::workspace_status(wt).await?;
     if status.modified > 0 || status.untracked > 0 {
         return Err(Error::UserInput(format!(
@@ -325,7 +334,7 @@ where
     };
     let onto = match new_on {
         Some(_) => crate::git::rev_parse(wt, &format!("refs/heads/{target_ref}")).await?,
-        None => crate::git::rev_parse(wt, &target_ref).await?,
+        None => crate::git::rev_parse(wt, &format!("refs/remotes/{target_ref}")).await?,
     };
     let retarget = (new_on != me.stacked_on).then_some(base_name);
     let outcome = |result| RestackOutcome {
@@ -335,21 +344,31 @@ where
         from_cache: from_cache.clone(),
     };
 
+    let base_in_head = crate::git::is_ancestor(wt, &base_sha, "HEAD").await?;
+    let rewritten = || {
+        Error::UserInput(format!(
+            "{}'s branch was rewritten outside restack (a manual rebase, or a conflicted restack finished after its base moved), so its recorded base is no longer in its history; inspect `git log`, then re-run once the layer sits on its base",
+            ws.name
+        ))
+    };
     if onto == base_sha && new_on == me.stacked_on {
-        return Ok(outcome(RestackResult::UpToDate));
+        return match base_in_head {
+            true => Ok(outcome(RestackResult::UpToDate)),
+            false => Err(rewritten()),
+        };
     }
-    // A re-run after the user finished a conflicted rebase: just record.
-    if crate::git::is_ancestor(wt, &onto, "HEAD").await? {
+    // A re-run after the user finished a conflicted rebase: just record. A
+    // target behind the recorded base (the parent moved backwards) isn't
+    // that case; it falls through to a real rebase that drops those commits.
+    let behind_base = onto != base_sha && crate::git::is_ancestor(wt, &onto, &base_sha).await?;
+    if !behind_base && crate::git::is_ancestor(wt, &onto, "HEAD").await? {
         store.set_part_stack(ws.id, new_on, Some(&onto))?;
         return Ok(outcome(RestackResult::Recorded { onto: target_ref }));
     }
     // Rebasing from a base outside HEAD's history would replay the wrong
     // commits, so a branch rewritten behind restack's back is refused.
-    if !crate::git::is_ancestor(wt, &base_sha, "HEAD").await? {
-        return Err(Error::UserInput(format!(
-            "{}'s branch was rewritten outside restack (a manual rebase, or a conflicted restack finished after its base moved), so its recorded base is no longer in its history; inspect `git log`, then re-run once the layer sits on its base",
-            ws.name
-        )));
+    if !base_in_head {
+        return Err(rewritten());
     }
     match crate::git::rebase_onto(wt, &onto, &base_sha).await? {
         RebaseOutcome::Done => {
@@ -438,6 +457,19 @@ mod tests {
         assert_eq!(s.parent.id, parent.id);
         assert_eq!(s.parent_tip, tip);
         assert_eq!(s.start, tip);
+    }
+
+    #[tokio::test]
+    async fn stacked_start_ignores_tag_shadowing_parent_branch() {
+        let (_d, store, repo, _, _) = fixture();
+        git(&repo.path, &["tag", "wsx/a", "main"]);
+        let s = prepare_stacked_create(&store, &repo, "a", None)
+            .await
+            .unwrap();
+        let tip = crate::git::rev_parse(&repo.path, "refs/heads/wsx/a")
+            .await
+            .unwrap();
+        assert_eq!(s.parent_tip, tip);
     }
 
     #[tokio::test]
@@ -854,6 +886,74 @@ mod tests {
         assert!(err.contains("rewritten outside restack"), "{err}");
         assert_eq!(sha(&s.wt_b, "HEAD"), head);
         assert_eq!(child_part(&s).base_sha, before);
+    }
+
+    #[tokio::test]
+    async fn restack_refuses_rewritten_branch_even_when_parent_unchanged() {
+        let s = stack_fixture();
+        git(&s.wt_b, &["rebase", "-q", "--onto", "origin/main", "wsx/a"]);
+        let err = run_with(&s, PrOpen).await.unwrap_err().to_string();
+        assert!(err.contains("rewritten outside restack"), "{err}");
+    }
+
+    #[tokio::test]
+    async fn restack_follows_parent_moved_backwards() {
+        let s = stack_fixture();
+        // The parent drops p2; the child must drop it too, not adopt it.
+        git(&s.wt_a, &["reset", "-q", "--hard", "HEAD~1"]);
+        let p1 = sha(&s.wt_a, "HEAD");
+        let out = run_with(&s, PrOpen).await.unwrap();
+        assert_eq!(
+            out.result,
+            RestackResult::Rebased {
+                onto: "wsx/a".into()
+            }
+        );
+        assert_eq!(
+            git_out(&s.wt_b, &["log", "--format=%s", "wsx/a..HEAD"]),
+            "c1"
+        );
+        assert_eq!(sha(&s.wt_b, "HEAD^"), p1);
+        assert_eq!(child_part(&s).base_sha.as_deref(), Some(p1.as_str()));
+    }
+
+    #[tokio::test]
+    async fn restack_refuses_detached_head() {
+        let s = stack_fixture();
+        git(&s.wt_b, &["checkout", "-q", "--detach"]);
+        commit(&s.wt_a, "p3");
+        let head = sha(&s.wt_b, "HEAD");
+        let before = child_part(&s).base_sha;
+        let err = run_with(&s, PrOpen).await.unwrap_err().to_string();
+        assert!(err.contains("check out wsx/b"), "{err}");
+        assert_eq!(sha(&s.wt_b, "HEAD"), head);
+        assert_eq!(child_part(&s).base_sha, before);
+    }
+
+    #[tokio::test]
+    async fn restack_refuses_other_branch_checked_out() {
+        let s = stack_fixture();
+        git(&s.wt_b, &["checkout", "-q", "-b", "tmp"]);
+        commit(&s.wt_a, "p3");
+        let (tmp, layer) = (sha(&s.wt_b, "tmp"), sha(&s.wt_b, "wsx/b"));
+        let before = child_part(&s).base_sha;
+        let err = run_with(&s, PrOpen).await.unwrap_err().to_string();
+        assert!(err.contains("check out wsx/b"), "{err}");
+        assert_eq!(sha(&s.wt_b, "tmp"), tmp);
+        assert_eq!(sha(&s.wt_b, "wsx/b"), layer);
+        assert_eq!(child_part(&s).base_sha, before);
+    }
+
+    #[tokio::test]
+    async fn restack_ignores_tag_shadowing_remote_base() {
+        let s = stack_fixture();
+        write_commit(&s.origin, "p1", "p1 squashed", "squash: p1 + p2");
+        let main = sha(&s.origin, "HEAD");
+        // A tag named like the remote ref, pointing at the old base.
+        git(&s.repo, &["tag", "origin/main", "refs/remotes/origin/main"]);
+        run_with(&s, PrMerged).await.unwrap();
+        assert_eq!(sha(&s.wt_b, "HEAD^"), main);
+        assert_eq!(child_part(&s).base_sha.as_deref(), Some(main.as_str()));
     }
 
     #[tokio::test]

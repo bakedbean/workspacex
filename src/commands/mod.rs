@@ -19,4 +19,5 @@ pub mod remotes;
 pub mod series;
 pub mod shared;
 pub mod shared_hosts;
+pub mod stack;
 pub mod tags;

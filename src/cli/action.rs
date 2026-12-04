@@ -167,6 +167,11 @@ pub enum CliAction {
         /// Slug of a same-repo workspace whose series this one joins as the
         /// next part (`--continues`).
         continues: Option<String>,
+        /// Slug of a same-repo workspace whose branch tip this one starts
+        /// from, joining its series with the link recorded (`--stack-on`).
+        stack_on: Option<String>,
+        /// With `stack_on`: start from this commit instead of the tip.
+        at: Option<String>,
     },
     WorkspaceList {
         repo: Option<String>,

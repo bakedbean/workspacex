@@ -1712,6 +1712,8 @@ fn parses_workspace_create_minimal() {
             start: false,
             json: false,
             continues: None,
+            stack_on: None,
+            at: None,
         } => {
             assert_eq!(repo, "backend");
             assert!(name.is_none());
@@ -1968,6 +1970,8 @@ async fn workspace_create_with_prompt_queues_it_to_the_new_primary() {
             start: false,
             json: false,
             continues: None,
+            stack_on: None,
+            at: None,
         },
         &dirs,
     )
@@ -2008,6 +2012,8 @@ fn create_with_prompt(name: &str, prompt: &str) -> CliAction {
         start: false,
         json: false,
         continues: None,
+        stack_on: None,
+        at: None,
     }
 }
 
@@ -2135,6 +2141,8 @@ async fn workspace_create_without_prompt_queues_nothing() {
             start: false,
             json: false,
             continues: None,
+            stack_on: None,
+            at: None,
         },
         &dirs,
     )
@@ -4162,6 +4170,50 @@ fn parses_workspace_create_continues() {
 }
 
 #[test]
+fn create_parses_stack_on_and_at() {
+    match parse(&["workspace", "create", "r", "--stack-on", "a", "--at", "abc"]).unwrap() {
+        CliAction::WorkspaceCreate { stack_on, at, .. } => {
+            assert_eq!(stack_on.as_deref(), Some("a"));
+            assert_eq!(at.as_deref(), Some("abc"));
+        }
+        other => panic!("unexpected: {other:?}"),
+    }
+    match parse(&["workspace", "create", "r", "--stack-on", "a"]).unwrap() {
+        CliAction::WorkspaceCreate { stack_on, at, .. } => {
+            assert_eq!(stack_on.as_deref(), Some("a"));
+            assert!(at.is_none());
+        }
+        other => panic!("unexpected: {other:?}"),
+    }
+}
+
+#[test]
+fn create_rejects_stack_on_with_continues() {
+    let e = parse(&[
+        "workspace",
+        "create",
+        "r",
+        "--stack-on",
+        "a",
+        "--continues",
+        "b",
+    ]);
+    assert!(matches!(e, Err(Error::Usage { .. })), "{e:?}");
+}
+
+#[test]
+fn create_rejects_at_without_stack_on() {
+    let e = parse(&["workspace", "create", "r", "--at", "abc"]);
+    assert!(matches!(e, Err(Error::Usage { .. })), "{e:?}");
+}
+
+#[test]
+fn create_rejects_stack_on_without_value() {
+    let e = parse(&["workspace", "create", "r", "--stack-on"]);
+    assert!(matches!(e, Err(Error::Usage { .. })), "{e:?}");
+}
+
+#[test]
 fn parses_series_show() {
     for argv in [&["series"][..], &["series", "show"][..]] {
         assert!(matches!(
@@ -4259,6 +4311,8 @@ async fn workspace_create_continues_joins_the_parents_series() {
         start: false,
         json: false,
         continues: continues.map(String::from),
+        stack_on: None,
+        at: None,
     };
     run_cli(create("one", None), &dirs).await.unwrap();
     run_cli(create("two", Some("one")), &dirs).await.unwrap();

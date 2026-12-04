@@ -3,7 +3,8 @@
 /// Removes Claude Code's `<pasted_content id="…">` wrapper tags (added when a
 /// prompt arrives as a bracketed paste), keeping the pasted text itself.
 /// Only tags alone on their line count, so inline mentions of the tag survive.
-/// Unclosed blocks and closing tags without the id are tolerated.
+/// Tags aren't paired or id-matched, so unclosed blocks are tolerated. The
+/// result is trimmed.
 pub fn strip_pasted_content(text: &str) -> String {
     let mut out = String::with_capacity(text.len());
     let mut rest = text;
@@ -125,5 +126,19 @@ mod tests {
             strip_pasted_content("<pasted_content id=\"d4\">\n</pasted_content id=\"d4\">\n"),
             ""
         );
+    }
+
+    #[test]
+    fn keeps_malformed_tags_and_tags_sharing_their_line() {
+        let text = "<pasted_content id=\"e5\"\nno closing bracket";
+        assert_eq!(strip_pasted_content(text), text);
+        let text = "<pasted_content id=\"e5\"> then prose";
+        assert_eq!(strip_pasted_content(text), text);
+    }
+
+    #[test]
+    fn preserves_unicode_payloads() {
+        let text = "<pasted_content id=\"f6\">\ncafé — 日本語 🚀\n</pasted_content id=\"f6\">";
+        assert_eq!(strip_pasted_content(text), "café — 日本語 🚀");
     }
 }

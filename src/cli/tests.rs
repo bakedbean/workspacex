@@ -2586,6 +2586,7 @@ fn registry_matches_dispatched_groups() {
         "status",
         "recap",
         "series",
+        "stack",
         "context",
         "waybar",
         "desktop",

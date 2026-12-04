@@ -1404,6 +1404,36 @@ pub async fn run_cli(action: CliAction, dirs: &Dirs) -> Result<()> {
                 t => println!("series title set: {t}"),
             }
         }
+        CliAction::StackRestack { workspace } => {
+            let ws = target_workspace(&store, workspace.as_deref())?;
+            let out = crate::commands::stack::restack(&store, &ws).await?;
+            for slug in &out.from_cache {
+                println!("note: couldn't reach GitHub; used the last known PR state for {slug}");
+            }
+            let short: String = out.sha.chars().take(7).collect();
+            use crate::commands::stack::RestackResult;
+            match &out.result {
+                RestackResult::UpToDate => println!("already up to date"),
+                RestackResult::Conflict { onto } => {
+                    println!("rebase onto {onto} ({short}) stopped on conflicts");
+                    println!(
+                        "resolve the conflicts, run git rebase --continue, then run wsx stack restack again to record the new base"
+                    );
+                    std::process::exit(1);
+                }
+                RestackResult::Recorded { onto } | RestackResult::Rebased { onto } => {
+                    if matches!(out.result, RestackResult::Recorded { .. }) {
+                        println!("recorded {onto} ({short}) as the new base");
+                    } else {
+                        println!("rebased onto {onto} ({short})");
+                    }
+                    println!("push: git push --force-with-lease");
+                    if let Some(base) = &out.retarget {
+                        println!("check the PR base: gh pr edit --base {base}");
+                    }
+                }
+            }
+        }
         CliAction::RecapClear => {
             let ws = resolve_current_workspace(&store)?;
             store.clear_workspace_recap(ws.id)?;

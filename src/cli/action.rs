@@ -339,6 +339,10 @@ pub enum CliAction {
         title: String,
         workspace: Option<String>,
     },
+    /// `wsx stack restack` — rebase a stacked layer onto its new base.
+    StackRestack {
+        workspace: Option<String>,
+    },
     /// `wsx context show` — print the workspace context digest.
     ContextShow {
         workspace: Option<String>,

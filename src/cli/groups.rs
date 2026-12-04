@@ -328,6 +328,15 @@ pub static GROUPS: &[GroupInfo] = &[
         ],
     },
     GroupInfo {
+        name: "stack",
+        blurb: "Stacked-PR layers (created with workspace create --stack-on)",
+        usage: None,
+        commands: &[CmdInfo {
+            usage: "restack [--workspace <repo>/<slug>]",
+            blurb: "Rebase this layer onto its new base after the layer below merges or changes",
+        }],
+    },
+    GroupInfo {
         name: "context",
         blurb: "Workspace context digest for editor-hosted agents",
         usage: None,

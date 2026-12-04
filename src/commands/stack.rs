@@ -1,9 +1,17 @@
 //! `wsx workspace create --stack-on`: start a layer of a stacked-PR split
 //! from the branch of the layer below, and record that link on the series.
+//! `wsx stack restack`: move a layer onto its new base once the layer below
+//! merges or changes.
 
-use crate::data::series::SeriesJoin;
+use std::collections::{BTreeMap, BTreeSet};
+use std::future::Future;
+use std::path::Path;
+
+use crate::data::series::{SeriesJoin, SeriesPart};
 use crate::data::store::{Repo, Store, Workspace, WorkspaceId};
 use crate::error::{Error, Result};
+use crate::git::RebaseOutcome;
+use crate::git::forge::BranchLifecycle;
 
 /// What `prepare_stacked_create` resolved before anything is created.
 #[derive(Debug, Clone)]
@@ -90,9 +98,258 @@ pub fn stacked_report(
     }
 }
 
+/// An ancestor part as restack's planner sees it.
+#[derive(Debug, Clone, PartialEq, Eq)]
+pub struct AncestorView {
+    pub part: u32,
+    pub slug: String,
+    pub branch: String,
+    pub live: bool,
+    pub lifecycle: Option<BranchLifecycle>,
+    pub stacked_on: Option<u32>,
+}
+
+#[derive(Debug, Clone, PartialEq, Eq)]
+pub enum RestackTarget {
+    Part { part: u32, branch: String },
+    RepoBase,
+}
+
+fn not_stacked(slug: &str) -> Error {
+    Error::UserInput(format!("{slug} is not a stacked workspace"))
+}
+
+/// Walk up from `me.stacked_on`, skipping merged layers, to the first live
+/// unmerged one (or the repo base when every ancestor merged).
+pub fn plan_restack(
+    me: &SeriesPart,
+    ancestors: &BTreeMap<u32, AncestorView>,
+) -> Result<RestackTarget> {
+    let mut next = me.stacked_on.ok_or_else(|| not_stacked(&me.slug))?;
+    let mut seen = BTreeSet::new();
+    loop {
+        if !seen.insert(next) {
+            return Err(Error::UserInput(format!(
+                "{}'s stack loops back to part {next}",
+                me.slug
+            )));
+        }
+        let a = ancestors.get(&next).ok_or_else(|| {
+            Error::UserInput(format!(
+                "part {next} below {} is missing from its series",
+                me.slug
+            ))
+        })?;
+        match a.lifecycle {
+            Some(BranchLifecycle::PrMerged) => match a.stacked_on {
+                Some(p) => next = p,
+                None => return Ok(RestackTarget::RepoBase),
+            },
+            Some(BranchLifecycle::PrClosed) => {
+                return Err(Error::UserInput(format!(
+                    "{}'s PR was closed without merging; reopen or merge it before restacking {}",
+                    a.slug, me.slug
+                )));
+            }
+            _ if a.live => {
+                return Ok(RestackTarget::Part {
+                    part: a.part,
+                    branch: a.branch.clone(),
+                });
+            }
+            _ => {
+                return Err(Error::UserInput(format!(
+                    "{} was archived without its PR merging; {} has no base to restack onto",
+                    a.slug, me.slug
+                )));
+            }
+        }
+    }
+}
+
+/// Ask GitHub for a part's PR state; `(cached, true)` when it can't answer.
+/// `cached` is `scm_cache` for a live part, the part snapshot otherwise.
+pub async fn resolve_lifecycle(
+    part: &SeriesPart,
+    repo_path: &Path,
+    cached: Option<BranchLifecycle>,
+) -> (Option<BranchLifecycle>, bool) {
+    let query = match (part.archived_at, part.pr_number) {
+        (None, _) => part.branch.clone(),
+        (Some(_), Some(n)) => n.to_string(),
+        (Some(_), None) => return (cached, false),
+    };
+    match crate::git::forge::fetch_pr_status_basic(repo_path, &query).await {
+        Ok(Some(s)) => (Some(s.lifecycle), false),
+        _ => (cached, true),
+    }
+}
+
+#[derive(Debug, Clone, PartialEq, Eq)]
+pub enum RestackResult {
+    UpToDate,
+    Recorded { onto: String },
+    Rebased { onto: String },
+    Conflict { onto: String },
+}
+
+/// `RestackResult` plus what the CLI prints alongside it.
+#[derive(Debug, Clone, PartialEq, Eq)]
+pub struct RestackOutcome {
+    pub result: RestackResult,
+    /// The new base commit.
+    pub sha: String,
+    /// The PR's new base branch, when the layer moved to a different parent.
+    pub retarget: Option<String>,
+    /// Slugs whose PR state came from the cache because `gh` couldn't answer.
+    pub from_cache: Vec<String>,
+}
+
+/// Rebase `ws` onto its new base (spec: `wsx stack restack`, steps 1-7).
+pub async fn restack(store: &Store, ws: &Workspace) -> Result<RestackOutcome> {
+    let repo_path = repo_for(store, ws)?.path;
+    let cache = store.all_scm_cache()?;
+    restack_with(store, ws, |p: SeriesPart| {
+        let cached = match p.archived_at {
+            None => cache.get(&p.workspace_id).and_then(|c| c.pr_lifecycle),
+            Some(_) => p.pr_lifecycle,
+        };
+        let repo_path = repo_path.clone();
+        async move { resolve_lifecycle(&p, &repo_path, cached).await }
+    })
+    .await
+}
+
+fn repo_for(store: &Store, ws: &Workspace) -> Result<Repo> {
+    store
+        .repos()?
+        .into_iter()
+        .find(|r| r.id == ws.repo_id)
+        .ok_or_else(|| Error::UserInput(format!("{}'s repo is not registered", ws.name)))
+}
+
+/// `restack` with the PR-state lookup injected (tests pass a stub).
+pub async fn restack_with<F, Fut>(
+    store: &Store,
+    ws: &Workspace,
+    lifecycle: F,
+) -> Result<RestackOutcome>
+where
+    F: Fn(SeriesPart) -> Fut,
+    Fut: Future<Output = (Option<BranchLifecycle>, bool)>,
+{
+    let series = store
+        .series_for_workspace(ws.id)?
+        .ok_or_else(|| not_stacked(&ws.name))?;
+    let me = series
+        .parts
+        .iter()
+        .find(|p| p.workspace_id == ws.id)
+        .cloned()
+        .ok_or_else(|| not_stacked(&ws.name))?;
+    if me.stacked_on.is_none() {
+        return Err(not_stacked(&ws.name));
+    }
+    let base_sha = me.base_sha.clone().ok_or_else(|| {
+        Error::UserInput(format!(
+            "{} was created before stacking was recorded (no base commit), so restack can't tell its commits from the parent's",
+            ws.name
+        ))
+    })?;
+    let wt = &ws.worktree_path;
+    if crate::git::operation_in_progress(wt).await? {
+        return Err(Error::UserInput(format!(
+            "{} has a rebase, merge or cherry-pick in progress; finish or abort it first",
+            ws.name
+        )));
+    }
+    let status = crate::git::workspace_status(wt).await?;
+    if status.modified > 0 || status.untracked > 0 {
+        return Err(Error::UserInput(format!(
+            "{} has uncommitted changes; commit or stash them before restacking",
+            ws.name
+        )));
+    }
+
+    // Resolve PR state up the chain until the first unmerged layer, which
+    // is as far as the planner walks.
+    let mut ancestors = BTreeMap::new();
+    let mut from_cache = Vec::new();
+    let mut next = me.stacked_on;
+    while let Some(n) = next {
+        if ancestors.contains_key(&n) {
+            break;
+        }
+        let Some(p) = series.parts.iter().find(|p| p.part == n) else {
+            break;
+        };
+        let (lc, cached) = lifecycle(p.clone()).await;
+        if cached {
+            from_cache.push(p.slug.clone());
+        }
+        ancestors.insert(
+            n,
+            AncestorView {
+                part: n,
+                slug: p.slug.clone(),
+                branch: p.branch.clone(),
+                live: p.archived_at.is_none(),
+                lifecycle: lc,
+                stacked_on: p.stacked_on,
+            },
+        );
+        next = match lc {
+            Some(BranchLifecycle::PrMerged) => p.stacked_on,
+            _ => None,
+        };
+    }
+
+    let target = plan_restack(&me, &ancestors)?;
+    let repo = repo_for(store, ws)?;
+    let (target_ref, new_on, base_name) = match target {
+        RestackTarget::Part { part, branch } => (branch.clone(), Some(part), branch),
+        RestackTarget::RepoBase => {
+            let r =
+                crate::git::resolve_repo_base_ref(&repo.path, repo.base_branch.as_deref()).await?;
+            crate::git::fetch_for_base(&repo.path, Some(&r)).await?;
+            let name =
+                crate::git::base_branch_name(&r, &crate::git::remote_names(&repo.path).await);
+            (r, None, name)
+        }
+    };
+    let onto = match new_on {
+        Some(_) => crate::git::rev_parse(wt, &format!("refs/heads/{target_ref}")).await?,
+        None => crate::git::rev_parse(wt, &target_ref).await?,
+    };
+    let retarget = (new_on != me.stacked_on).then_some(base_name);
+    let outcome = |result| RestackOutcome {
+        result,
+        sha: onto.clone(),
+        retarget: retarget.clone(),
+        from_cache: from_cache.clone(),
+    };
+
+    if onto == base_sha && new_on == me.stacked_on {
+        return Ok(outcome(RestackResult::UpToDate));
+    }
+    // A re-run after the user finished a conflicted rebase: just record.
+    if crate::git::is_ancestor(wt, &onto, "HEAD").await? {
+        store.set_part_stack(ws.id, new_on, Some(&onto))?;
+        return Ok(outcome(RestackResult::Recorded { onto: target_ref }));
+    }
+    match crate::git::rebase_onto(wt, &onto, &base_sha).await? {
+        RebaseOutcome::Done => {
+            store.set_part_stack(ws.id, new_on, Some(&onto))?;
+            Ok(outcome(RestackResult::Rebased { onto: target_ref }))
+        }
+        RebaseOutcome::Conflict => Ok(outcome(RestackResult::Conflict { onto: target_ref })),
+    }
+}
+
 #[cfg(test)]
 mod tests {
     use super::*;
+    use crate::data::series::SeriesPart;
     use crate::data::store::NewWorkspace;
     use crate::pty::session::AgentKind;
     use std::path::{Path, PathBuf};
@@ -224,5 +481,373 @@ mod tests {
             stacked_report("demo", "a", 1, 2, Some("Feat"), "Feat"),
             "stacked on demo/a (part 1) as part 2 of \"Feat\""
         );
+    }
+
+    fn part(n: u32, slug: &str, stacked_on: Option<u32>) -> SeriesPart {
+        SeriesPart {
+            series_id: crate::data::series::SeriesId(1),
+            part: n,
+            workspace_id: WorkspaceId(n as i64),
+            slug: slug.into(),
+            branch: format!("wsx/{slug}"),
+            pr_number: None,
+            pr_lifecycle: None,
+            archived_at: None,
+            stacked_on,
+            base_sha: Some("b".into()),
+        }
+    }
+
+    fn view(
+        n: u32,
+        slug: &str,
+        live: bool,
+        lifecycle: Option<BranchLifecycle>,
+        stacked_on: Option<u32>,
+    ) -> (u32, AncestorView) {
+        (
+            n,
+            AncestorView {
+                part: n,
+                slug: slug.into(),
+                branch: format!("wsx/{slug}"),
+                live,
+                lifecycle,
+                stacked_on,
+            },
+        )
+    }
+
+    use BranchLifecycle::{PrClosed, PrMerged, PrOpen};
+
+    #[test]
+    fn plan_targets_live_unmerged_parent() {
+        let me = part(2, "b", Some(1));
+        let a = BTreeMap::from([view(1, "a", true, Some(PrOpen), None)]);
+        assert_eq!(
+            plan_restack(&me, &a).unwrap(),
+            RestackTarget::Part {
+                part: 1,
+                branch: "wsx/a".into()
+            }
+        );
+    }
+
+    #[test]
+    fn plan_targets_repo_base_when_bottom_parent_merged() {
+        let me = part(2, "b", Some(1));
+        let a = BTreeMap::from([view(1, "a", false, Some(PrMerged), None)]);
+        assert_eq!(plan_restack(&me, &a).unwrap(), RestackTarget::RepoBase);
+    }
+
+    #[test]
+    fn plan_skips_every_merged_ancestor() {
+        let me = part(3, "c", Some(2));
+        let a = BTreeMap::from([
+            view(1, "a", false, Some(PrMerged), None),
+            view(2, "b", true, Some(PrMerged), Some(1)),
+        ]);
+        assert_eq!(plan_restack(&me, &a).unwrap(), RestackTarget::RepoBase);
+    }
+
+    #[test]
+    fn plan_stops_at_first_live_unmerged_ancestor() {
+        let me = part(3, "c", Some(2));
+        let a = BTreeMap::from([
+            view(1, "a", true, Some(PrOpen), None),
+            view(2, "b", true, Some(PrMerged), Some(1)),
+        ]);
+        assert_eq!(
+            plan_restack(&me, &a).unwrap(),
+            RestackTarget::Part {
+                part: 1,
+                branch: "wsx/a".into()
+            }
+        );
+    }
+
+    #[test]
+    fn plan_refuses_closed_parent() {
+        let me = part(2, "b", Some(1));
+        let a = BTreeMap::from([view(1, "a", true, Some(PrClosed), None)]);
+        let err = plan_restack(&me, &a).unwrap_err().to_string();
+        assert!(err.contains("closed") && err.contains('a'), "{err}");
+    }
+
+    #[test]
+    fn plan_refuses_archived_unmerged_parent() {
+        let me = part(2, "b", Some(1));
+        let a = BTreeMap::from([view(1, "a", false, Some(PrOpen), None)]);
+        let err = plan_restack(&me, &a).unwrap_err().to_string();
+        assert!(err.contains("archived") && err.contains('a'), "{err}");
+    }
+
+    #[test]
+    fn plan_refuses_unstacked_workspace() {
+        let me = part(1, "a", None);
+        let err = plan_restack(&me, &BTreeMap::new()).unwrap_err().to_string();
+        assert!(err.contains("a is not a stacked workspace"), "{err}");
+    }
+
+    fn sha(dir: &Path, rev: &str) -> String {
+        let out = Command::new("git")
+            .current_dir(dir)
+            .args(["rev-parse", rev])
+            .output()
+            .unwrap();
+        String::from_utf8(out.stdout).unwrap().trim().to_string()
+    }
+
+    fn git_out(dir: &Path, args: &[&str]) -> String {
+        let out = Command::new("git")
+            .current_dir(dir)
+            .args(args)
+            .output()
+            .unwrap();
+        String::from_utf8(out.stdout).unwrap().trim().to_string()
+    }
+
+    fn write_commit(dir: &Path, f: &str, body: &str, msg: &str) {
+        std::fs::write(dir.join(f), body).unwrap();
+        git(dir, &["add", f]);
+        git(dir, &["commit", "-q", "-m", msg]);
+    }
+
+    /// `origin` with main; a clone where `a` (wsx/a: p1, p2) is part 1 and
+    /// `b` (wsx/b: c1 on p2) is stacked on it as part 2.
+    struct Stack {
+        _d: tempfile::TempDir,
+        store: Store,
+        origin: PathBuf,
+        wt_a: PathBuf,
+        wt_b: PathBuf,
+        child: Workspace,
+    }
+
+    fn stack_fixture() -> Stack {
+        let d = tempfile::TempDir::new().unwrap();
+        let origin = d.path().join("origin");
+        let repo = d.path().join("repo");
+        std::fs::create_dir(&origin).unwrap();
+        git(&origin, &["init", "-q", "-b", "main"]);
+        git(&origin, &["config", "user.email", "t@e.com"]);
+        git(&origin, &["config", "user.name", "T"]);
+        commit(&origin, "base");
+        git(
+            d.path(),
+            &[
+                "clone",
+                "-q",
+                origin.to_str().unwrap(),
+                repo.to_str().unwrap(),
+            ],
+        );
+        git(&repo, &["config", "user.email", "t@e.com"]);
+        git(&repo, &["config", "user.name", "T"]);
+        let wt_a = d.path().join("wt-a");
+        let wt_b = d.path().join("wt-b");
+        let add = |path: &Path, branch: &str, from: &str| {
+            git(
+                &repo,
+                &[
+                    "worktree",
+                    "add",
+                    "-q",
+                    "--no-track",
+                    "-b",
+                    branch,
+                    path.to_str().unwrap(),
+                    from,
+                ],
+            )
+        };
+        add(&wt_a, "wsx/a", "origin/main");
+        commit(&wt_a, "p1");
+        commit(&wt_a, "p2");
+        add(&wt_b, "wsx/b", "wsx/a");
+        commit(&wt_b, "c1");
+
+        let store = Store::open_in_memory().unwrap();
+        let id = store.add_repo(&repo, "demo", "wsx").unwrap();
+        let mk = |name: &str, branch: &str, path: &Path| {
+            store
+                .insert_workspace(&NewWorkspace {
+                    repo_id: id,
+                    name,
+                    branch,
+                    worktree_path: path,
+                    yolo: false,
+                    agent: AgentKind::Claude,
+                    shared: false,
+                })
+                .unwrap()
+        };
+        let a = mk("a", "wsx/a", &wt_a);
+        let b = mk("b", "wsx/b", &wt_b);
+        link_stacked(&store, a, b, &sha(&wt_a, "HEAD")).unwrap();
+        let child = store
+            .workspaces(id)
+            .unwrap()
+            .into_iter()
+            .find(|w| w.id == b)
+            .unwrap();
+        Stack {
+            _d: d,
+            store,
+            origin,
+            wt_a,
+            wt_b,
+            child,
+        }
+    }
+
+    fn child_part(s: &Stack) -> SeriesPart {
+        s.store
+            .series_for_workspace(s.child.id)
+            .unwrap()
+            .unwrap()
+            .parts
+            .into_iter()
+            .find(|p| p.workspace_id == s.child.id)
+            .unwrap()
+    }
+
+    async fn run_with(s: &Stack, lc: BranchLifecycle) -> Result<RestackOutcome> {
+        restack_with(
+            &s.store,
+            &s.child,
+            move |_| async move { (Some(lc), false) },
+        )
+        .await
+    }
+
+    #[tokio::test]
+    async fn restack_after_squash_merge_replays_only_own_commits() {
+        let s = stack_fixture();
+        // The squash differs from p2 (edited in review), so replaying the
+        // parent's commits would conflict rather than drop out as empty.
+        std::fs::write(s.origin.join("p1"), "p1").unwrap();
+        write_commit(&s.origin, "p2", "p2 reviewed", "squash: p1 + p2");
+        let main = sha(&s.origin, "HEAD");
+        let out = run_with(&s, PrMerged).await.unwrap();
+        assert_eq!(
+            out.result,
+            RestackResult::Rebased {
+                onto: "origin/main".into()
+            }
+        );
+        assert_eq!(out.retarget.as_deref(), Some("main"));
+        assert_eq!(
+            git_out(&s.wt_b, &["log", "--format=%s", "origin/main..HEAD"]),
+            "c1"
+        );
+        assert_eq!(
+            git_out(&s.wt_b, &["diff", "--name-only", "origin/main", "HEAD"]),
+            "c1"
+        );
+        assert_eq!(sha(&s.wt_b, "HEAD^"), main);
+        let p = child_part(&s);
+        assert_eq!(p.stacked_on, None);
+        assert_eq!(p.base_sha.as_deref(), Some(main.as_str()));
+    }
+
+    #[tokio::test]
+    async fn restack_onto_parent_new_tip() {
+        let s = stack_fixture();
+        commit(&s.wt_a, "p3");
+        let tip = sha(&s.wt_a, "HEAD");
+        let out = run_with(&s, PrOpen).await.unwrap();
+        assert_eq!(
+            out.result,
+            RestackResult::Rebased {
+                onto: "wsx/a".into()
+            }
+        );
+        assert_eq!(out.retarget, None);
+        assert_eq!(sha(&s.wt_b, "HEAD^"), tip);
+        let p = child_part(&s);
+        assert_eq!(p.stacked_on, Some(1));
+        assert_eq!(p.base_sha.as_deref(), Some(tip.as_str()));
+    }
+
+    #[tokio::test]
+    async fn restack_up_to_date() {
+        let s = stack_fixture();
+        let head = sha(&s.wt_b, "HEAD");
+        let out = restack_with(&s.store, &s.child, |_| async { (Some(PrOpen), true) })
+            .await
+            .unwrap();
+        assert_eq!(out.result, RestackResult::UpToDate);
+        assert_eq!(out.from_cache, vec!["a".to_string()]);
+        assert_eq!(sha(&s.wt_b, "HEAD"), head);
+    }
+
+    #[tokio::test]
+    async fn restack_refuses_dirty_worktree() {
+        let s = stack_fixture();
+        std::fs::write(s.wt_b.join("c1"), "edited").unwrap();
+        let err = run_with(&s, PrOpen).await.unwrap_err().to_string();
+        assert!(err.contains("uncommitted changes"), "{err}");
+    }
+
+    #[tokio::test]
+    async fn restack_refuses_mid_rebase() {
+        let s = stack_fixture();
+        let p = git_out(&s.wt_b, &["rev-parse", "--git-path", "rebase-merge"]);
+        let p = PathBuf::from(p);
+        let p = if p.is_absolute() { p } else { s.wt_b.join(p) };
+        std::fs::create_dir_all(p).unwrap();
+        let err = run_with(&s, PrOpen).await.unwrap_err().to_string();
+        assert!(err.contains("in progress"), "{err}");
+    }
+
+    #[tokio::test]
+    async fn restack_conflict_leaves_row_untouched() {
+        let s = stack_fixture();
+        let before = child_part(&s).base_sha;
+        write_commit(&s.wt_a, "c1", "parent", "p3");
+        let out = run_with(&s, PrOpen).await.unwrap();
+        assert_eq!(
+            out.result,
+            RestackResult::Conflict {
+                onto: "wsx/a".into()
+            }
+        );
+        assert_eq!(child_part(&s).base_sha, before);
+    }
+
+    #[tokio::test]
+    async fn restack_rerun_after_manual_continue_only_records() {
+        let s = stack_fixture();
+        write_commit(&s.wt_a, "c1", "parent", "p3");
+        let tip = sha(&s.wt_a, "HEAD");
+        run_with(&s, PrOpen).await.unwrap();
+        std::fs::write(s.wt_b.join("c1"), "resolved").unwrap();
+        git(&s.wt_b, &["add", "c1"]);
+        let ok = Command::new("git")
+            .current_dir(&s.wt_b)
+            .env("GIT_EDITOR", "true")
+            .args(["rebase", "--continue"])
+            .status()
+            .unwrap()
+            .success();
+        assert!(ok);
+        let head = sha(&s.wt_b, "HEAD");
+        let out = run_with(&s, PrOpen).await.unwrap();
+        assert_eq!(
+            out.result,
+            RestackResult::Recorded {
+                onto: "wsx/a".into()
+            }
+        );
+        assert_eq!(sha(&s.wt_b, "HEAD"), head);
+        assert_eq!(child_part(&s).base_sha.as_deref(), Some(tip.as_str()));
+    }
+
+    #[tokio::test]
+    async fn lifecycle_falls_back_to_cache_when_gh_fails() {
+        let p = part(1, "a", None);
+        let got = resolve_lifecycle(&p, Path::new("/nonexistent/wsx-repo"), Some(PrMerged)).await;
+        assert_eq!(got, (Some(PrMerged), true));
     }
 }

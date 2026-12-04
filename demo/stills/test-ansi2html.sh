@@ -7,6 +7,7 @@ set -euo pipefail
 HERE="$(cd "$(dirname "$0")" && pwd)"
 python3 - "$HERE" <<'PY'
 import sys
+sys.dont_write_bytecode = True
 sys.path.insert(0, sys.argv[1])
 from ansi2html import convert
 row0 = "\x1b[48;2;108;108;108m counts"   # bg still open at end of row

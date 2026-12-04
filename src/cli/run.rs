@@ -1388,9 +1388,18 @@ pub async fn run_cli(action: CliAction, dirs: &Dirs) -> Result<()> {
         CliAction::SeriesShow { workspace, json } => {
             let ws = target_workspace(&store, workspace.as_deref())?;
             let series = store.series_for_workspace(ws.id)?;
+            let mut repo_base = "main".to_string();
+            if series.is_some()
+                && let Some(repo) = store.repos()?.into_iter().find(|r| r.id == ws.repo_id)
+                && let Ok(r) =
+                    crate::git::resolve_repo_base_ref(&repo.path, repo.base_branch.as_deref()).await
+            {
+                let remotes = crate::git::remote_names(&repo.path).await;
+                repo_base = crate::git::base_branch_name(&r, &remotes);
+            }
             print!(
                 "{}",
-                crate::commands::series::show_output(series.as_ref(), json)
+                crate::commands::series::show_output(series.as_ref(), &repo_base, json)
             );
         }
         CliAction::SeriesTitle { title, workspace } => {

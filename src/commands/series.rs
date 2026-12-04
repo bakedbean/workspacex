@@ -11,6 +11,9 @@ pub struct PartView {
     pub pr_number: Option<u32>,
     pub pr_state: Option<&'static str>,
     pub archived: bool,
+    /// Bare branch to open this part's PR against.
+    pub base: String,
+    pub stacked_on: Option<u32>,
 }
 
 #[derive(Debug, Clone, serde::Serialize)]
@@ -20,8 +23,14 @@ pub struct SeriesView {
     pub parts: Vec<PartView>,
 }
 
-impl From<&Series> for SeriesView {
-    fn from(s: &Series) -> Self {
+impl SeriesView {
+    /// `repo_base` is the bare repo base branch, used by parts not stacked.
+    pub fn new(s: &Series, repo_base: &str) -> Self {
+        let base_of = |p: &crate::data::series::SeriesPart| {
+            p.stacked_on
+                .and_then(|n| s.parts.iter().find(|q| q.part == n))
+                .map_or_else(|| repo_base.to_string(), |q| q.branch.clone())
+        };
         Self {
             title: s.title.clone(),
             display_title: s.display_title().to_string(),
@@ -35,6 +44,8 @@ impl From<&Series> for SeriesView {
                     pr_number: p.pr_number,
                     pr_state: p.pr_lifecycle.map(lifecycle_to_str),
                     archived: p.archived_at.is_some(),
+                    base: base_of(p),
+                    stacked_on: p.stacked_on,
                 })
                 .collect(),
         }
@@ -42,18 +53,18 @@ impl From<&Series> for SeriesView {
 }
 
 /// What `wsx series show` prints; `null` under `--json` outside a series.
-pub fn show_output(series: Option<&Series>, json: bool) -> String {
+pub fn show_output(series: Option<&Series>, repo_base: &str, json: bool) -> String {
     match (series, json) {
         (None, true) => "null\n".into(),
         (None, false) => "not part of a series\n".into(),
         (Some(s), true) => {
-            let view = SeriesView::from(s);
+            let view = SeriesView::new(s, repo_base);
             format!(
                 "{}\n",
                 serde_json::to_string_pretty(&view).unwrap_or_default()
             )
         }
-        (Some(s), false) => render_series(&SeriesView::from(s)),
+        (Some(s), false) => render_series(&SeriesView::new(s, repo_base)),
     }
 }
 
@@ -74,7 +85,8 @@ pub fn continues_report(
 }
 
 /// The title, then one aligned line per part: number, slug, branch, PR,
-/// and `archived` for parts whose workspace is gone.
+/// `on part N` for stacked parts, and `archived` for parts whose workspace
+/// is gone.
 pub fn render_series(v: &SeriesView) -> String {
     let w = |f: fn(&PartView) -> usize| v.parts.iter().map(f).max().unwrap_or(0);
     let (num_w, slug_w, branch_w) = (
@@ -88,14 +100,20 @@ pub fn render_series(v: &SeriesView) -> String {
         _ => String::new(),
     };
     let pr_w = v.parts.iter().map(|p| pr(p).len()).max().unwrap_or(0);
+    let stack = |p: &PartView| {
+        p.stacked_on
+            .map_or(String::new(), |n| format!("on part {n}"))
+    };
+    let stack_w = v.parts.iter().map(|p| stack(p).len()).max().unwrap_or(0);
     let mut out = format!("{}\n", v.display_title);
     for p in &v.parts {
         let line = format!(
-            "  {:>num_w$}  {:<slug_w$}  {:<branch_w$}  {:<pr_w$}  {}",
+            "  {:>num_w$}  {:<slug_w$}  {:<branch_w$}  {:<pr_w$}  {:<stack_w$}  {}",
             p.part,
             p.slug,
             p.branch,
             pr(p),
+            stack(p),
             if p.archived { "archived" } else { "" },
         );
         out.push_str(line.trim_end());
@@ -146,7 +164,7 @@ mod tests {
 
     #[test]
     fn renders_title_then_parts_in_order() {
-        let out = render_series(&SeriesView::from(&series(Some("Focus view"))));
+        let out = render_series(&SeriesView::new(&series(Some("Focus view")), "main"));
         let lines: Vec<&str> = out.lines().collect();
         assert_eq!(lines[0], "Focus view");
         assert!(lines[1].contains("1") && lines[1].contains("focus-view-declutter"));
@@ -159,7 +177,7 @@ mod tests {
 
     #[test]
     fn untitled_series_heads_with_part_one_slug() {
-        let view = SeriesView::from(&series(None));
+        let view = SeriesView::new(&series(None), "main");
         assert_eq!(view.title, None);
         assert_eq!(view.display_title, "focus-view-declutter");
         assert!(render_series(&view).starts_with("focus-view-declutter\n"));
@@ -167,7 +185,7 @@ mod tests {
 
     #[test]
     fn columns_line_up() {
-        let out = render_series(&SeriesView::from(&series(None)));
+        let out = render_series(&SeriesView::new(&series(None), "main"));
         let col = |l: &str| l.find("x/").unwrap();
         let lines: Vec<&str> = out.lines().skip(1).collect();
         assert!(lines.iter().all(|l| col(l) == col(lines[0])), "{out}");
@@ -175,11 +193,33 @@ mod tests {
 
     #[test]
     fn show_output_outside_a_series() {
-        assert_eq!(show_output(None, false), "not part of a series\n");
-        assert_eq!(show_output(None, true), "null\n");
+        assert_eq!(show_output(None, "main", false), "not part of a series\n");
+        assert_eq!(show_output(None, "main", true), "null\n");
         let s = series(Some("T"));
-        assert!(show_output(Some(&s), true).contains("\"display_title\": \"T\""));
-        assert!(show_output(Some(&s), false).starts_with("T\n"));
+        assert!(show_output(Some(&s), "main", true).contains("\"display_title\": \"T\""));
+        assert!(show_output(Some(&s), "main", false).starts_with("T\n"));
+    }
+
+    #[test]
+    fn show_json_includes_base_and_stacked_on() {
+        let mut s = series(None);
+        s.parts[1].stacked_on = Some(1);
+        let v: serde_json::Value =
+            serde_json::from_str(&show_output(Some(&s), "main", true)).unwrap();
+        assert_eq!(v["parts"][1]["base"], "x/focus-view-declutter");
+        assert_eq!(v["parts"][1]["stacked_on"], 1);
+        assert_eq!(v["parts"][0]["base"], "main");
+        assert!(v["parts"][0]["stacked_on"].is_null());
+    }
+
+    #[test]
+    fn render_marks_stacked_parts() {
+        let mut s = series(None);
+        s.parts[1].stacked_on = Some(1);
+        let out = render_series(&SeriesView::new(&s, "main"));
+        let lines: Vec<&str> = out.lines().collect();
+        assert!(lines[2].contains("on part 1"), "{out}");
+        assert!(!lines[1].contains("on part"), "{out}");
     }
 
     #[test]

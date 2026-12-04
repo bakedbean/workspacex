@@ -836,12 +836,16 @@ pub(super) mod tests {
             resolve_repo_base_ref(p, Some("  ")).await.unwrap(),
             "origin/main"
         );
+        // origin/HEAD unset: the bare `main` fallback maps to origin/main.
+        git_sync(p, &["remote", "set-head", "origin", "-d"]);
+        assert_eq!(resolve_repo_base_ref(p, None).await.unwrap(), "origin/main");
         // A local `main` with no remote must not be accepted as the base.
         let local_only = init_repo();
-        assert!(matches!(
-            resolve_repo_base_ref(local_only.path(), None).await,
-            Err(Error::UserInput(_))
-        ));
+        let err = resolve_repo_base_ref(local_only.path(), None).await;
+        assert!(
+            matches!(&err, Err(Error::UserInput(m)) if m.contains("wsx repo set-base-branch <repo> origin/<branch>")),
+            "{err:?}"
+        );
         // No origin/HEAD and no commits: the "main" fallback must not resolve.
         let empty = TempDir::new().unwrap();
         git_sync(empty.path(), &["init", "-q", "-b", "main"]);
@@ -1095,13 +1099,18 @@ pub async fn rebase_onto(worktree: &Path, onto: &str, upstream: &str) -> Result<
 pub async fn resolve_repo_base_ref(repo: &Path, base_branch: Option<&str>) -> Result<String> {
     let value = base_branch.map(str::trim).filter(|s| !s.is_empty());
     let Some(value) = value else {
+        // origin/HEAD gives `origin/<b>`; its bare `main` fallback goes
+        // through `origin/<name>` so a local branch is never the base.
         let base = resolve_base_branch(repo).await;
-        let remote_ref = format!("refs/remotes/{base}");
-        return match rev_parse(repo, &remote_ref).await {
-            Ok(_) => Ok(base),
+        let candidate = match base.contains('/') {
+            true => base,
+            false => format!("origin/{base}"),
+        };
+        return match rev_parse(repo, &format!("refs/remotes/{candidate}")).await {
+            Ok(_) => Ok(candidate),
             Err(_) => Err(Error::UserInput(format!(
-                "cannot determine the repo's remote base branch (tried `{base}`); set the repo's \
-                 base branch (`wsx repo` base branch setting) or run `git remote set-head origin -a`"
+                "cannot determine the repo's remote base branch (tried `{candidate}`); run \
+                 `wsx repo set-base-branch <repo> origin/<branch>` or `git remote set-head origin -a`"
             ))),
         };
     };

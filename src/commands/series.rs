@@ -107,13 +107,17 @@ pub fn render_series(v: &SeriesView) -> String {
     let stack_w = v.parts.iter().map(|p| stack(p).len()).max().unwrap_or(0);
     let mut out = format!("{}\n", v.display_title);
     for p in &v.parts {
+        // The stack column only exists when some part is stacked.
+        let stack_col = match stack_w {
+            0 => String::new(),
+            _ => format!("{:<stack_w$}  ", stack(p)),
+        };
         let line = format!(
-            "  {:>num_w$}  {:<slug_w$}  {:<branch_w$}  {:<pr_w$}  {:<stack_w$}  {}",
+            "  {:>num_w$}  {:<slug_w$}  {:<branch_w$}  {:<pr_w$}  {stack_col}{}",
             p.part,
             p.slug,
             p.branch,
             pr(p),
-            stack(p),
             if p.archived { "archived" } else { "" },
         );
         out.push_str(line.trim_end());
@@ -220,6 +224,16 @@ mod tests {
         let lines: Vec<&str> = out.lines().collect();
         assert!(lines[2].contains("on part 1"), "{out}");
         assert!(!lines[1].contains("on part"), "{out}");
+    }
+
+    #[test]
+    fn unstacked_series_has_no_empty_stack_column() {
+        let out = render_series(&SeriesView::new(&series(None), "main"));
+        let line = out.lines().nth(1).unwrap();
+        assert!(
+            line.ends_with("x/focus-view-declutter  #466 merged  archived"),
+            "{line:?}"
+        );
     }
 
     #[test]

@@ -248,7 +248,13 @@ where
         .cloned()
         .ok_or_else(|| not_stacked(&ws.name))?;
     if me.stacked_on.is_none() {
-        return Err(not_stacked(&ws.name));
+        return Err(match me.base_sha {
+            Some(_) => Error::UserInput(format!(
+                "{} already sits on the repo base; nothing below it to restack onto",
+                ws.name
+            )),
+            None => not_stacked(&ws.name),
+        });
     }
     let base_sha = me.base_sha.clone().ok_or_else(|| {
         Error::UserInput(format!(
@@ -336,6 +342,14 @@ where
     if crate::git::is_ancestor(wt, &onto, "HEAD").await? {
         store.set_part_stack(ws.id, new_on, Some(&onto))?;
         return Ok(outcome(RestackResult::Recorded { onto: target_ref }));
+    }
+    // Rebasing from a base outside HEAD's history would replay the wrong
+    // commits, so a branch rewritten behind restack's back is refused.
+    if !crate::git::is_ancestor(wt, &base_sha, "HEAD").await? {
+        return Err(Error::UserInput(format!(
+            "{}'s branch was rewritten outside restack (a manual rebase, or a conflicted restack finished after its base moved), so its recorded base is no longer in its history; inspect `git log`, then re-run once the layer sits on its base",
+            ws.name
+        )));
     }
     match crate::git::rebase_onto(wt, &onto, &base_sha).await? {
         RebaseOutcome::Done => {
@@ -619,6 +633,7 @@ mod tests {
         _d: tempfile::TempDir,
         store: Store,
         origin: PathBuf,
+        repo: PathBuf,
         wt_a: PathBuf,
         wt_b: PathBuf,
         child: Workspace,
@@ -695,21 +710,66 @@ mod tests {
             _d: d,
             store,
             origin,
+            repo,
             wt_a,
             wt_b,
             child,
         }
     }
 
-    fn child_part(s: &Stack) -> SeriesPart {
+    fn part_of(s: &Stack, ws: &Workspace) -> SeriesPart {
         s.store
-            .series_for_workspace(s.child.id)
+            .series_for_workspace(ws.id)
             .unwrap()
             .unwrap()
             .parts
             .into_iter()
-            .find(|p| p.workspace_id == s.child.id)
+            .find(|p| p.workspace_id == ws.id)
             .unwrap()
+    }
+
+    fn child_part(s: &Stack) -> SeriesPart {
+        part_of(s, &s.child)
+    }
+
+    /// Adds part 3: `c` (wsx/c: d1 on c1) stacked on `b`.
+    fn add_third_part(s: &Stack) -> (PathBuf, Workspace) {
+        let wt_c = s._d.path().join("wt-c");
+        git(
+            &s.repo,
+            &[
+                "worktree",
+                "add",
+                "-q",
+                "--no-track",
+                "-b",
+                "wsx/c",
+                wt_c.to_str().unwrap(),
+                "wsx/b",
+            ],
+        );
+        commit(&wt_c, "d1");
+        let c = s
+            .store
+            .insert_workspace(&NewWorkspace {
+                repo_id: s.child.repo_id,
+                name: "c",
+                branch: "wsx/c",
+                worktree_path: &wt_c,
+                yolo: false,
+                agent: AgentKind::Claude,
+                shared: false,
+            })
+            .unwrap();
+        link_stacked(&s.store, s.child.id, c, &sha(&s.wt_b, "HEAD")).unwrap();
+        let ws = s
+            .store
+            .workspaces(s.child.repo_id)
+            .unwrap()
+            .into_iter()
+            .find(|w| w.id == c)
+            .unwrap();
+        (wt_c, ws)
     }
 
     async fn run_with(s: &Stack, lc: BranchLifecycle) -> Result<RestackOutcome> {
@@ -727,6 +787,7 @@ mod tests {
         // The squash differs from p2 (edited in review), so replaying the
         // parent's commits would conflict rather than drop out as empty.
         std::fs::write(s.origin.join("p1"), "p1").unwrap();
+        git(&s.origin, &["add", "p1"]);
         write_commit(&s.origin, "p2", "p2 reviewed", "squash: p1 + p2");
         let main = sha(&s.origin, "HEAD");
         let out = run_with(&s, PrMerged).await.unwrap();
@@ -749,6 +810,62 @@ mod tests {
         let p = child_part(&s);
         assert_eq!(p.stacked_on, None);
         assert_eq!(p.base_sha.as_deref(), Some(main.as_str()));
+    }
+
+    #[tokio::test]
+    async fn restack_onto_grandparent_when_parent_merged() {
+        let s = stack_fixture();
+        let (wt_c, c) = add_third_part(&s);
+        // b's PR squash-merged into wsx/a, with a review edit to c1.
+        write_commit(&s.wt_a, "c1", "c1 reviewed", "squash: c1");
+        let tip = sha(&s.wt_a, "HEAD");
+        let out = restack_with(&s.store, &c, |p: SeriesPart| async move {
+            match p.slug.as_str() {
+                "b" => (Some(PrMerged), false),
+                _ => (Some(PrOpen), false),
+            }
+        })
+        .await
+        .unwrap();
+        assert_eq!(
+            out.result,
+            RestackResult::Rebased {
+                onto: "wsx/a".into()
+            }
+        );
+        assert_eq!(out.retarget.as_deref(), Some("wsx/a"));
+        assert_eq!(out.sha, tip);
+        assert_eq!(sha(&wt_c, "HEAD^"), tip);
+        assert_eq!(git_out(&wt_c, &["log", "--format=%s", "wsx/a..HEAD"]), "d1");
+        let p = part_of(&s, &c);
+        assert_eq!(p.stacked_on, Some(1));
+        assert_eq!(p.base_sha.as_deref(), Some(tip.as_str()));
+    }
+
+    #[tokio::test]
+    async fn restack_refuses_branch_rewritten_off_its_base() {
+        let s = stack_fixture();
+        // A manual rebase drops the recorded base from b's history.
+        git(&s.wt_b, &["rebase", "-q", "--onto", "origin/main", "wsx/a"]);
+        commit(&s.wt_a, "p3");
+        let head = sha(&s.wt_b, "HEAD");
+        let before = child_part(&s).base_sha;
+        let err = run_with(&s, PrOpen).await.unwrap_err().to_string();
+        assert!(err.contains("rewritten outside restack"), "{err}");
+        assert_eq!(sha(&s.wt_b, "HEAD"), head);
+        assert_eq!(child_part(&s).base_sha, before);
+    }
+
+    #[tokio::test]
+    async fn restack_after_reaching_repo_base_says_so() {
+        let s = stack_fixture();
+        write_commit(&s.origin, "p1", "p1 squashed", "squash: p1 + p2");
+        run_with(&s, PrMerged).await.unwrap();
+        let err = run_with(&s, PrMerged).await.unwrap_err().to_string();
+        assert!(
+            err.contains("b already sits on the repo base; nothing below it to restack onto"),
+            "{err}"
+        );
     }
 
     #[tokio::test]

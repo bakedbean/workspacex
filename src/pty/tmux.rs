@@ -28,7 +28,8 @@ fn tmux_cmd_for(bin: &str) -> std::process::Command {
     cmd
 }
 
-/// `tmux -V` succeeds AND reports a version >= 3.2 (`new-session -e` floor) —
+/// `tmux -V` succeeds AND reports a version >= 3.2 (the floor shared
+/// workspaces were built and tested against) —
 /// used to gate shared spawns with a friendly error upfront instead of a
 /// cryptic in-PTY failure later.
 pub fn is_available() -> bool {
@@ -109,30 +110,31 @@ pub fn session_name(
 /// the tmux *server*, which may predate wsx and so not share its env. The
 /// inner env reaches the pane through a 0600 file read by `wsx __tmux-exec`,
 /// never argv (see `tmux_env`). TMUX/TMUX_PANE are stripped from both sides
-/// so nesting under the user's own tmux works.
+/// so nesting under the user's own tmux works, and the pane keeps the
+/// TERM/TERM_PROGRAM tmux sets for it (as `-e` used to).
 pub fn wrap_in_tmux(inner: &CommandBuilder, session_name: &str) -> std::io::Result<CommandBuilder> {
     let exe = match std::env::var_os("WSX_SELF_BIN") {
         Some(p) => std::path::PathBuf::from(p),
         None => std::env::current_exe()?,
     };
-    wrap_in_tmux_in(
-        inner,
-        session_name,
-        &crate::pty::tmux_env::run_dir(),
-        &exe,
-        has_session(session_name),
-    )
+    wrap_in_tmux_in(inner, session_name, &crate::pty::tmux_env::run_dir(), &exe)
 }
 
-/// `wrap_in_tmux` with its environment lookups supplied. When the session
-/// already exists `-A` attaches and ignores the command, so no env file is
-/// written for it.
+/// Variables tmux owns inside a pane; forwarding them would override it.
+const PANE_OWNED: [&str; 5] = [
+    "TMUX",
+    "TMUX_PANE",
+    "TERM",
+    "TERM_PROGRAM",
+    "TERM_PROGRAM_VERSION",
+];
+
+/// `wrap_in_tmux` with its environment lookups supplied.
 pub fn wrap_in_tmux_in(
     inner: &CommandBuilder,
     session_name: &str,
     run_dir: &std::path::Path,
     wsx_exe: &std::path::Path,
-    session_exists: bool,
 ) -> std::io::Result<CommandBuilder> {
     let mut cmd = CommandBuilder::new(tmux_bin());
     if let Some(cwd) = inner.get_cwd() {
@@ -152,17 +154,17 @@ pub fn wrap_in_tmux_in(
     if let Some(cwd) = inner.get_cwd().and_then(|c| c.to_str()) {
         cmd.args(["-c", cwd]);
     }
+    // Always route through the trampoline: a has-session check would race a
+    // session exiting just before `-A`, creating one with no env at all.
+    let vars = inner
+        .iter_extra_env_as_str()
+        .filter(|(k, _)| !PANE_OWNED.contains(k));
+    let file = crate::pty::tmux_env::write_env_file(run_dir, session_name, vars)?;
     cmd.arg("--");
-    if !session_exists {
-        let vars = inner
-            .iter_extra_env_as_str()
-            .filter(|(k, _)| *k != "TMUX" && *k != "TMUX_PANE");
-        let file = crate::pty::tmux_env::write_env_file(run_dir, session_name, vars)?;
-        cmd.arg(wsx_exe);
-        cmd.arg(crate::pty::tmux_env::SUBCOMMAND);
-        cmd.arg(file);
-        cmd.arg("--");
-    }
+    cmd.arg(wsx_exe);
+    cmd.arg(crate::pty::tmux_env::SUBCOMMAND);
+    cmd.arg(file);
+    cmd.arg("--");
     for a in inner.get_argv() {
         cmd.arg(a);
     }
@@ -337,12 +339,12 @@ mod tests {
         inner.env("WSX_WORKSPACE_ID", "7");
         inner.env("SECRET_TOKEN", "hunter2");
         inner.env("TMUX", "/private/socket,123,0"); // must NOT propagate
+        inner.env("TERM", "xterm-kitty"); // tmux sets the pane's own TERM
         let wrapped = wrap_in_tmux_in(
             &inner,
             "wsx-r-w",
             dir.path(),
             std::path::Path::new("/bin/wsx"),
-            false,
         )
         .unwrap();
         let argv: Vec<String> = wrapped
@@ -358,46 +360,18 @@ mod tests {
         // No variable value anywhere on the command line.
         assert!(!argv.iter().any(|a| a == "-e" || a.contains("hunter2")));
         // tail: -- wsx __tmux-exec <file> -- <inner argv verbatim>
-        let file = dir.path().join("wsx-r-w.env");
         assert_eq!(
-            argv[7..],
-            [
-                "--",
-                "/bin/wsx",
-                crate::pty::tmux_env::SUBCOMMAND,
-                file.to_str().unwrap(),
-                "--",
-                "claude",
-                "--continue"
-            ]
+            argv[7..10],
+            ["--", "/bin/wsx", crate::pty::tmux_env::SUBCOMMAND]
         );
+        assert_eq!(argv[11..], ["--", "claude", "--continue"]);
+        let file = std::path::PathBuf::from(&argv[10]);
+        assert_eq!(file.parent(), Some(dir.path()));
         let vars = crate::pty::tmux_env::parse_env_file(&std::fs::read(&file).unwrap());
         let has = |k: &str, v: &str| vars.iter().any(|(a, b)| a == k && b == v);
         assert!(has("WSX_WORKSPACE_ID", "7"));
         assert!(has("SECRET_TOKEN", "hunter2"));
-        assert!(!vars.iter().any(|(k, _)| k == "TMUX"));
-    }
-
-    #[test]
-    fn wrap_writes_no_env_file_when_attaching_to_existing_session() {
-        let dir = tempfile::tempdir().unwrap();
-        let mut inner = portable_pty::CommandBuilder::new("claude");
-        inner.env("SECRET_TOKEN", "hunter2");
-        let wrapped = wrap_in_tmux_in(
-            &inner,
-            "wsx-r-w",
-            dir.path(),
-            std::path::Path::new("/bin/wsx"),
-            true,
-        )
-        .unwrap();
-        let argv: Vec<String> = wrapped
-            .get_argv()
-            .iter()
-            .map(|s| s.to_string_lossy().into_owned())
-            .collect();
-        assert_eq!(argv[argv.len() - 2..], ["--", "claude"]);
-        assert!(std::fs::read_dir(dir.path()).unwrap().next().is_none());
+        assert!(!vars.iter().any(|(k, _)| k == "TMUX" || k == "TERM"));
     }
 
     #[test]
@@ -419,7 +393,6 @@ mod tests {
             "wsx-r-w",
             dir.path(),
             std::path::Path::new("/bin/wsx"),
-            false,
         )
         .unwrap();
 

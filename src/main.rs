@@ -47,15 +47,25 @@ fn install_panic_hook() {
     }));
 }
 
-#[tokio::main(flavor = "multi_thread")]
-async fn main() -> Result<()> {
-    // Pane trampoline for shared workspaces: load env, then exec the agent.
-    let args: Vec<String> = std::env::args().collect();
-    if args.get(1).map(String::as_str) == Some(wsx::pty::tmux_env::SUBCOMMAND) {
+fn main() -> Result<()> {
+    // Pane trampoline for shared workspaces: load env, then exec the agent,
+    // before any runtime threads start.
+    let args: Vec<std::ffi::OsString> = std::env::args_os().collect();
+    if args
+        .get(1)
+        .is_some_and(|a| a == wsx::pty::tmux_env::SUBCOMMAND)
+    {
         let e = wsx::pty::tmux_env::run(&args[2..]);
         eprintln!("wsx {}: {e}", wsx::pty::tmux_env::SUBCOMMAND);
         std::process::exit(127);
     }
+    tokio::runtime::Builder::new_multi_thread()
+        .enable_all()
+        .build()?
+        .block_on(async_main())
+}
+
+async fn async_main() -> Result<()> {
     let dirs = config::Dirs::discover();
     dirs.ensure()?;
 

@@ -5,7 +5,7 @@ Commands that create, inspect and retire workspaces. Each workspace is a git wor
 ## wsx workspace create
 
 ```
-wsx workspace create <repo> [--name <slug>] [--yolo] [--shared] [--start [--json]] [--agent <kind>] [--prompt <text>] [--continues <slug>]
+wsx workspace create <repo> [--name <slug>] [--yolo] [--shared] [--start [--json]] [--agent <kind>] [--prompt <text>] [--continues <slug>] [--stack-on <slug> [--at <rev>]]
 ```
 
 Creates a branch and worktree in `<repo>`, like `n` on the dashboard.
@@ -20,6 +20,8 @@ Creates a branch and worktree in `<repo>`, like `n` on the dashboard.
 | `--agent <kind>` | `claude`, `pi`, `hermes`, `codex`, `omp` or `agy`. Overrides the `coding_agent` setting. See [Coding agents](../agents/coding-agents.md). |
 | `--prompt <text>` | Queue a first task for the primary agent, like an immediate [`wsx agent send`](agent.md#wsx-agent-send). It's queued as soon as the worktree is checked out, so the agent can start on it while the setup script is still running. If it can't be queued, the create fails. |
 | `--continues <slug>` | Join `<slug>`'s [series](#wsx-series-show) as its next part, starting a series if `<slug>` isn't in one. `<slug>` must be a workspace in the same repo. |
+| `--stack-on <slug>` | Start a stacked-PR layer: the new branch begins at `<slug>`'s branch tip, and the workspace joins `<slug>`'s series as its next part, recording `<slug>`'s part as its stack parent. Not combinable with `--continues`. `<slug>` must be a workspace in the same repo. |
+| `--at <rev>` | With `--stack-on` only: start from `<rev>` instead of the tip, to split a branch. `<rev>` must build on `<slug>`'s branch tip, or `create` refuses and makes nothing; trim `<slug>`'s branch to its layer first with `git reset --hard`. |
 
 - Run from inside a workspace, `create` inherits that workspace's yolo mode and agent kind unless you pass `--yolo` or `--agent`. It prints what it inherited.
 - wsx refuses a slug that git can't use in a branch name, or whose branch already exists or clashes with an existing branch path (`wsx/foo` blocks `wsx/foo/bar`).
@@ -145,7 +147,7 @@ Adds, removes or lists [workspace tags](../dashboard/tags-and-hiding.md) on the 
 wsx series [show] [--workspace <repo>/<slug>] [--json]
 ```
 
-Prints the series the workspace belongs to: its title, then one line per part with the part number, slug, branch, PR, and `archived` for parts whose workspace is gone. Prints `not part of a series` for a workspace outside one, or `null` with `--json`.
+Prints the series the workspace belongs to: its title, then one line per part with the part number, slug, branch, PR, `on part N` for a stacked part, and `archived` for parts whose workspace is gone. Prints `not part of a series` for a workspace outside one, or `null` with `--json`. In `--json`, each part also carries `base` (the branch its PR targets: the stack parent's branch, else the repo's base branch) and `stacked_on` (the parent's part number, or `null`).
 
 A series is the numbered chain of workspaces a feature ships through, one small PR each. A workspace joins one when it is created with `--continues`, which the `handoff` skill passes. Parts keep their number, branch and last PR after their workspace is archived, and the dashboard keeps checking an archived part's PR by number until it is merged or closed. A part archived before wsx ever saw its PR has no number to check, so it shows no PR. The [repo focus view](../dashboard/repo-focus.md#the-row) shows each workspace's part.
 
@@ -162,3 +164,19 @@ wsx series title <text> [--workspace <repo>/<slug>]
 ```
 
 Names the feature the series builds. A new series has no title, and shows part 1's slug until it gets one. An empty `<text>` clears the title.
+
+## wsx stack restack
+
+```
+wsx stack restack [--workspace <repo>/<slug>]
+```
+
+Moves a stacked layer onto its new base after the layer below merges or changes. Layers come from `wsx workspace create --stack-on`; a workspace that isn't one is refused with `<slug> is not a stacked workspace`.
+
+It rebases the layer onto the parent's branch, or onto the repo's base branch once the parent has merged, and records that as the layer's new base. Then it prints:
+
+- `rebased onto <base> (<sha>)`, or `recorded <base> (<sha>) as the new base` when no rebase was needed, or `already up to date`;
+- `push: git push --force-with-lease`;
+- `check the PR base: gh pr edit --base <branch>` when the PR's base branch should change.
+
+If the rebase stops on conflicts it prints `rebase onto <base> (<sha>) stopped on conflicts` and exits 1. Resolve them, run `git rebase --continue`, then run `wsx stack restack` again to record the new base. If GitHub can't be reached, it uses the last known PR state and says so.

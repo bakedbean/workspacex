@@ -21,7 +21,7 @@ Creates a branch and worktree in `<repo>`, like `n` on the dashboard.
 | `--prompt <text>` | Queue a first task for the primary agent, like an immediate [`wsx agent send`](agent.md#wsx-agent-send). It's queued as soon as the worktree is checked out, so the agent can start on it while the setup script is still running; with `--stack-on` it's queued after the layer is linked to its series (after setup), not at checkout. If it can't be queued, the create fails. |
 | `--continues <slug>` | Join `<slug>`'s [series](#wsx-series-show) as its next part, starting a series if `<slug>` isn't in one. `<slug>` must be a workspace in the same repo. |
 | `--stack-on <slug>` | Start a stacked-PR layer: the new branch begins at `<slug>`'s branch tip, and the workspace joins `<slug>`'s series as its next part, recording `<slug>`'s part as its stack parent. Not combinable with `--continues`. `<slug>` must be a workspace in the same repo. |
-| `--at <rev>` | With `--stack-on` only: start from `<rev>` instead of the tip, to split a branch. `<rev>` must build on `<slug>`'s branch tip, or `create` refuses and makes nothing; trim `<slug>`'s branch to its layer first with `git reset --hard`. |
+| `--at <rev>` | With `--stack-on` only: start from `<rev>` instead of the tip, to split a branch. `<rev>` must build on `<slug>`'s branch tip, or `create` refuses and makes nothing; trim `<slug>`'s branch to its layer first with `git reset --hard`. `<rev>` resolves in the repo's main checkout, not the workspace you run from, so pass a SHA or branch name rather than a `HEAD`-relative rev. |
 
 - Run from inside a workspace, `create` inherits that workspace's yolo mode and agent kind unless you pass `--yolo` or `--agent`. It prints what it inherited.
 - wsx refuses a slug that git can't use in a branch name, or whose branch already exists or clashes with an existing branch path (`wsx/foo` blocks `wsx/foo/bar`).
@@ -181,6 +181,6 @@ It rebases the layer onto the parent's branch, or onto the repo's base branch on
 
 It refuses, changing nothing, for:
 
-- uncommitted changes; a rebase, merge or cherry-pick in progress; a layer with no recorded base; a parent PR closed, or a parent workspace archived, without merging; a branch rewritten outside restack (a manual rebase, say), so its recorded base is no longer in its history.
+- uncommitted changes; a rebase, merge or cherry-pick in progress; a worktree not on the layer's branch (detached, or another branch checked out); a layer with no recorded base; a parent PR closed, or a parent workspace archived, without merging; a branch rewritten outside restack (a manual rebase, say), so its recorded base is no longer in its history.
 
 If the rebase stops on conflicts it prints `rebase onto <base> (<sha>) stopped on conflicts` and exits 1. Resolve them, run `git rebase --continue`, then run `wsx stack restack` again to record the new base. If GitHub can't be reached, it uses the last known PR state and says so.

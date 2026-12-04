@@ -2,6 +2,7 @@
 
 /// Removes Claude Code's `<pasted_content id="…">` wrapper tags (added when a
 /// prompt arrives as a bracketed paste), keeping the pasted text itself.
+/// Only tags alone on their line count, so inline mentions of the tag survive.
 /// Unclosed blocks and closing tags without the id are tolerated.
 pub fn strip_pasted_content(text: &str) -> String {
     let mut out = String::with_capacity(text.len());
@@ -9,12 +10,12 @@ pub fn strip_pasted_content(text: &str) -> String {
     while let Some(lt) = rest.find('<') {
         out.push_str(&rest[..lt]);
         let candidate = &rest[lt..];
-        match wrapper_tag_len(candidate) {
-            Some(len) => {
-                // The wrapper puts the tag on its own line; take that newline too.
-                let after = &candidate[len..];
-                rest = after.strip_prefix('\n').unwrap_or(after);
-            }
+        let at_line_start = out.is_empty() || out.ends_with('\n');
+        let own_line = wrapper_tag_len(candidate)
+            .filter(|_| at_line_start)
+            .and_then(|len| line_rest_after(&candidate[len..]));
+        match own_line {
+            Some(after) => rest = after,
             None => {
                 out.push('<');
                 rest = &candidate[1..];
@@ -23,6 +24,17 @@ pub fn strip_pasted_content(text: &str) -> String {
     }
     out.push_str(rest);
     out.trim().to_string()
+}
+
+/// The text after a tag's line break, or `None` when more text follows the tag
+/// on its line. End of input counts as a line break.
+fn line_rest_after(after: &str) -> Option<&str> {
+    if after.is_empty() {
+        return Some(after);
+    }
+    after
+        .strip_prefix("\r\n")
+        .or_else(|| after.strip_prefix('\n'))
 }
 
 /// Byte length of a `<pasted_content …>` or `</pasted_content …>` tag at the
@@ -88,5 +100,30 @@ mod tests {
         // Not our tag: a different name sharing the prefix, and an escaped one.
         let text = "see <pasted_contents> and <\\pasted_content id=\"x\"> here";
         assert_eq!(strip_pasted_content(text), text);
+    }
+
+    #[test]
+    fn keeps_inline_mentions_of_the_tag() {
+        let text = "Explain `<pasted_content id=\"a1\">` and `</pasted_content id=\"a1\">`.";
+        assert_eq!(strip_pasted_content(text), text);
+        let wrapped = "<pasted_content id=\"b2\">\nwhy does <pasted_content> leak?\n</pasted_content id=\"b2\">";
+        assert_eq!(
+            strip_pasted_content(wrapped),
+            "why does <pasted_content> leak?"
+        );
+    }
+
+    #[test]
+    fn consumes_crlf_after_a_tag() {
+        let text = "<pasted_content id=\"c3\">\r\nbody\r\n</pasted_content id=\"c3\">\r\nafter";
+        assert_eq!(strip_pasted_content(text), "body\r\nafter");
+    }
+
+    #[test]
+    fn a_wrapper_only_prompt_becomes_empty() {
+        assert_eq!(
+            strip_pasted_content("<pasted_content id=\"d4\">\n</pasted_content id=\"d4\">\n"),
+            ""
+        );
     }
 }

@@ -836,6 +836,12 @@ pub(super) mod tests {
             resolve_repo_base_ref(p, Some("  ")).await.unwrap(),
             "origin/main"
         );
+        // A local `main` with no remote must not be accepted as the base.
+        let local_only = init_repo();
+        assert!(matches!(
+            resolve_repo_base_ref(local_only.path(), None).await,
+            Err(Error::UserInput(_))
+        ));
         // No origin/HEAD and no commits: the "main" fallback must not resolve.
         let empty = TempDir::new().unwrap();
         git_sync(empty.path(), &["init", "-q", "-b", "main"]);
@@ -1090,10 +1096,12 @@ pub async fn resolve_repo_base_ref(repo: &Path, base_branch: Option<&str>) -> Re
     let value = base_branch.map(str::trim).filter(|s| !s.is_empty());
     let Some(value) = value else {
         let base = resolve_base_branch(repo).await;
-        return match rev_parse(repo, &base).await {
+        let remote_ref = format!("refs/remotes/{base}");
+        return match rev_parse(repo, &remote_ref).await {
             Ok(_) => Ok(base),
             Err(_) => Err(Error::UserInput(format!(
-                "cannot determine the repo's default base branch (tried `{base}`); pass --base"
+                "cannot determine the repo's remote base branch (tried `{base}`); set the repo's \
+                 base branch (`wsx repo` base branch setting) or run `git remote set-head origin -a`"
             ))),
         };
     };

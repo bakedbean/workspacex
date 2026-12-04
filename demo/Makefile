@@ -59,4 +59,4 @@ modules-still:
 
 # Unit checks for the scripted (non-recording) pieces.
 check:
-	cd $(ROOT)/demo && bash clips/test-timeline.sh && bash stills/test-scene.sh
+	cd $(ROOT)/demo && bash clips/test-timeline.sh && bash stills/test-scene.sh && stills/test-ansi2html.sh

@@ -125,9 +125,10 @@ def convert(text, cols):
         if chunk:
             out.append(f'<span style="{style_of(st)}">{cells(chunk)}</span>')
             width += len(chunk)
-        # Pad to the full width so row backgrounds (selection bars) span the pane.
+        # Pad to the full width in the default style: capture-pane trims only
+        # default-bg trailing cells, so a bg still open here isn't theirs.
         if width < cols:
-            out.append(f'<span style="{style_of(st)}">{" " * (cols - width)}</span>')
+            out.append(" " * (cols - width))
         out.append("\n")
     return "".join(out)
 

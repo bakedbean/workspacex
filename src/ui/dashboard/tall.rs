@@ -1556,6 +1556,8 @@ mod tests {
             pr_number: pr.map(|p| p.0),
             pr_lifecycle: pr.map(|p| p.1),
             archived_at: archived.then_some(1),
+            stacked_on: None,
+            base_sha: None,
         };
         Series {
             id: SeriesId(1),

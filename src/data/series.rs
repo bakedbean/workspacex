@@ -25,6 +25,10 @@ pub struct SeriesPart {
     pub pr_number: Option<u32>,
     pub pr_lifecycle: Option<BranchLifecycle>,
     pub archived_at: Option<i64>,
+    /// Part number this part's PR is stacked on; `None` for a root part.
+    pub stacked_on: Option<u32>,
+    /// Base commit this part's layer was split from.
+    pub base_sha: Option<String>,
 }
 
 #[derive(Debug, Clone, PartialEq, Eq)]
@@ -67,7 +71,7 @@ pub struct UnsettledPart {
 }
 
 const PART_COLUMNS: &str = "p.series_id, p.part, p.workspace_id, p.slug, p.branch, \
-                            p.pr_number, p.pr_lifecycle, p.archived_at";
+                            p.pr_number, p.pr_lifecycle, p.archived_at, p.stacked_on, p.base_sha";
 
 /// Decode the `PART_COLUMNS` starting at column `at`.
 pub(crate) fn row_to_part(r: &rusqlite::Row<'_>, at: usize) -> rusqlite::Result<SeriesPart> {
@@ -83,6 +87,8 @@ pub(crate) fn row_to_part(r: &rusqlite::Row<'_>, at: usize) -> rusqlite::Result<
             .as_deref()
             .and_then(lifecycle_from_str),
         archived_at: r.get(at + 7)?,
+        stacked_on: r.get(at + 8)?,
+        base_sha: r.get(at + 9)?,
     })
 }
 
@@ -197,6 +203,25 @@ impl Store {
             "UPDATE series SET title = ?1 WHERE id = ?2",
             rusqlite::params![title, id.0],
         )?;
+        Ok(())
+    }
+
+    /// Record where `ws`'s part sits in a stack; errors if it has no part row.
+    pub fn set_part_stack(
+        &self,
+        ws: WorkspaceId,
+        stacked_on: Option<u32>,
+        base_sha: Option<&str>,
+    ) -> Result<()> {
+        let n = self.conn().execute(
+            "UPDATE series_parts SET stacked_on = ?1, base_sha = ?2 WHERE workspace_id = ?3",
+            rusqlite::params![stacked_on, base_sha, ws.0],
+        )?;
+        if n == 0 {
+            return Err(crate::error::Error::UserInput(
+                "workspace is not part of a series".into(),
+            ));
+        }
         Ok(())
     }
 
@@ -558,5 +583,47 @@ mod tests {
             (Some(10), Some(BranchLifecycle::PrMerged))
         );
         assert_eq!(s.parts[1].pr_number, Some(11));
+    }
+
+    #[test]
+    fn continued_parts_have_no_stack() {
+        let (store, repo) = store_with_repo();
+        let (a, _) = chain(&store, repo);
+        let s = store.series_for_workspace(a).unwrap().unwrap();
+        for p in &s.parts {
+            assert!(p.stacked_on.is_none() && p.base_sha.is_none());
+        }
+    }
+
+    #[test]
+    fn set_part_stack_round_trips() {
+        let (store, repo) = store_with_repo();
+        let (_, b) = chain(&store, repo);
+        store.set_part_stack(b, Some(1), Some("abc123")).unwrap();
+        let p = &store.series_for_workspace(b).unwrap().unwrap().parts[1];
+        assert_eq!(p.stacked_on, Some(1));
+        assert_eq!(p.base_sha.as_deref(), Some("abc123"));
+        store.set_part_stack(b, None, Some("def")).unwrap();
+        let p = &store.series_for_workspace(b).unwrap().unwrap().parts[1];
+        assert_eq!((p.stacked_on, p.base_sha.as_deref()), (None, Some("def")));
+    }
+
+    #[test]
+    fn set_part_stack_outside_series_errs() {
+        let (store, repo) = store_with_repo();
+        let w = ws(&store, repo, "solo");
+        assert!(store.set_part_stack(w, Some(1), None).is_err());
+    }
+
+    #[test]
+    fn stack_fields_survive_archive() {
+        let (store, repo) = store_with_repo();
+        let (a, b) = chain(&store, repo);
+        store.set_part_stack(b, Some(1), Some("abc123")).unwrap();
+        store.delete_workspace(b).unwrap();
+        let p = &store.series_for_workspace(a).unwrap().unwrap().parts[1];
+        assert!(p.archived_at.is_some());
+        assert_eq!(p.stacked_on, Some(1));
+        assert_eq!(p.base_sha.as_deref(), Some("abc123"));
     }
 }

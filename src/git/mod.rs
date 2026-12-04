@@ -741,6 +741,116 @@ pub(super) mod tests {
     fn parse_shortstat_malformed_returns_none() {
         assert_eq!(parse_shortstat("garbage line"), None);
     }
+
+    fn git_sync(dir: &Path, args: &[&str]) {
+        let status = StdCmd::new("git")
+            .current_dir(dir)
+            .args(args)
+            .status()
+            .unwrap();
+        assert!(status.success(), "git {args:?} failed");
+    }
+
+    fn commit_file(dir: &Path, file: &str, content: &str, msg: &str) {
+        std::fs::write(dir.join(file), content).unwrap();
+        git_sync(dir, &["add", file]);
+        git_sync(dir, &["commit", "-q", "-m", msg]);
+    }
+
+    #[tokio::test]
+    async fn rev_parse_resolves_head_and_rejects_unknown() {
+        let dir = init_repo();
+        let sha = rev_parse(dir.path(), "HEAD").await.unwrap();
+        assert_eq!(sha, head_commit(dir.path()).await.unwrap());
+        assert!(matches!(
+            rev_parse(dir.path(), "nope").await,
+            Err(Error::Git(_))
+        ));
+    }
+
+    #[tokio::test]
+    async fn is_ancestor_true_false() {
+        let dir = init_repo();
+        let p = dir.path();
+        git_sync(p, &["branch", "side"]);
+        commit_file(p, "a.txt", "a", "a");
+        assert!(is_ancestor(p, "side", "main").await.unwrap());
+        assert!(!is_ancestor(p, "main", "side").await.unwrap());
+        assert!(is_ancestor(p, "nope", "main").await.is_err());
+    }
+
+    #[tokio::test]
+    async fn rebase_onto_moves_commits() {
+        let dir = init_repo();
+        let p = dir.path();
+        git_sync(p, &["checkout", "-q", "-b", "feat"]);
+        commit_file(p, "f1.txt", "1", "f1");
+        commit_file(p, "f2.txt", "2", "f2");
+        git_sync(p, &["checkout", "-q", "main"]);
+        commit_file(p, "m.txt", "m", "m");
+        git_sync(p, &["checkout", "-q", "feat"]);
+        let upstream = rev_parse(p, "main~1").await.unwrap();
+        let out = rebase_onto(p, "main", &upstream).await.unwrap();
+        assert_eq!(out, RebaseOutcome::Done);
+        assert!(is_ancestor(p, "main", "HEAD").await.unwrap());
+        assert!(!operation_in_progress(p).await.unwrap());
+    }
+
+    #[tokio::test]
+    async fn rebase_onto_reports_conflict() {
+        let dir = init_repo();
+        let p = dir.path();
+        commit_file(p, "c.txt", "base\n", "base");
+        git_sync(p, &["checkout", "-q", "-b", "feat"]);
+        commit_file(p, "c.txt", "feat\n", "feat edit");
+        git_sync(p, &["checkout", "-q", "main"]);
+        commit_file(p, "c.txt", "main\n", "main edit");
+        git_sync(p, &["checkout", "-q", "feat"]);
+        let upstream = rev_parse(p, "main~1").await.unwrap();
+        let out = rebase_onto(p, "main", &upstream).await.unwrap();
+        assert_eq!(out, RebaseOutcome::Conflict);
+        assert!(operation_in_progress(p).await.unwrap());
+    }
+
+    #[tokio::test]
+    async fn resolve_repo_base_ref_cases() {
+        let origin = init_repo();
+        let clone = TempDir::new().unwrap();
+        let origin_s = origin.path().to_string_lossy().to_string();
+        git_sync(clone.path(), &["clone", "-q", &origin_s, "."]);
+        let p = clone.path();
+        assert_eq!(
+            resolve_repo_base_ref(p, Some("origin/main")).await.unwrap(),
+            "origin/main"
+        );
+        assert_eq!(
+            resolve_repo_base_ref(p, Some("main")).await.unwrap(),
+            "origin/main"
+        );
+        assert!(matches!(
+            resolve_repo_base_ref(p, Some("nope")).await,
+            Err(Error::UserInput(_))
+        ));
+        assert_eq!(resolve_repo_base_ref(p, None).await.unwrap(), "origin/main");
+        assert_eq!(
+            resolve_repo_base_ref(p, Some("  ")).await.unwrap(),
+            "origin/main"
+        );
+        // No origin/HEAD and no commits: the "main" fallback must not resolve.
+        let empty = TempDir::new().unwrap();
+        git_sync(empty.path(), &["init", "-q", "-b", "main"]);
+        assert!(matches!(
+            resolve_repo_base_ref(empty.path(), None).await,
+            Err(Error::UserInput(_))
+        ));
+    }
+
+    #[test]
+    fn base_branch_name_strips_known_remote() {
+        let remotes = vec!["origin".to_string()];
+        assert_eq!(base_branch_name("origin/main", &remotes), "main");
+        assert_eq!(base_branch_name("feature/x", &remotes), "feature/x");
+    }
 }
 
 #[derive(Debug, Clone)]
@@ -898,6 +1008,119 @@ pub async fn create_worktree(
     // worktree is one the session-bleed bug can still reach.
     crate::pty::session::write_worktree_sessions(path)?;
     Ok(())
+}
+
+/// Full SHA of `rev^{commit}`; `Error::Git` for an unknown rev.
+pub async fn rev_parse(cwd: &Path, rev: &str) -> Result<String> {
+    let spec = format!("{rev}^{{commit}}");
+    let out = run(cwd, &["rev-parse", "--verify", "--quiet", &spec]).await?;
+    Ok(out.trim().to_string())
+}
+
+/// Whether `ancestor` is an ancestor of `descendant`. Exit 1 means "no";
+/// any other failure is an error.
+pub async fn is_ancestor(cwd: &Path, ancestor: &str, descendant: &str) -> Result<bool> {
+    let out = Command::new("git")
+        .arg("-C")
+        .arg(cwd)
+        .args(["merge-base", "--is-ancestor", ancestor, descendant])
+        .output()
+        .await
+        .map_err(|e| Error::Git(format!("spawn git: {e}")))?;
+    match out.status.code() {
+        Some(0) => Ok(true),
+        Some(1) => Ok(false),
+        _ => Err(Error::Git(format!(
+            "git merge-base --is-ancestor {ancestor} {descendant} failed: {}",
+            String::from_utf8_lossy(&out.stderr).trim()
+        ))),
+    }
+}
+
+/// Whether a rebase, merge or cherry-pick is mid-flight in `worktree`.
+pub async fn operation_in_progress(worktree: &Path) -> Result<bool> {
+    for name in [
+        "rebase-merge",
+        "rebase-apply",
+        "MERGE_HEAD",
+        "CHERRY_PICK_HEAD",
+    ] {
+        let p = run(worktree, &["rev-parse", "--git-path", name]).await?;
+        let p = PathBuf::from(p.trim());
+        let p = if p.is_absolute() { p } else { worktree.join(p) };
+        if p.exists() {
+            return Ok(true);
+        }
+    }
+    Ok(false)
+}
+
+#[derive(Debug, Clone, Copy, PartialEq, Eq)]
+pub enum RebaseOutcome {
+    Done,
+    Conflict,
+}
+
+/// `git rebase --onto <onto> <upstream>` in `worktree`. A failure that
+/// leaves a rebase in progress is a `Conflict`; any other failure is an error.
+pub async fn rebase_onto(worktree: &Path, onto: &str, upstream: &str) -> Result<RebaseOutcome> {
+    let out = Command::new("git")
+        .arg("-C")
+        .arg(worktree)
+        .args(["rebase", "--onto", onto, upstream])
+        .output()
+        .await
+        .map_err(|e| Error::Git(format!("spawn git: {e}")))?;
+    if out.status.success() {
+        return Ok(RebaseOutcome::Done);
+    }
+    if operation_in_progress(worktree).await? {
+        return Ok(RebaseOutcome::Conflict);
+    }
+    Err(Error::Git(format!(
+        "git rebase --onto {onto} {upstream} failed: {}",
+        String::from_utf8_lossy(&out.stderr).trim()
+    )))
+}
+
+/// Resolve a user-supplied base branch to a remote-tracking ref in `repo`.
+/// `remote/branch` is kept when `remote` is configured; a bare name maps to
+/// `origin/<name>` if that ref exists; blank falls back to the repo default.
+pub async fn resolve_repo_base_ref(repo: &Path, base_branch: Option<&str>) -> Result<String> {
+    let value = base_branch.map(str::trim).filter(|s| !s.is_empty());
+    let Some(value) = value else {
+        let base = resolve_base_branch(repo).await;
+        return match rev_parse(repo, &base).await {
+            Ok(_) => Ok(base),
+            Err(_) => Err(Error::UserInput(format!(
+                "cannot determine the repo's default base branch (tried `{base}`); pass --base"
+            ))),
+        };
+    };
+    if let Some((remote, _)) = value.split_once('/') {
+        if remote_names(repo).await.iter().any(|r| r == remote) {
+            return Ok(value.to_string());
+        }
+    }
+    let candidate = format!("origin/{value}");
+    let full = format!("refs/remotes/{candidate}");
+    if run(repo, &["rev-parse", "--verify", "--quiet", &full])
+        .await
+        .is_ok()
+    {
+        return Ok(candidate);
+    }
+    Err(Error::UserInput(format!(
+        "base branch `{value}` not found (no `{candidate}` remote ref)"
+    )))
+}
+
+/// Strip a leading `<remote>/` when `<remote>` is one of `remotes`.
+pub fn base_branch_name(base_ref: &str, remotes: &[String]) -> String {
+    match base_ref.split_once('/') {
+        Some((remote, rest)) if remotes.iter().any(|r| r == remote) => rest.to_string(),
+        _ => base_ref.to_string(),
+    }
 }
 
 pub async fn remove_worktree(repo: &Path, path: &Path) -> Result<()> {

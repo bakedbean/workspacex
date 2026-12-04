@@ -116,6 +116,7 @@ mod tests {
             .unwrap();
         let mut env = EnvGuard::new();
         env.set("TMUX_TMPDIR", tmp.path());
+        crate::test_support::tmux_exec_shim(&mut env, tmp.path());
         env.set("TERM", "xterm-256color");
         env.set("HOME", tmp.path());
         env.set("WSX_CLAUDE_BIN", &script);

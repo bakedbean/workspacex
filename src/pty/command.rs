@@ -619,7 +619,8 @@ pub fn build_codex_command(
     //
     // Argv-size ceiling: not the OS execve limit (Linux 128KB / macOS ~1MB)
     // but tmux — shared workspaces go through `wrap_in_tmux` (src/pty/tmux.rs),
-    // which packs the whole child argv+env into one message capped by tmux's
+    // which packs the whole child argv into one message (env goes via a
+    // file, see `tmux_env`) capped by tmux's
     // MAX_IMSGSIZE (16384 bytes; measured `tmux new-session -d -- /bin/echo
     // <arg>` ok at ~16000 bytes, "command too long" at ~20000). The ~3KB
     // doctrine has headroom, and Claude/Pi pass the same composed prompt the

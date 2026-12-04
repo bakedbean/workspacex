@@ -1085,6 +1085,7 @@ pub fn spawn_command_session(
             }
             crate::pty::tmux::spawn_window_size_fixup(name.to_string());
             crate::pty::tmux::wrap_in_tmux(&child_cmd, name)
+                .map_err(|e| Error::Pty(format!("tmux env file: {e}")))?
         }
         None => child_cmd,
     };
@@ -2926,6 +2927,7 @@ mod tests {
         };
         let mut env = EnvGuard::new();
         env.set("TMUX_TMPDIR", tmpdir.path().to_str().unwrap());
+        crate::test_support::tmux_exec_shim(&mut env, tmpdir.path());
         // The tmux client refuses to start without a usable TERM, and CI
         // runners (GitHub ubuntu-latest) leave it unset or "dumb".
         env.set("TERM", "xterm-256color");
@@ -3006,6 +3008,7 @@ mod tests {
         };
         let mut env = EnvGuard::new();
         env.set("TMUX_TMPDIR", tmpdir.path().to_str().unwrap());
+        crate::test_support::tmux_exec_shim(&mut env, tmpdir.path());
         // The tmux client refuses to start without a usable TERM, and CI
         // runners (GitHub ubuntu-latest) leave it unset or "dumb".
         env.set("TERM", "xterm-256color");

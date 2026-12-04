@@ -204,6 +204,7 @@ async fn shared_workspace_attach_records_tmux_session_ref() {
     }
     let tmpdir = tempfile::tempdir().unwrap();
     env.set("TMUX_TMPDIR", tmpdir.path().to_str().unwrap());
+    crate::test_support::tmux_exec_shim(&mut env, tmpdir.path());
     // WSX_CLAUDE_BIN must point at a real script: `/bin/sh` would receive
     // the claude CLI args and reject them. Write a wrapper that ignores
     // args and sleeps so the tmux window keeps a live child.
@@ -259,6 +260,7 @@ async fn shared_spawn_reuses_stored_session_ref_after_rename() {
     }
     let tmpdir = tempfile::tempdir().unwrap();
     env.set("TMUX_TMPDIR", tmpdir.path().to_str().unwrap());
+    crate::test_support::tmux_exec_shim(&mut env, tmpdir.path());
     let script = tmpdir.path().join("fake-agent.sh");
     std::fs::write(&script, "#!/bin/sh\nsleep 30\n").unwrap();
     std::fs::set_permissions(&script, std::os::unix::fs::PermissionsExt::from_mode(0o755)).unwrap();

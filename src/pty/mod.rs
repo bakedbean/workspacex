@@ -6,6 +6,7 @@ pub mod render;
 pub mod session;
 mod session_detect;
 pub mod tmux;
+pub mod tmux_env;
 pub mod wake;
 mod workspace_prep;
 pub use agent_kind::AgentKind;

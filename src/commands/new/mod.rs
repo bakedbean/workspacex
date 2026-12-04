@@ -935,6 +935,7 @@ mod tests {
         let _server = Server(dir.clone());
         let mut env = crate::test_support::EnvGuard::new();
         env.set("TMUX_TMPDIR", &dir);
+        crate::test_support::tmux_exec_shim(&mut env, &dir);
         env.set("TERM", "xterm-256color");
         env.set("HOME", &dir);
         let typed = dir.join("typed");

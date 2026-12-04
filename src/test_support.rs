@@ -150,3 +150,15 @@ impl Drop for EnvGuard {
         }
     }
 }
+
+/// Point `wrap_in_tmux` at a stand-in for `wsx __tmux-exec` (a unit-test
+/// binary can't serve it) and keep its env files under `dir`.
+#[cfg(unix)]
+pub fn tmux_exec_shim(env: &mut EnvGuard, dir: &std::path::Path) {
+    use std::os::unix::fs::PermissionsExt;
+    let shim = dir.join("wsx-self.sh");
+    std::fs::write(&shim, "#!/bin/sh\nrm -f \"$2\"; shift 3; exec \"$@\"\n").unwrap();
+    std::fs::set_permissions(&shim, std::fs::Permissions::from_mode(0o755)).unwrap();
+    env.set("WSX_SELF_BIN", &shim);
+    env.set("XDG_STATE_HOME", dir);
+}

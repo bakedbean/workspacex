@@ -81,15 +81,50 @@ impl ThemeColor {
     }
 }
 
+/// A span's foreground: a theme colour, which follows theme switches,
+/// or an explicit `#rrggbb`, which doesn't.
+#[derive(Debug, Clone, Copy, PartialEq, Eq)]
+pub enum SpanColor {
+    Theme(ThemeColor),
+    Rgb(u8, u8, u8),
+}
+
+impl SpanColor {
+    fn parse(word: &str) -> Option<Self> {
+        ThemeColor::parse(word)
+            .map(Self::Theme)
+            .or_else(|| parse_hex(word))
+    }
+
+    fn resolve(self, t: &Theme) -> Color {
+        match self {
+            Self::Theme(c) => c.resolve(t),
+            Self::Rgb(r, g, b) => Color::Rgb(r, g, b),
+        }
+    }
+}
+
+/// `#rrggbb`, case-insensitive. Anything else (`#fff`, `#zzzzzz`) is
+/// not a colour.
+fn parse_hex(word: &str) -> Option<SpanColor> {
+    let hex = word.strip_prefix('#')?;
+    if hex.len() != 6 || !hex.bytes().all(|b| b.is_ascii_hexdigit()) {
+        return None;
+    }
+    let byte = |i: usize| u8::from_str_radix(&hex[i..i + 2], 16).ok();
+    Some(SpanColor::Rgb(byte(0)?, byte(2)?, byte(4)?))
+}
+
 #[derive(Debug, Clone, Copy, Default, PartialEq, Eq)]
 pub struct StyleSpec {
-    pub color: Option<ThemeColor>,
+    pub color: Option<SpanColor>,
     pub modifiers: Modifier,
 }
 
 impl StyleSpec {
     /// Parse a space-separated style string such as `"warn bold"`.
-    /// Unknown words are ignored; the last colour wins.
+    /// A colour is a theme name or `#rrggbb`. Unknown words are
+    /// ignored; the last colour wins.
     pub fn parse(s: &str) -> Self {
         let mut spec = Self::default();
         for word in s.split_whitespace() {
@@ -98,7 +133,7 @@ impl StyleSpec {
                 "italic" => spec.modifiers |= Modifier::ITALIC,
                 "underline" => spec.modifiers |= Modifier::UNDERLINED,
                 w => {
-                    if let Some(c) = ThemeColor::parse(w) {
+                    if let Some(c) = SpanColor::parse(w) {
                         spec.color = Some(c);
                     }
                 }
@@ -396,9 +431,50 @@ mod tests {
     #[test]
     fn style_words_parse_colour_and_modifiers() {
         let s = StyleSpec::parse("warn  bold nonsense");
-        assert_eq!(s.color, Some(ThemeColor::Warn));
+        assert_eq!(s.color, Some(SpanColor::Theme(ThemeColor::Warn)));
         assert!(s.modifiers.contains(Modifier::BOLD));
         assert_eq!(StyleSpec::parse(""), StyleSpec::default());
+    }
+
+    #[test]
+    fn hex_words_set_an_rgb_colour() {
+        let s = StyleSpec::parse("#39d353 bold");
+        assert_eq!(s.color, Some(SpanColor::Rgb(0x39, 0xd3, 0x53)));
+        assert!(s.modifiers.contains(Modifier::BOLD));
+        assert_eq!(
+            StyleSpec::parse("#0E4429").color,
+            Some(SpanColor::Rgb(0x0e, 0x44, 0x29))
+        );
+        let style = StyleSpec::parse("#39d353").resolve(&Theme::wsx());
+        assert_eq!(style.fg, Some(Color::Rgb(0x39, 0xd3, 0x53)));
+    }
+
+    #[test]
+    fn malformed_hex_is_ignored() {
+        for w in [
+            "#12345", "#1234567", "#zzzzzz", "#fff", "#", "39d353", "#+12345",
+        ] {
+            assert_eq!(StyleSpec::parse(w), StyleSpec::default(), "{w}");
+        }
+    }
+
+    #[test]
+    fn last_colour_wins_across_hex_and_theme_words() {
+        assert_eq!(
+            StyleSpec::parse("#39d353 warn").color,
+            Some(SpanColor::Theme(ThemeColor::Warn))
+        );
+        assert_eq!(
+            StyleSpec::parse("warn #39d353").color,
+            Some(SpanColor::Rgb(0x39, 0xd3, 0x53))
+        );
+    }
+
+    #[test]
+    fn a_hex_style_marks_a_two_item_line_as_one_span() {
+        let b = eval(r##"return { { "x", "#39d353" } }"##).unwrap();
+        assert_eq!(texts(&b), vec![vec!["x"]]);
+        assert_eq!(b[0][0].style.color, Some(SpanColor::Rgb(0x39, 0xd3, 0x53)));
     }
 
     #[test]
@@ -427,9 +503,12 @@ mod tests {
             texts(&b),
             vec![vec!["x", " ", "y"], vec!["solo"], vec!["named"]]
         );
-        assert_eq!(b[0][0].style.color, Some(ThemeColor::Ok));
-        assert_eq!(b[0][2].style.color, Some(ThemeColor::Err));
-        assert_eq!(b[1][0].style.color, Some(ThemeColor::Warn));
+        assert_eq!(b[0][0].style.color, Some(SpanColor::Theme(ThemeColor::Ok)));
+        assert_eq!(b[0][2].style.color, Some(SpanColor::Theme(ThemeColor::Err)));
+        assert_eq!(
+            b[1][0].style.color,
+            Some(SpanColor::Theme(ThemeColor::Warn))
+        );
     }
 
     #[test]

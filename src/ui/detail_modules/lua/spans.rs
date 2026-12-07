@@ -478,6 +478,36 @@ mod tests {
     }
 
     #[test]
+    fn malformed_hex_alone_leaves_a_two_item_line_as_two_spans() {
+        let b = eval(r##"return { { "x", "#fff" } }"##).unwrap();
+        assert_eq!(texts(&b), vec![vec!["x", "#fff"]]);
+    }
+
+    #[test]
+    fn non_ascii_six_byte_hex_is_ignored() {
+        assert_eq!("#ééé".len(), 7);
+        assert_eq!(StyleSpec::parse("#ééé"), StyleSpec::default());
+    }
+
+    #[test]
+    fn malformed_hex_keeps_an_earlier_colour() {
+        assert_eq!(
+            StyleSpec::parse("#39d353 #zzzzzz").color,
+            Some(SpanColor::Rgb(0x39, 0xd3, 0x53))
+        );
+    }
+
+    #[test]
+    fn hex_resolves_the_same_in_every_theme_and_sets_no_background() {
+        let spec = StyleSpec::parse("#39d353");
+        for theme in [Theme::wsx(), Theme::nord(), Theme::ansi()] {
+            let style = spec.resolve(&theme);
+            assert_eq!(style.fg, Some(Color::Rgb(0x39, 0xd3, 0x53)));
+            assert_eq!(style.bg, None);
+        }
+    }
+
+    #[test]
     fn plain_strings_become_lines() {
         let b = eval(r#"return { "one", "two" }"#).unwrap();
         assert_eq!(texts(&b), vec![vec!["one"], vec!["two"]]);

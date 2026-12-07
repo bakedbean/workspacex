@@ -61,7 +61,7 @@ return {
 
 A line that's a two-item list with a style word as its second item, like `{ "solo", "warn" }`, is read as one styled span. Nest it (`{ { "solo", "warn" } }`) if you meant two plain spans.
 
-A style is a list of words separated by spaces. Colours come from your theme, so modules match it and change with it: `ok`, `warn`, `err`, `dim`, `path`, `code`, `header`, `attention`, `merged`, `question`, `stalled`, `waiting`, `thinking`, `complete` and `idle`. The modifiers are `bold`, `italic` and `underline`. Unknown words are ignored.
+A style is a list of words separated by spaces. Colours come from your theme, so modules match it and change with it: `ok`, `warn`, `err`, `dim`, `path`, `code`, `header`, `attention`, `merged`, `question`, `stalled`, `waiting`, `thinking`, `complete` and `idle`. For a colour your theme doesn't have, write `#rrggbb` (six hex digits, such as `#39d353`). Hex colours stay the same when you switch themes. The modifiers are `bold`, `italic` and `underline`. When a style has more than one colour, the last one wins. Unknown words are ignored, including malformed hex like `#fff`.
 
 Lines aren't wrapped for you: use `width`, the column's width in characters, to fit them. Escape sequences and control characters are removed. Output is capped at 500 lines, 100 spans per line, 2,000 characters per span and 100,000 characters in all; past a cap, the rest is dropped and the module ends with `… output truncated`.
 

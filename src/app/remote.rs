@@ -201,9 +201,10 @@ async fn run_remote_tag_writes(
     }
 }
 
-/// One row of the remote list. A *live* row is one agent session to attach
-/// to (`alive`, with a `tmux_session`); multiple agent instances on the same
-/// workspace flatten into separate live rows. A *dormant* row stands for a
+/// One row of the remote list, one per workspace. A *live* row is the
+/// workspace's agent session to attach to (`alive`, with a `tmux_session`):
+/// its primary agent's, or its first live agent's when the primary isn't
+/// running; the attached bar's pills reach the rest. A *dormant* row stands for a
 /// whole workspace with no live session — not shared, or shared with its
 /// agents stopped — and Enter on it offers to share it and restart its agents
 /// on the host. This is the shared helper both `Modal::RemoteWorkspaceList`'s
@@ -220,8 +221,7 @@ pub(crate) struct RemoteRow<'a> {
     /// "stopped" apart from "not shared".
     pub shared: bool,
     /// The workspace's PR lifecycle as computed on the remote host (see
-    /// `SharedWorkspaceRecord::lifecycle`). Per-workspace, so every agent row
-    /// flattened from the same record carries the same value. `None` = unknown
+    /// `SharedWorkspaceRecord::lifecycle`). `None` = unknown
     /// (older host, or `gh` unavailable) → the renderer draws the branch dim,
     /// with no lifecycle color.
     pub lifecycle: Option<crate::git::forge::BranchLifecycle>,
@@ -254,7 +254,7 @@ pub type RemoteExpanded = std::collections::HashSet<(String, String, String)>;
 pub(crate) struct RemoteGroup<'a> {
     pub repo: &'a str,
     pub rule: crate::data::hide_rules::HideRule,
-    /// Workspaces in the group (not rows: a workspace can have several).
+    /// Workspaces in the group.
     pub count: usize,
     pub expanded: bool,
 }
@@ -288,9 +288,10 @@ impl<'a> RemoteItem<'a> {
 
 /// Every line of the list. See `RemoteItem`.
 ///
-/// Within a repo (or group), rows are one live row per attachable agent
-/// (`alive` AND carrying a `tmux_session` — the predicate `Enter` needs to
-/// build a `RemoteTarget`), in record/agent order; then, when the host
+/// Within a repo (or group), rows are one live row per workspace with an
+/// attachable agent (`alive` AND carrying a `tmux_session` — the predicate
+/// `Enter` needs to build a `RemoteTarget`), primary preferred, in record
+/// order; then, when the host
 /// `can_share`, one dormant row per workspace with no live agent at all.
 /// An older host lists only shared workspaces and can't share more, so its
 /// dead sessions are hidden rather than listed as rows that could only
@@ -392,7 +393,7 @@ pub(crate) fn remote_rows(list: &RemoteList) -> Vec<RemoteRow<'_>> {
         .collect()
 }
 
-/// The rows of `recs`: live agents first, then (when the host can share)
+/// The rows of `recs`: live workspaces first, then (when the host can share)
 /// one dormant row per workspace without one. See `remote_items`.
 fn record_rows<'a>(
     list: &RemoteList,
@@ -415,13 +416,18 @@ fn record_rows<'a>(
             tags: &rec.tags,
             group: group.cloned(),
         };
-        let before = live.len();
-        for agent in &rec.agents {
-            if let (Some(tmux_session), true) = (agent.tmux_session.as_deref(), agent.alive) {
-                live.push(row(&agent.label, Some(tmux_session), true));
-            }
-        }
-        if live.len() == before && list.can_share {
+        // One row per workspace. The host lists agents primary first, so
+        // this is the primary when it's live; the attached bar's pills
+        // switch to the others.
+        let attachable = rec.agents.iter().find_map(|a| {
+            a.tmux_session
+                .as_deref()
+                .filter(|_| a.alive)
+                .map(|t| (a, t))
+        });
+        if let Some((agent, tmux_session)) = attachable {
+            live.push(row(&agent.label, Some(tmux_session), true));
+        } else if list.can_share {
             let label = rec.agents.first().map_or("-", |a| a.label.as_str());
             dormant.push(row(label, None, false));
         }
@@ -733,6 +739,41 @@ mod remote_rows_tests {
             )],
         };
         assert_eq!(remote_rows(&list).len(), 1);
+    }
+
+    #[test]
+    fn remote_rows_list_a_workspace_once_by_its_primary_agent() {
+        let mut second = agent(Some("wsx-r-w-2"), true);
+        second.label = "codex".into();
+        let list = RemoteList {
+            host_name: "mini".into(),
+            dest: "d".into(),
+            can_share: true,
+            records: vec![rec("w", true, vec![agent(Some("wsx-r-w"), true), second])],
+        };
+        let rows = remote_rows(&list);
+        assert_eq!(rows.len(), 1, "one row per workspace");
+        assert_eq!(rows[0].tmux_session, Some("wsx-r-w"));
+    }
+
+    #[test]
+    fn remote_rows_fall_back_to_a_live_agent_when_the_primary_is_stopped() {
+        let list = RemoteList {
+            host_name: "mini".into(),
+            dest: "d".into(),
+            can_share: true,
+            records: vec![rec(
+                "w",
+                true,
+                vec![
+                    agent(Some("wsx-r-w"), false),
+                    agent(Some("wsx-r-w-2"), true),
+                ],
+            )],
+        };
+        let rows = remote_rows(&list);
+        assert_eq!(rows.len(), 1);
+        assert_eq!(rows[0].attach_session(), Some("wsx-r-w-2"));
     }
 }
 

@@ -1643,7 +1643,7 @@ fn accepts_shared_hosts_setting_key() {
 #[test]
 fn parses_shared_list_json() {
     match parse(&["shared", "list", "--json"]).unwrap() {
-        CliAction::SharedList { json, all } => assert!(json && !all),
+        CliAction::SharedList { json, all, .. } => assert!(json && !all),
         other => panic!("unexpected: {other:?}"),
     }
 }
@@ -1651,15 +1651,31 @@ fn parses_shared_list_json() {
 #[test]
 fn parses_shared_list_all() {
     match parse(&["shared", "list", "--json", "--all"]).unwrap() {
-        CliAction::SharedList { json, all } => assert!(json && all),
+        CliAction::SharedList { json, all, .. } => assert!(json && all),
         other => panic!("unexpected: {other:?}"),
     }
 }
 
 #[test]
+fn parses_shared_list_only() {
+    match parse(&["shared", "list", "--json", "--all", "--only", "r/w"]).unwrap() {
+        CliAction::SharedList { only, .. } => {
+            assert_eq!(only, Some(("r".to_string(), "w".to_string())));
+        }
+        other => panic!("unexpected: {other:?}"),
+    }
+}
+
+#[test]
+fn rejects_shared_list_only_without_a_slash() {
+    assert!(parse(&["shared", "list", "--only", "rw"]).is_err());
+    assert!(parse(&["shared", "list", "--only"]).is_err());
+}
+
+#[test]
 fn parses_shared_list_without_json() {
     match parse(&["shared", "list"]).unwrap() {
-        CliAction::SharedList { json, all } => assert!(!json && !all),
+        CliAction::SharedList { json, all, .. } => assert!(!json && !all),
         other => panic!("unexpected: {other:?}"),
     }
 }

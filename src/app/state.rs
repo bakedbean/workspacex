@@ -158,6 +158,10 @@ impl App {
             remote: None,
             remote_target: None,
             remote_tag_writes: None,
+            remote_poll_unsupported: Default::default(),
+            remote_workspace: None,
+            remote_attach_gen: 0,
+            remote_pill_sessions: Vec::new(),
             next_remote_gen: 0,
             pending_remote_gen: None,
             // Look once on the first tick: a request queued before this
@@ -683,6 +687,18 @@ pub struct App {
     /// Feeds the one task that writes remote tag edits to their hosts in the
     /// order they were made. Spawned on the first edit.
     pub remote_tag_writes: Option<tokio::sync::mpsc::UnboundedSender<RemoteTagWrite>>,
+    /// ssh destinations whose wsx rejected `shared list --only`, so
+    /// `remote_record_poll` stops asking them. Kept until wsx restarts.
+    pub remote_poll_unsupported: std::collections::HashSet<String>,
+    /// `(repo, workspace)` of the attached remote workspace, pinned at attach
+    /// so it outlives a refresh that drops the attached agent's session.
+    pub remote_workspace: Option<(String, String)>,
+    /// Bumped on every remote attach, switch and detach, so a record poll
+    /// started before one discards its answer.
+    pub remote_attach_gen: u64,
+    /// The tmux session behind each agent pill drawn in the last remote
+    /// frame, in pill order: what the switch key and a pill click attach to.
+    pub remote_pill_sessions: Vec<String>,
     /// Monotonic counter handed out to in-flight remote-list fetch tasks.
     pub next_remote_gen: u64,
     /// Generation id of the currently in-flight remote-list fetch, if any.

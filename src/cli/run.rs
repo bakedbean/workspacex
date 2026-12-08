@@ -457,10 +457,11 @@ pub async fn run_cli(action: CliAction, dirs: &Dirs) -> Result<()> {
             // exec only returns on failure.
             return Err(Error::UserInput(format!("exec sh: {err}")));
         }
-        CliAction::SharedList { json, all } => {
-            let mut records = crate::commands::shared::shared_list_records(
+        CliAction::SharedList { json, all, only } => {
+            let mut records = crate::commands::shared::shared_list_records_only(
                 &store,
                 all,
+                only.as_ref().map(|(r, w)| (r.as_str(), w.as_str())),
                 crate::pty::tmux::has_session,
             )?;
             // Colorable PR status is only useful to a remote picker consuming

@@ -137,6 +137,9 @@ pub enum CliAction {
         json: bool,
         /// Also list ready workspaces that aren't shared.
         all: bool,
+        /// List just this `(repo, workspace)`, and fetch PR status for it
+        /// alone: what an attached peer polls to keep its bar current.
+        only: Option<(String, String)>,
     },
     /// `wsx new`: create a workspace and start its agent in one step.
     New {

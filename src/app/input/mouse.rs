@@ -357,9 +357,22 @@ pub(in crate::app::input) async fn handle_mouse(app: &mut App, shared: &SharedAp
                     && m.row < r.y.saturating_add(r.height)
             }) {
                 // Clicking an agent pill retargets the focused pane to that
-                // instance, spawning its session if needed.
-                if let Err(e) = app.switch_focused_pane_to(inst) {
+                // instance, spawning its session if needed. A remote pane's
+                // pill ids are positions among the host's agents instead.
+                let switched = if matches!(app.view, crate::ui::View::AttachedRemote) {
+                    usize::try_from(inst.0)
+                        .map_err(|_| crate::error::Error::UserInput("bad agent pill".into()))
+                        .and_then(|idx| crate::app::switch_remote_agent(app, idx))
+                } else {
+                    app.switch_focused_pane_to(inst)
+                };
+                if let Err(e) = switched {
                     tracing::warn!(error = %e, "failed to switch pane from agent-pill click");
+                    if matches!(app.view, crate::ui::View::AttachedRemote) {
+                        app.modal = Some(Modal::Error {
+                            message: e.to_string(),
+                        });
+                    }
                 }
             } else if let Some((ws_id, _)) = app.pr_link_rect.filter(|(_, r)| {
                 m.column >= r.x

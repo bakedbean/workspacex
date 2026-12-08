@@ -103,9 +103,28 @@ pub fn shared_list_records(
     include_unshared: bool,
     liveness: impl Fn(&str) -> bool,
 ) -> Result<Vec<SharedWorkspaceRecord>> {
+    shared_list_records_only(store, include_unshared, None, liveness)
+}
+
+/// [`shared_list_records`], limited to the `(repo, workspace)` in `only` when
+/// given. The limit applies before any agent's tmux session is probed, so an
+/// attached peer polling one workspace doesn't cost the host a `tmux
+/// has-session` per agent across its whole fleet.
+pub fn shared_list_records_only(
+    store: &Store,
+    include_unshared: bool,
+    only: Option<(&str, &str)>,
+    liveness: impl Fn(&str) -> bool,
+) -> Result<Vec<SharedWorkspaceRecord>> {
     let mut out = Vec::new();
     for r in crate::data::repo::list(store)? {
+        if only.is_some_and(|(repo, _)| repo != r.name) {
+            continue;
+        }
         for w in store.workspaces(r.id)? {
+            if only.is_some_and(|(_, workspace)| workspace != w.name) {
+                continue;
+            }
             let listed = w.shared
                 || (include_unshared && w.state == crate::data::store::WorkspaceState::Ready);
             if !listed {
@@ -432,6 +451,25 @@ mod tests {
         store
             .add_primary_agent(direct_ws, AgentKind::Claude, 0)
             .unwrap();
+    }
+
+    #[test]
+    fn only_lists_one_workspace_and_probes_only_its_sessions() {
+        let store = Store::open_in_memory().unwrap();
+        seed(&store);
+        let probed = std::cell::RefCell::new(Vec::new());
+        let records = shared_list_records_only(&store, true, Some(("r", "direct")), |n| {
+            probed.borrow_mut().push(n.to_string());
+            true
+        })
+        .unwrap();
+        assert_eq!(records.len(), 1);
+        assert_eq!(records[0].workspace, "direct");
+        assert!(probed.borrow().is_empty(), "{:?}", probed.borrow());
+
+        let records =
+            shared_list_records_only(&store, true, Some(("other", "w")), |_| true).unwrap();
+        assert!(records.is_empty());
     }
 
     #[test]

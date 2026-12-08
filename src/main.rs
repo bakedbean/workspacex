@@ -123,6 +123,8 @@ async fn async_main() -> Result<()> {
     // Watch for git branch renames performed by claude (or the user)
     // and propagate to the wsx store. Aborts when the runtime drops.
     tokio::spawn(app::branch_drift_poll(app.clone()));
+    // Keep an ssh-attached remote pane's bars in step with its host.
+    tokio::spawn(app::remote_record_poll(app.clone()));
 
     #[cfg(unix)]
     let ipc_socket = {

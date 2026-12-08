@@ -3,10 +3,13 @@
 //! come back as an [`Effect`] for the run loop to carry out.
 
 use super::data::{ChatFeed, Snapshot};
+use crate::data::hide_rules::HideRule;
 use crate::data::messages::AgentMessage;
-use crate::data::store::{AgentInstanceId, RepoId, WorkspaceId};
+use crate::data::store::{AgentInstanceId, RepoId, ReportedState, WorkspaceId};
+use crate::ui::dashboard::{FocusSection, section_of};
 use crossterm::event::{KeyCode, KeyEvent, KeyModifiers, MouseButton, MouseEvent, MouseEventKind};
 use ratatui::layout::Rect;
+use std::collections::HashSet;
 
 #[derive(Debug, Clone, Copy, PartialEq, Eq)]
 pub enum Screen {
@@ -23,11 +26,29 @@ pub enum NewField {
     Yolo,
 }
 
+/// One line of a repo's workspace list, in display order: the dashboard
+/// focus view's PR-state sections, then one summary per hide rule.
+#[derive(Debug, Clone, PartialEq, Eq)]
+pub enum Entry {
+    Section {
+        section: FocusSection,
+        count: usize,
+        blocked: usize,
+        folded: bool,
+    },
+    Workspace(WorkspaceId),
+    Group {
+        rule: HideRule,
+        count: usize,
+        expanded: bool,
+    },
+}
+
 /// What a tap on a drawn target does. The view records one per target.
 #[derive(Debug, Clone, PartialEq, Eq)]
 pub enum Hit {
     Back,
-    /// The n-th row of the list on screen.
+    /// The n-th row of the list on screen: a repo, or an [`Entry`].
     Row(usize),
     NewWorkspace,
     ToggleKeys,
@@ -103,6 +124,9 @@ pub struct Mobile {
     pub toast: Option<String>,
     /// Tap targets from the last frame.
     pub hits: Vec<(Rect, Hit)>,
+    /// Folded PR sections and opened hide-rule groups; session-only, like the dashboard's.
+    pub folded_sections: HashSet<(RepoId, FocusSection)>,
+    pub expanded_groups: HashSet<(RepoId, HideRule)>,
 }
 
 impl Mobile {
@@ -127,6 +151,8 @@ impl Mobile {
             creating: false,
             toast: None,
             hits: Vec::new(),
+            folded_sections: HashSet::new(),
+            expanded_groups: HashSet::new(),
         }
     }
 
@@ -147,10 +173,7 @@ impl Mobile {
         self.repo_cursor = self
             .repo_cursor
             .min(self.snap.repos.len().saturating_sub(1));
-        if let Screen::Workspaces(r) = self.screen {
-            let n = self.snap.workspaces_in(r).len();
-            self.ws_cursor = self.ws_cursor.min(n.saturating_sub(1));
-        }
+        self.clamp_ws_cursor();
         if let Screen::Chat(ws) = self.screen {
             // An agent detached while we watched: fall back to the primary.
             let agents = &self.snap.workspace(ws).map(|w| w.agents.clone());
@@ -162,11 +185,84 @@ impl Mobile {
         }
     }
 
+    /// `repo`'s list: shown rows (sectioned by PR state when the dashboard
+    /// does), then each hide rule's summary, members after it when expanded.
+    pub fn entries(&self, repo: RepoId) -> Vec<Entry> {
+        let rows = self.snap.workspaces_in(repo);
+        let shown: Vec<_> = rows.iter().filter(|w| w.hidden.is_none()).collect();
+        let mut out = Vec::new();
+        if self.snap.group_by_pr {
+            for section in FocusSection::ALL {
+                let members: Vec<_> = shown
+                    .iter()
+                    .filter(|w| section_of(w.lifecycle) == section)
+                    .collect();
+                if members.is_empty() {
+                    continue;
+                }
+                let folded = self.folded_sections.contains(&(repo, section));
+                out.push(Entry::Section {
+                    section,
+                    count: members.len(),
+                    blocked: members
+                        .iter()
+                        .filter(|w| {
+                            w.status
+                                .as_ref()
+                                .is_some_and(|s| s.state == ReportedState::Blocked)
+                        })
+                        .count(),
+                    folded,
+                });
+                if !folded {
+                    out.extend(members.iter().map(|w| Entry::Workspace(w.id)));
+                }
+            }
+        } else {
+            out.extend(shown.iter().map(|w| Entry::Workspace(w.id)));
+        }
+        let mut rules: Vec<HideRule> = rows.iter().filter_map(|w| w.hidden.clone()).collect();
+        rules.sort();
+        rules.dedup();
+        for rule in rules {
+            let members: Vec<_> = rows
+                .iter()
+                .filter(|w| w.hidden.as_ref() == Some(&rule))
+                .collect();
+            let expanded = self.expanded_groups.contains(&(repo, rule.clone()));
+            out.push(Entry::Group {
+                rule,
+                count: members.len(),
+                expanded,
+            });
+            if expanded {
+                out.extend(members.iter().map(|w| Entry::Workspace(w.id)));
+            }
+        }
+        out
+    }
+
     fn list_len(&self) -> usize {
         match self.screen {
             Screen::Repos => self.snap.repos.len(),
-            Screen::Workspaces(r) => self.snap.workspaces_in(r).len(),
+            Screen::Workspaces(r) => self.entries(r).len(),
             _ => 0,
+        }
+    }
+
+    /// The repo whose list `ws_cursor` points into.
+    fn list_repo(&self) -> Option<RepoId> {
+        match self.screen {
+            Screen::Workspaces(r) | Screen::NewWorkspace(r) => Some(r),
+            Screen::Chat(ws) => self.snap.workspace(ws).map(|w| w.repo_id),
+            Screen::Repos => None,
+        }
+    }
+
+    fn clamp_ws_cursor(&mut self) {
+        if let Some(r) = self.list_repo() {
+            let n = self.entries(r).len();
+            self.ws_cursor = self.ws_cursor.min(n.saturating_sub(1));
         }
     }
 
@@ -189,24 +285,64 @@ impl Mobile {
     fn open(&mut self, i: usize) {
         match self.screen {
             Screen::Repos => {
-                if let Some(r) = self.snap.repos.get(i) {
+                if let Some(r) = self.snap.repos.get(i).map(|r| r.id) {
                     self.repo_cursor = i;
-                    self.ws_cursor = 0;
-                    self.screen = Screen::Workspaces(r.id);
+                    self.screen = Screen::Workspaces(r);
+                    // Land on the first workspace, not its section header.
+                    self.ws_cursor = self
+                        .entries(r)
+                        .iter()
+                        .position(|e| matches!(e, Entry::Workspace(_)))
+                        .unwrap_or(0);
                 }
             }
             Screen::Workspaces(repo) => {
-                let ws = self
-                    .snap
-                    .workspaces_in(repo)
-                    .get(i)
-                    .map(|w| (w.id, w.agents.first().map(|a| a.id)));
-                if let Some((ws, primary)) = ws {
-                    self.ws_cursor = i;
-                    self.open_chat(ws, primary);
+                let Some(entry) = self.entries(repo).into_iter().nth(i) else {
+                    return;
+                };
+                self.ws_cursor = i;
+                match entry {
+                    Entry::Workspace(ws) => {
+                        let primary = self
+                            .snap
+                            .workspace(ws)
+                            .and_then(|w| w.agents.first().map(|a| a.id));
+                        self.open_chat(ws, primary);
+                    }
+                    Entry::Section { section, .. } => {
+                        let key = (repo, section);
+                        if !self.folded_sections.remove(&key) {
+                            self.folded_sections.insert(key);
+                        }
+                    }
+                    Entry::Group { rule, .. } => {
+                        let key = (repo, rule);
+                        if !self.expanded_groups.remove(&key) {
+                            self.expanded_groups.insert(key);
+                        }
+                    }
                 }
             }
             _ => {}
+        }
+    }
+
+    /// Open the n-th workspace row (0-based), skipping headers on a repo's list.
+    fn open_nth(&mut self, n: usize) {
+        match self.screen {
+            Screen::Workspaces(r) => {
+                let i = self
+                    .entries(r)
+                    .iter()
+                    .enumerate()
+                    .filter(|(_, e)| matches!(e, Entry::Workspace(_)))
+                    .nth(n)
+                    .map(|(i, _)| i);
+                if let Some(i) = i {
+                    self.open(i);
+                }
+            }
+            _ => self.open(n),
         }
     }
 
@@ -214,10 +350,9 @@ impl Mobile {
         if let Some(row) = self.snap.workspace(ws) {
             let repo = row.repo_id;
             if let Some(i) = self
-                .snap
-                .workspaces_in(repo)
+                .entries(repo)
                 .iter()
-                .position(|w| w.id == ws)
+                .position(|e| *e == Entry::Workspace(ws))
             {
                 self.ws_cursor = i;
             }
@@ -274,6 +409,7 @@ impl Mobile {
         };
         self.keys_mode = false;
         self.show_screen = false;
+        self.clamp_ws_cursor();
     }
 
     fn start_new_workspace(&mut self, repo: RepoId) {
@@ -371,7 +507,7 @@ impl Mobile {
                 };
                 self.open(i);
             }
-            KeyCode::Char(c @ '1'..='9') => self.open(c as usize - '1' as usize),
+            KeyCode::Char(c @ '1'..='9') => self.open_nth(c as usize - '1' as usize),
             KeyCode::Char('n') => {
                 if let Screen::Workspaces(r) = self.screen {
                     self.start_new_workspace(r);
@@ -762,5 +898,170 @@ mod tests {
         m.set_snapshot(s);
         assert_eq!(m.screen, Screen::Workspaces(RepoId(2)));
         assert!(m.toast.is_some());
+    }
+
+    /// Repo 1 with an unpolled row, an open-PR row and two merged rows hidden by `pr:merged`.
+    fn grouped() -> Snapshot {
+        use crate::data::hide_rules::{HideRule, PrCriterion};
+        use crate::git::forge::BranchLifecycle;
+        let mut s = snap();
+        s.workspaces = vec![
+            row(1, 1, "plain", 1),
+            WorkspaceRow {
+                lifecycle: Some(BranchLifecycle::PrOpen),
+                ..row(2, 1, "open", 1)
+            },
+            WorkspaceRow {
+                lifecycle: Some(BranchLifecycle::PrMerged),
+                hidden: Some(HideRule::Pr(PrCriterion::Merged)),
+                ..row(4, 1, "m1", 1)
+            },
+            WorkspaceRow {
+                lifecycle: Some(BranchLifecycle::PrMerged),
+                hidden: Some(HideRule::Pr(PrCriterion::Merged)),
+                ..row(5, 1, "m2", 1)
+            },
+            row(3, 2, "b1", 1),
+        ];
+        s
+    }
+
+    fn merged_group(count: usize, expanded: bool) -> Entry {
+        use crate::data::hide_rules::{HideRule, PrCriterion};
+        Entry::Group {
+            rule: HideRule::Pr(PrCriterion::Merged),
+            count,
+            expanded,
+        }
+    }
+
+    fn section(section: FocusSection, count: usize, folded: bool) -> Entry {
+        Entry::Section {
+            section,
+            count,
+            blocked: 0,
+            folded,
+        }
+    }
+
+    #[test]
+    fn entries_group_by_pr_section_then_hidden_groups() {
+        let m = Mobile::new(grouped());
+        assert_eq!(
+            m.entries(RepoId(1)),
+            [
+                section(FocusSection::NoPr, 1, false),
+                Entry::Workspace(WorkspaceId(1)),
+                section(FocusSection::Open, 1, false),
+                Entry::Workspace(WorkspaceId(2)),
+                merged_group(2, false),
+            ]
+        );
+    }
+
+    #[test]
+    fn unpolled_lifecycle_lands_in_no_pr() {
+        let m = Mobile::new(snap());
+        assert_eq!(
+            m.entries(RepoId(2))[0],
+            section(FocusSection::NoPr, 1, false)
+        );
+    }
+
+    #[test]
+    fn entering_a_repo_lands_on_its_first_workspace() {
+        let mut m = Mobile::new(grouped());
+        m.on_key(key(KeyCode::Enter));
+        assert_eq!(m.ws_cursor, 1);
+    }
+
+    #[test]
+    fn enter_on_section_folds_and_unfolds() {
+        let mut m = Mobile::new(grouped());
+        m.on_key(key(KeyCode::Enter));
+        m.on_key(key(KeyCode::Up));
+        m.on_key(key(KeyCode::Enter));
+        assert_eq!(
+            m.screen,
+            Screen::Workspaces(RepoId(1)),
+            "a header doesn't open a chat"
+        );
+        assert_eq!(
+            m.entries(RepoId(1))[0],
+            section(FocusSection::NoPr, 1, true)
+        );
+        assert_eq!(
+            m.entries(RepoId(1))[1],
+            section(FocusSection::Open, 1, false)
+        );
+        m.on_key(key(KeyCode::Enter));
+        assert_eq!(m.entries(RepoId(1))[1], Entry::Workspace(WorkspaceId(1)));
+    }
+
+    #[test]
+    fn tap_on_group_expands_it_and_lists_members() {
+        let mut m = Mobile::new(grouped());
+        m.on_key(key(KeyCode::Enter));
+        m.on_hit(Hit::Row(4));
+        let e = m.entries(RepoId(1));
+        assert_eq!(e[4], merged_group(2, true));
+        assert_eq!(
+            e[5..],
+            [
+                Entry::Workspace(WorkspaceId(4)),
+                Entry::Workspace(WorkspaceId(5))
+            ]
+        );
+        m.on_hit(Hit::Row(5));
+        assert_eq!(m.screen, Screen::Chat(WorkspaceId(4)));
+    }
+
+    #[test]
+    fn group_by_pr_off_lists_shown_rows_flat() {
+        let mut s = grouped();
+        s.group_by_pr = false;
+        let m = Mobile::new(s);
+        assert_eq!(
+            m.entries(RepoId(1)),
+            [
+                Entry::Workspace(WorkspaceId(1)),
+                Entry::Workspace(WorkspaceId(2)),
+                merged_group(2, false),
+            ]
+        );
+    }
+
+    #[test]
+    fn digits_skip_headers() {
+        let mut m = Mobile::new(grouped());
+        m.on_key(key(KeyCode::Enter));
+        m.on_key(key(KeyCode::Char('2')));
+        assert_eq!(m.screen, Screen::Chat(WorkspaceId(2)));
+    }
+
+    #[test]
+    fn refresh_shrinking_entries_clamps_cursor() {
+        let mut m = Mobile::new(grouped());
+        m.on_key(key(KeyCode::Enter));
+        m.on_hit(Hit::Row(4));
+        m.ws_cursor = 6;
+        let mut s = grouped();
+        s.workspaces.retain(|w| w.hidden.is_none());
+        m.set_snapshot(s);
+        assert_eq!(m.entries(RepoId(1)).len(), 4, "the empty group is gone");
+        assert_eq!(m.ws_cursor, 3);
+    }
+
+    #[test]
+    fn back_from_chat_in_folded_group_keeps_cursor_in_range() {
+        let mut m = Mobile::new(grouped());
+        m.on_key(key(KeyCode::Enter));
+        m.on_hit(Hit::Row(4));
+        m.on_hit(Hit::Row(6));
+        assert_eq!(m.screen, Screen::Chat(WorkspaceId(5)));
+        m.expanded_groups.clear();
+        m.on_key(key(KeyCode::Esc));
+        assert_eq!(m.screen, Screen::Workspaces(RepoId(1)));
+        assert!(m.ws_cursor < m.entries(RepoId(1)).len());
     }
 }

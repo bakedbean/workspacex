@@ -201,6 +201,61 @@ impl HideRules {
     }
 }
 
+/// What the store alone knows for hiding a workspace, for listings with no
+/// dashboard to ask (`shared list`, `wsx mobile`).
+#[derive(Debug, Clone)]
+pub struct StoredHideFacts {
+    pub rules: HideRules,
+    /// In progress as the dashboard last recorded it, or freshly created;
+    /// never recorded counts as busy, so `pr:none` hides only what a dashboard saw idle.
+    pub busy: bool,
+}
+
+impl StoredHideFacts {
+    pub fn classify(
+        &self,
+        lifecycle: Option<BranchLifecycle>,
+        live: bool,
+        tags: Vec<Arc<str>>,
+    ) -> Option<HideRule> {
+        self.rules.classify(&HideSubject {
+            lifecycle,
+            work_in_progress: self.busy || live,
+            tags,
+            ..Default::default()
+        })
+    }
+}
+
+/// Hide facts for every workspace in a repo that has hide rules.
+pub fn stored_facts(
+    store: &crate::data::store::Store,
+    now_ms: i64,
+) -> crate::error::Result<
+    std::collections::HashMap<crate::data::store::WorkspaceId, StoredHideFacts>,
+> {
+    let in_progress = store.workspace_hide_in_progress()?;
+    let recent_ms = NO_PR_RECENT_DAYS as i64 * 86_400_000;
+    let mut out = std::collections::HashMap::new();
+    for r in crate::data::repo::list(store)? {
+        if r.hide_rules.is_empty() {
+            continue;
+        }
+        for w in store.workspaces(r.id)? {
+            let fresh = w.created_at > 0 && now_ms - w.created_at < recent_ms;
+            let busy = fresh || in_progress.get(&w.id).copied().unwrap_or(true);
+            out.insert(
+                w.id,
+                StoredHideFacts {
+                    rules: r.hide_rules.clone(),
+                    busy,
+                },
+            );
+        }
+    }
+    Ok(out)
+}
+
 #[cfg(test)]
 mod tests {
     use super::*;
@@ -412,5 +467,67 @@ mod tests {
         ));
         assert!(!rules.hides_unless_shown(&tagged(open, &[]), &shown));
         assert!(rules.hides_unless_shown(&tagged(open, &["support"]), &[]));
+    }
+
+    fn seeded(rules: &str) -> (crate::data::store::Store, crate::data::store::WorkspaceId) {
+        use crate::data::store::{NewWorkspace, Store};
+        let store = Store::open_in_memory().unwrap();
+        let repo = store
+            .add_repo(std::path::Path::new("/tmp/r"), "r", "")
+            .unwrap();
+        if !rules.is_empty() {
+            store
+                .set_repo_hide_rules(repo, &HideRules::parse(Some(rules)))
+                .unwrap();
+        }
+        let ws = store
+            .insert_workspace(&NewWorkspace {
+                repo_id: repo,
+                name: "w",
+                branch: "r/w",
+                worktree_path: std::path::Path::new("/tmp/r/w"),
+                yolo: false,
+                agent: crate::pty::session::AgentKind::Claude,
+                shared: false,
+            })
+            .unwrap();
+        (store, ws)
+    }
+
+    const LATER: i64 = i64::MAX / 2;
+
+    #[test]
+    fn stored_facts_skips_repos_without_rules() {
+        let (store, _) = seeded("");
+        assert!(stored_facts(&store, LATER).unwrap().is_empty());
+    }
+
+    #[test]
+    fn stored_facts_treats_unrecorded_as_busy() {
+        let (store, ws) = seeded("pr:none");
+        assert!(stored_facts(&store, LATER).unwrap()[&ws].busy);
+        store.set_workspace_hide_in_progress(ws, false).unwrap();
+        assert!(!stored_facts(&store, LATER).unwrap()[&ws].busy);
+    }
+
+    #[test]
+    fn stored_facts_counts_a_fresh_workspace_busy() {
+        let (store, ws) = seeded("pr:none");
+        store.set_workspace_hide_in_progress(ws, false).unwrap();
+        let now = crate::util::time::now_ms();
+        assert!(stored_facts(&store, now).unwrap()[&ws].busy);
+    }
+
+    #[test]
+    fn classify_tag_rule_hides_tagged() {
+        let f = StoredHideFacts {
+            rules: HideRules::parse(Some("tag:parked")),
+            busy: true,
+        };
+        assert_eq!(
+            f.classify(None, true, vec![Arc::from("parked")]),
+            Some(HideRule::tag("parked"))
+        );
+        assert_eq!(f.classify(None, false, vec![]), None);
     }
 }

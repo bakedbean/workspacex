@@ -356,43 +356,28 @@ pub async fn enrich_with_pr_status(records: &mut [SharedWorkspaceRecord]) {
 /// overrides an idle record: a live agent session, or a workspace created
 /// within `NO_PR_RECENT_DAYS`.
 pub fn apply_hide_rules(store: &Store, records: &mut [SharedWorkspaceRecord]) -> Result<()> {
-    use crate::data::hide_rules::HideSubject;
     use std::collections::HashMap;
-    let in_progress = store.workspace_hide_in_progress()?;
+    let mut by_id = crate::data::hide_rules::stored_facts(store, crate::util::time::now_ms())?;
     // Keyed by worktree path, the one field unique across every repo.
     // `worktree_path` is UNIQUE in the store, so two workspaces could share a
     // key only if two non-UTF-8 paths decoded to the same lossy string.
-    let mut facts: HashMap<String, (crate::data::hide_rules::HideRules, bool)> = HashMap::new();
-    let recent_ms = crate::data::hide_rules::NO_PR_RECENT_DAYS as i64 * 86_400_000;
-    let now_ms = crate::util::time::now_ms();
+    let mut facts: HashMap<String, crate::data::hide_rules::StoredHideFacts> = HashMap::new();
     for r in crate::data::repo::list(store)? {
-        if r.hide_rules.is_empty() {
-            continue;
-        }
         for w in store.workspaces(r.id)? {
-            let fresh = w.created_at > 0 && now_ms - w.created_at < recent_ms;
-            let busy = fresh || in_progress.get(&w.id).copied().unwrap_or(true);
-            facts.insert(
-                w.worktree_path.to_string_lossy().into_owned(),
-                (r.hide_rules.clone(), busy),
-            );
+            if let Some(f) = by_id.remove(&w.id) {
+                facts.insert(w.worktree_path.to_string_lossy().into_owned(), f);
+            }
         }
     }
     for rec in records {
-        rec.hidden = facts.get(&rec.worktree_path).and_then(|(rules, busy)| {
+        rec.hidden = facts.get(&rec.worktree_path).and_then(|f| {
             let live = rec.agents.iter().any(|a| a.alive);
-            let subject = HideSubject {
-                lifecycle: rec.lifecycle,
-                work_in_progress: *busy || live,
-                tags: rec
-                    .tags
-                    .iter()
-                    .map(|t| std::sync::Arc::from(t.as_str()))
-                    .collect(),
-                ..Default::default()
-            };
-            rules
-                .classify(&subject)
+            let tags = rec
+                .tags
+                .iter()
+                .map(|t| std::sync::Arc::from(t.as_str()))
+                .collect();
+            f.classify(rec.lifecycle, live, tags)
                 .map(|rule| rule.token().into_owned())
         });
     }

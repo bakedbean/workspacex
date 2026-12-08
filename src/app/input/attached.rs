@@ -372,9 +372,7 @@ async fn dispatch_remote_leader_action(
         // `agent_switch_keys` pool the renderer drew (it excludes the keys
         // above). Re-attaches to that agent's tmux session on the host.
         KeyCode::Char(c) => {
-            let count = crate::app::attached_remote_record(app)
-                .map(|rec| crate::app::remote_switchable_agents(rec).len())
-                .unwrap_or(0);
+            let count = app.remote_pill_sessions.len();
             if count > 1
                 && let Some(idx) = crate::ui::attached::agent_switch_keys(count)
                     .iter()

@@ -458,14 +458,12 @@ pub async fn run_cli(action: CliAction, dirs: &Dirs) -> Result<()> {
             return Err(Error::UserInput(format!("exec sh: {err}")));
         }
         CliAction::SharedList { json, all, only } => {
-            let mut records = crate::commands::shared::shared_list_records(
+            let mut records = crate::commands::shared::shared_list_records_only(
                 &store,
                 all,
+                only.as_ref().map(|(r, w)| (r.as_str(), w.as_str())),
                 crate::pty::tmux::has_session,
             )?;
-            if let Some((repo, workspace)) = &only {
-                records.retain(|r| &r.repo == repo && &r.workspace == workspace);
-            }
             // Colorable PR status is only useful to a remote picker consuming
             // `--json`; the human table below doesn't render it, so skip the
             // per-workspace `gh` calls for the plain path.

@@ -368,6 +368,11 @@ pub(in crate::app::input) async fn handle_mouse(app: &mut App, shared: &SharedAp
                 };
                 if let Err(e) = switched {
                     tracing::warn!(error = %e, "failed to switch pane from agent-pill click");
+                    if matches!(app.view, crate::ui::View::AttachedRemote) {
+                        app.modal = Some(Modal::Error {
+                            message: e.to_string(),
+                        });
+                    }
                 }
             } else if let Some((ws_id, _)) = app.pr_link_rect.filter(|(_, r)| {
                 m.column >= r.x

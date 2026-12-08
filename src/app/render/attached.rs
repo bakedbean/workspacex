@@ -257,7 +257,7 @@ fn gather_remote(app: &App, label: &str) -> AttachedData {
         .map(|a| AgentKind::from_str_or_default(Some(&a.agent)));
     // The remote workspace's agents, as the host last listed them. The ids
     // are positions in `switchable`, not local instance ids: the switch key
-    // and a pill click map them back the same way. Shown, as locally, only
+    // and a pill click map them back through `App::remote_pill_sessions`. Shown, as locally, only
     // once there is more than one; the host sends no liveness, so no spinner.
     let (agents, active_agent) = if switchable.len() > 1 {
         let keys = crate::ui::attached::agent_switch_keys(switchable.len());
@@ -303,6 +303,22 @@ fn gather_remote(app: &App, label: &str) -> AttachedData {
         activity: usage_activity,
         fleet: crate::ui::bar::fleet::FleetStats::collect(app).to_vars(),
     }
+}
+
+/// The tmux sessions behind the `pills` agent pills `gather_remote` built, in
+/// pill order; empty when it drew none.
+fn remote_pill_sessions(app: &App, pills: usize) -> Vec<String> {
+    if pills == 0 {
+        return Vec::new();
+    }
+    crate::app::attached_remote_record(app)
+        .map(|rec| {
+            crate::app::remote_switchable_agents(rec)
+                .into_iter()
+                .filter_map(|a| a.tmux_session.clone())
+                .collect()
+        })
+        .unwrap_or_default()
 }
 
 /// The local split tree of attached PTY panes.
@@ -548,6 +564,7 @@ pub(super) fn draw_attached_remote(
         app.tags_manager_rect = out.tags_manager_rect;
         app.prompt_tags_cache = data.tags;
         app.agent_chip_rects = out.agent_chip_rects;
+        app.remote_pill_sessions = remote_pill_sessions(app, data.agents.len());
         // The PR chip renders but isn't clickable: opening a PR keys off a
         // local WorkspaceId we don't have for a remote workspace, so
         // `out.pr_link_rect` is deliberately dropped. The other hit-test

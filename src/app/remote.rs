@@ -28,13 +28,30 @@ pub struct RemoteTarget {
     pub tmux: String,
 }
 
-/// The listed record of the remote workspace currently attached: the one
-/// whose agent owns the tmux session `remote_target` names.
+/// The listed record of the remote workspace currently attached. Found by the
+/// `(repo, workspace)` pinned at attach (`App::remote_workspace`), so it stays
+/// found when a refresh drops the attached agent's session; failing that, the
+/// record whose agent owns the tmux session `remote_target` names.
 pub(crate) fn attached_remote_record(
     app: &crate::app::App,
 ) -> Option<&crate::commands::shared::SharedWorkspaceRecord> {
-    let tmux = app.remote_target.as_ref()?.tmux.as_str();
-    app.remote_list.as_ref()?.records.iter().find(|rec| {
+    let target = app.remote_target.as_ref()?;
+    let list = app.remote_list.as_ref().filter(|l| l.dest == target.dest)?;
+    if let Some((repo, workspace)) = &app.remote_workspace {
+        return list
+            .records
+            .iter()
+            .find(|r| &r.repo == repo && &r.workspace == workspace);
+    }
+    find_by_session(list, &target.tmux)
+}
+
+/// The record in `list` with an agent whose tmux session is `tmux`.
+fn find_by_session<'a>(
+    list: &'a RemoteList,
+    tmux: &str,
+) -> Option<&'a crate::commands::shared::SharedWorkspaceRecord> {
+    list.records.iter().find(|rec| {
         rec.agents
             .iter()
             .any(|a| a.tmux_session.as_deref() == Some(tmux))
@@ -42,9 +59,10 @@ pub(crate) fn attached_remote_record(
 }
 
 /// The attached workspace's agents a pill can switch to: those with a live
-/// tmux session, in the host's order. The renderer numbers its pills by
-/// position in this list and the switch key and pill click look the same
-/// position up, so all three agree.
+/// tmux session, in the host's order. The renderer draws a pill for each and
+/// records their sessions in `App::remote_pill_sessions`, which the switch
+/// key and a pill click read, so a refresh between the frame and the input
+/// can't move a pill onto another agent.
 pub(crate) fn remote_switchable_agents(
     rec: &crate::commands::shared::SharedWorkspaceRecord,
 ) -> Vec<&crate::commands::shared::SharedAgentRecord> {
@@ -54,27 +72,23 @@ pub(crate) fn remote_switchable_agents(
         .collect()
 }
 
-/// Move the remote pane to the attached workspace's `idx`th switchable agent
-/// (see [`remote_switchable_agents`]): drop the ssh client for the current
-/// agent's tmux session and attach to that agent's. A no-op when `idx` is
-/// out of range or already attached. Only the local ssh client dies; the
+/// Move the remote pane to the agent behind the `idx`th pill drawn in the
+/// last frame (`App::remote_pill_sessions`): attach to that agent's tmux
+/// session, then drop the ssh client for the one we were on. A no-op when
+/// `idx` is past the drawn pills or names the attached agent. On failure the
+/// current attach is left as it was. Only the local ssh client dies; the
 /// agent we leave keeps running on the host.
 pub(crate) fn switch_remote_agent(app: &mut App, idx: usize) -> Result<()> {
     let Some(current) = app.remote_target.clone() else {
         return Ok(());
     };
-    let Some(tmux) = attached_remote_record(app)
-        .and_then(|rec| remote_switchable_agents(rec).get(idx).copied())
-        .and_then(|a| a.tmux_session.clone())
-    else {
+    let Some(tmux) = app.remote_pill_sessions.get(idx).cloned() else {
         return Ok(());
     };
     if tmux == current.tmux {
         return Ok(());
     }
-    if let Some(session) = app.remote.take() {
-        session.kill();
-    }
+    let previous = app.remote.clone();
     // The first frame resizes the pane to the real area, as on first attach.
     attach_remote(
         app,
@@ -85,7 +99,11 @@ pub(crate) fn switch_remote_agent(app: &mut App, idx: usize) -> Result<()> {
         },
         80,
         24,
-    )
+    )?;
+    if let Some(session) = previous {
+        session.kill();
+    }
+    Ok(())
 }
 
 /// The listed record for `repo`/`workspace` on the host at `dest`, if that
@@ -781,6 +799,21 @@ pub(crate) fn attach_remote(
         crate::commands::shared_hosts::ssh_bin(),
         None,
     )?;
+    // Pin the workspace this session belongs to. A switch between its agents
+    // stays on the same workspace, so an earlier pin on this host is kept
+    // when the listing can't place the session.
+    let same_host = app
+        .remote_target
+        .as_ref()
+        .is_some_and(|t| t.dest == target.dest);
+    let found = app
+        .remote_list
+        .as_ref()
+        .filter(|l| l.dest == target.dest)
+        .and_then(|l| find_by_session(l, &target.tmux))
+        .map(|r| (r.repo.clone(), r.workspace.clone()));
+    app.remote_workspace = found.or_else(|| app.remote_workspace.take().filter(|_| same_host));
+    app.remote_attach_gen = app.remote_attach_gen.wrapping_add(1);
     app.remote = Some(std::sync::Arc::new(session));
     app.remote_target = Some(target);
     app.modal = None;
@@ -802,6 +835,9 @@ pub(crate) fn detach_remote(app: &mut App) {
         session.kill();
     }
     app.remote_target = None;
+    app.remote_workspace = None;
+    app.remote_pill_sessions.clear();
+    app.remote_attach_gen = app.remote_attach_gen.wrapping_add(1);
     app.view = crate::ui::View::Dashboard;
 }
 
@@ -831,7 +867,7 @@ where
     F: FnOnce(String, String, String) -> Fut,
     Fut: std::future::Future<Output = Result<Option<crate::commands::shared::SharedWorkspaceRecord>>>,
 {
-    let (dest, repo, workspace) = {
+    let (dest, repo, workspace, attach_gen) = {
         let g = app.lock().await;
         if !matches!(g.view, crate::ui::View::AttachedRemote) {
             return;
@@ -845,14 +881,23 @@ where
         let Some(rec) = attached_remote_record(&g) else {
             return;
         };
-        (dest, rec.repo.clone(), rec.workspace.clone())
+        (
+            dest,
+            rec.repo.clone(),
+            rec.workspace.clone(),
+            g.remote_attach_gen,
+        )
     };
     // The lock is released across the ssh call.
     let result = fetch(dest.clone(), repo.clone(), workspace.clone()).await;
     let mut g = app.lock().await;
+    // A detach, a switch or a new attach meanwhile may have loaded a newer
+    // listing this answer would roll back; the next pass asks again.
+    if g.remote_attach_gen != attach_gen {
+        return;
+    }
     match result {
-        // Write only into the same host's listing; a detach or another
-        // host's list loaded meanwhile leaves nothing to update.
+        // Write only into the same host's listing.
         Ok(Some(fresh)) => {
             if let Some(rec) = remote_record_mut(&mut g, &dest, &repo, &workspace) {
                 *rec = fresh;
@@ -1354,6 +1399,62 @@ mod record_poll_tests {
         // The listing is left as it was.
         let g = app.lock().await;
         assert_eq!(attached_remote_record(&g).unwrap().agents.len(), 1);
+    }
+
+    #[tokio::test]
+    async fn the_workspace_stays_found_when_a_refresh_drops_the_attached_session() {
+        let (app, _tmp) = attached_app();
+        {
+            let mut g = app.lock().await;
+            g.remote_workspace = Some(("r".into(), "w".into()));
+        }
+        // The host restarted the agent under another session name.
+        refresh_attached_record(&app, |_, _, _| async move {
+            Ok(Some(record(vec![agent("claude", "wsx-r-w-new")])))
+        })
+        .await;
+        // Still found, so the next poll asks for the same workspace.
+        refresh_attached_record(&app, |_, repo, ws| async move {
+            assert_eq!((repo.as_str(), ws.as_str()), ("r", "w"));
+            Ok(Some(record(vec![
+                agent("claude", "wsx-r-w-new"),
+                agent("codex", "wsx-r-w-codex"),
+            ])))
+        })
+        .await;
+        let g = app.lock().await;
+        assert_eq!(attached_remote_record(&g).unwrap().agents.len(), 2);
+    }
+
+    #[tokio::test]
+    async fn a_poll_started_before_a_reattach_is_discarded() {
+        let (app, _tmp) = attached_app();
+        let app2 = app.clone();
+        refresh_attached_record(&app, |_, _, _| async move {
+            // A detach and reattach to the same workspace happen meanwhile.
+            app2.lock().await.remote_attach_gen += 2;
+            Ok(Some(record(vec![
+                agent("claude", "wsx-r-w"),
+                agent("codex", "wsx-r-w-codex"),
+            ])))
+        })
+        .await;
+        let g = app.lock().await;
+        assert_eq!(attached_remote_record(&g).unwrap().agents.len(), 1);
+    }
+
+    #[tokio::test]
+    async fn a_failed_switch_keeps_the_current_attach() {
+        let (app, _tmp) = attached_app();
+        let mut g = app.lock().await;
+        // The host sent a session name that can't be attached safely.
+        g.remote_pill_sessions = vec!["wsx-r-w".into(), "bad name;rm".into()];
+        assert!(switch_remote_agent(&mut g, 1).is_err());
+        assert_eq!(g.remote_target.as_ref().unwrap().tmux, "wsx-r-w");
+        assert!(matches!(g.view, crate::ui::View::AttachedRemote));
+        // A pill past the drawn ones does nothing.
+        assert!(switch_remote_agent(&mut g, 5).is_ok());
+        assert_eq!(g.remote_target.as_ref().unwrap().tmux, "wsx-r-w");
     }
 
     #[tokio::test]

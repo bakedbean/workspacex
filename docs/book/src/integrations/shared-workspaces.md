@@ -91,7 +91,7 @@ Workspaces that the host's [hide rules](../dashboard/tags-and-hiding.md#hiding-w
 - Expanded groups stay open across `r` and reopening the list, until wsx restarts.
 - The no-PR rule spares a workspace the host's dashboard sees in progress, one with a live agent session, and one created in the last 3 days. While no dashboard runs on the host, it hides nothing. If that dashboard crashed rather than quit, the list goes by what it last saw until a dashboard starts again.
 - `Ctrl-x d` detaches from a remote agent and returns to the dashboard. The agent keeps running on the host.
-- While attached, the bottom bars show the host's repo and workspace names. When the workspace has more than one live agent, they also show a pill per agent. `Ctrl-x` and a pill's key, or a click on the pill, attach to that agent instead. wsx asks the host for the workspace's record every 10 seconds, so an agent you add or stop on the host appears in the bars or drops out of them. A host running an older wsx isn't asked, and its bars stay as they were when you attached.
+- While attached, the bottom bars show the host's repo and workspace names. When the workspace has more than one live agent, they also show a pill per agent. `Ctrl-x` and a pill's key, or a click on the pill, attach to that agent instead. wsx asks the host for the workspace's record every 10 seconds, so an agent you add or stop on the host appears in the bars or drops out of them. A host running an older wsx isn't asked again until you restart wsx, and its bars stay as they were when you attached.
 
 ### Create a workspace on the host
 

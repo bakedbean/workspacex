@@ -116,8 +116,8 @@ pub struct DetailDrawOutput {
 }
 
 /// Render the detail bar into `area`. No-op when `area.height` is below
-/// the config's `minimum_height()` — which is `CHROME_ROWS` (4) when no
-/// container has any modules, or `min_rows` otherwise (caller is expected
+/// the config's `minimum_height()` — `CHROME_ROWS` (4: header and reply
+/// box) when no container has any modules, or `min_rows` otherwise (caller is expected
 /// to fall back to a condensed banner — see `app.rs::draw`).
 pub fn render(
     f: &mut Frame,
@@ -136,55 +136,24 @@ pub fn render(
     let chip_present = (!inputs.pinned.is_empty() && !pins_in_reply)
         || specs.places_module(&specs.dashboard_detail);
     let has_body = inputs.config.has_body();
-    // The body region needs 3+ rows: one boxed row (border, content,
-    // border). When `!has_body` it collapses to two plain rules.
-    let body_region_rows: u16 = if has_body { 3 } else { 2 };
-    let bottom_rule = inputs.config.bottom_rule;
-    let min_rows: u16 = 1 // header
-        + body_region_rows
-        + if chip_present { 1 } else { 0 } // chip slot
-        + 1 // reply
-        + u16::from(bottom_rule);
+    // Header, the body (boxed rows, 3+ lines; none without modules), then
+    // the reply box around the chip row, when present, and the reply row.
+    let box_rows: u16 = 3 + u16::from(chip_present);
+    let min_rows: u16 = 1 + if has_body { 3 } else { 0 } + box_rows;
     let needed = inputs.config.minimum_height().max(min_rows);
     if area.height == 0 || area.height < needed {
         return DetailDrawOutput::default();
     }
-
-    let body_region_constraint = if has_body {
-        Constraint::Min(body_region_rows)
-    } else {
-        Constraint::Length(body_region_rows)
-    };
-    let mut constraints = vec![
-        Constraint::Length(1), // header
-        body_region_constraint,
-    ];
-    if chip_present {
-        constraints.push(Constraint::Length(1)); // chips
-    }
-    constraints.push(Constraint::Length(1)); // reply
-    if bottom_rule {
-        constraints.push(Constraint::Length(1)); // rule above the footer
-    }
     let chunks = Layout::default()
         .direction(Direction::Vertical)
-        .constraints(constraints)
+        .constraints([
+            Constraint::Length(1),
+            Constraint::Min(if has_body { 3 } else { 0 }),
+            Constraint::Length(box_rows),
+        ])
         .split(area);
-
     let header_area = chunks[0];
     let body_region = chunks[1];
-    let reply_index = 2 + usize::from(chip_present);
-    let chip_area = chip_present.then(|| chunks[2]);
-    let reply_area = chunks[reply_index];
-    if bottom_rule {
-        // The same dim rule the body region draws, so the reply row reads
-        // as the pane's last row rather than part of the footer below.
-        let rule = Line::from(Span::styled(
-            "─".repeat(area.width as usize),
-            theme.dim_style(),
-        ));
-        f.render_widget(Paragraph::new(rule), chunks[reply_index + 1]);
-    }
 
     // The header row is a themed bar (`[dashboard_detail_header]`); its
     // `$pr` chip carries `Hit::Pr`, which becomes the PR link rect.
@@ -252,31 +221,7 @@ pub fn render(
         render_body_region(f, body_region, &mut body, theme)
     };
 
-    // The detail bar's PR chip, diff count, and procs count live in the header
-    // strip and row (above/elsewhere), so the chip row here carries pinned
-    // commands only — no right-justified agent pills, procs, diff, or PR chip.
-    // Themed via `[dashboard_detail]`, the fourth bar the engine draws.
-    let mut chip_rects: Vec<(usize, Rect)> = if let Some(area) = chip_area {
-        let rendered = crate::ui::bar::dashboard_detail(
-            inputs.bar_specs,
-            theme,
-            inputs.pinned,
-            inputs.fleet,
-            area.width,
-        );
-        f.render_widget(Paragraph::new(rendered.line), area);
-        crate::ui::bar::render::hit_rects(area, &rendered.hits)
-            .into_iter()
-            .filter_map(|(rect, hit)| match hit {
-                crate::ui::bar::segment::Hit::PinnedChip(i) => Some((i, rect)),
-                _ => None,
-            })
-            .collect()
-    } else {
-        Vec::new()
-    };
-
-    chip_rects.extend(draw_reply_row(f, reply_area, inputs, theme));
+    let chip_rects = draw_reply_box(f, chunks[2], inputs, theme, chip_present);
 
     DetailDrawOutput {
         chip_rects,
@@ -286,46 +231,82 @@ pub fn render(
     }
 }
 
-/// Rows `render_reply_only` takes under `config`: a rule, the reply row,
-/// and the bottom rule when the config draws one.
-pub fn reply_only_height(config: &DetailBarConfig) -> u16 {
-    2 + u16::from(config.bottom_rule)
+/// Rows `render_reply_only` takes: the reply box around the reply row.
+pub fn reply_only_height(_config: &DetailBarConfig) -> u16 {
+    3
 }
 
-/// Draw only the bar's reply row, under a dim rule — what the repo focus
-/// view keeps of the detail bar, whose tall rows already show the rest.
-/// Pinned commands appear only when the theme places `$pins` in the reply
-/// row itself. No-op when `area` is shorter than `reply_only_height`.
+/// Draw only the bar's reply box — what the repo focus view keeps of the
+/// detail bar, whose tall rows already show the rest. Pinned commands
+/// appear only when the theme places `$pins` in the reply row itself.
+/// No-op when `area` is shorter than `reply_only_height`.
 pub fn render_reply_only(
     f: &mut Frame,
     area: Rect,
     inputs: &mut DetailInputs<'_>,
     theme: &Theme,
 ) -> DetailDrawOutput {
-    use ratatui::widgets::Paragraph;
-    if area.height < reply_only_height(inputs.config) {
+    let height = reply_only_height(inputs.config);
+    if area.height < height {
         return DetailDrawOutput::default();
     }
-    let rule = || {
-        Line::from(Span::styled(
-            "─".repeat(area.width as usize),
-            theme.dim_style(),
-        ))
-    };
-    let row = |dy: u16| Rect {
-        y: area.y + dy,
-        height: 1,
-        ..area
-    };
-    f.render_widget(Paragraph::new(rule()), row(0));
-    let chip_rects = draw_reply_row(f, row(1), inputs, theme);
-    if inputs.config.bottom_rule {
-        f.render_widget(Paragraph::new(rule()), row(2));
-    }
+    let chip_rects = draw_reply_box(f, Rect { height, ..area }, inputs, theme, false);
     DetailDrawOutput {
         chip_rects,
         ..Default::default()
     }
+}
+
+/// The reply box: a rounded border (`theme.code` while the reply is
+/// focused) around the chip row, when `chips`, and the reply row. Returns
+/// the pinned-chip rects drawn in either.
+fn draw_reply_box(
+    f: &mut Frame,
+    area: Rect,
+    inputs: &DetailInputs<'_>,
+    theme: &Theme,
+    chips: bool,
+) -> Vec<(usize, Rect)> {
+    use ratatui::widgets::{Block, BorderType, Paragraph};
+    let border = if inputs.reply_focused {
+        Style::default().fg(theme.code)
+    } else {
+        theme.dim_style()
+    };
+    let block = Block::bordered()
+        .border_type(BorderType::Rounded)
+        .border_style(border);
+    let inner = block.inner(area);
+    f.render_widget(block, area);
+    let row = |dy: u16| Rect {
+        y: inner.y + dy,
+        height: 1,
+        ..inner
+    };
+    let mut rects = Vec::new();
+    if chips {
+        // Pinned commands and any `[module.*]` the theme places in
+        // `[dashboard_detail]`; the PR chip, diff and procs live in the header.
+        let chip_area = row(0);
+        let rendered = crate::ui::bar::dashboard_detail(
+            inputs.bar_specs,
+            theme,
+            inputs.pinned,
+            inputs.fleet,
+            chip_area.width,
+        );
+        f.render_widget(Paragraph::new(rendered.line), chip_area);
+        rects.extend(
+            crate::ui::bar::render::hit_rects(chip_area, &rendered.hits)
+                .into_iter()
+                .filter_map(|(rect, hit)| match hit {
+                    crate::ui::bar::segment::Hit::PinnedChip(i) => Some((i, rect)),
+                    _ => None,
+                }),
+        );
+    }
+    rects.extend(draw_reply_row(f, row(u16::from(chips)), inputs, theme));
+    rects
 }
 
 /// The reply row, a themed bar (`[dashboard_detail_reply]`) drawn like a
@@ -383,9 +364,8 @@ pub struct RepoBarInputs<'a> {
 }
 
 /// Render a repo header's bar into `area`: a header strip naming the
-/// repo, its workspace count and base branch, over the body of rows, and
-/// the bottom rule when the config draws one. No-op when `area` is
-/// shorter than the config's `minimum_height()`.
+/// repo, its workspace count and base branch, over the body of rows.
+/// No-op when `area` is shorter than the config's `minimum_height()`.
 pub fn render_repo_bar(
     f: &mut Frame,
     area: Rect,
@@ -396,30 +376,18 @@ pub fn render_repo_bar(
     use ratatui::widgets::Paragraph;
 
     let cfg = inputs.config;
-    let bottom_rule = cfg.bottom_rule;
-    let min_rows = 1 + 3 + u16::from(bottom_rule);
+    let min_rows = 1 + 3;
     if area.height == 0 || area.height < cfg.minimum_height().max(min_rows) {
         return DetailDrawOutput::default();
     }
-    let mut constraints = vec![Constraint::Length(1), Constraint::Min(3)];
-    if bottom_rule {
-        constraints.push(Constraint::Length(1));
-    }
     let chunks = Layout::default()
         .direction(Direction::Vertical)
-        .constraints(constraints)
+        .constraints([Constraint::Length(1), Constraint::Min(3)])
         .split(area);
     f.render_widget(
         Paragraph::new(repo_bar_header(inputs.repo, inputs.workspaces.len(), theme)),
         chunks[0],
     );
-    if bottom_rule {
-        let rule = Line::from(Span::styled(
-            "─".repeat(area.width as usize),
-            theme.dim_style(),
-        ));
-        f.render_widget(Paragraph::new(rule), chunks[2]);
-    }
     let mut body = BodyInputs {
         config: cfg,
         registry: inputs.registry,
@@ -1560,13 +1528,11 @@ mod tests {
         assert!(text.contains("Reply to agent"), "reply chip: {text:?}");
     }
 
-    /// `bottom_rule` puts a dim rule under the reply row, as the pane's
-    /// last row, keeping the reply row directly above it.
+    /// The reply row sits in its own box as the pane's last three rows.
     #[test]
-    fn bottom_rule_draws_under_the_reply_row() {
+    fn reply_row_sits_in_a_box_at_the_bottom() {
         let (_store, repo, ws) = seed_workspace();
         let cfg = DetailBarConfig {
-            bottom_rule: true,
             ..DetailBarConfig::default()
         };
         let reg = make_registry();
@@ -1608,21 +1574,28 @@ mod tests {
         };
         let text = render_to_text(&mut inputs, 60, 10);
         let lines: Vec<&str> = text.lines().collect();
-        assert_eq!(lines[9], "─".repeat(60), "rule is the last row: {text}");
         assert!(
-            lines[8].contains("Reply to agent"),
-            "reply above it: {text}"
+            lines[7].starts_with('╭') && lines[7].ends_with('╮'),
+            "{text}"
+        );
+        assert!(lines[8].starts_with('│') && lines[8].contains("Reply to agent"));
+        assert!(
+            lines[9].starts_with('╰') && lines[9].ends_with('╯'),
+            "{text}"
+        );
+        assert!(
+            !lines.contains(&"─".repeat(60).as_str()),
+            "no plain rule: {text}"
         );
     }
 
     /// The height the dashboard allocates must fit what the renderer needs:
-    /// a small body bar with `bottom_rule` still draws in its preferred
-    /// height rather than going blank.
+    /// a small body bar still draws in its preferred height rather than
+    /// going blank.
     #[test]
-    fn bottom_rule_fits_the_allocated_height_of_a_small_bar() {
+    fn a_small_bar_fits_its_allocated_height() {
         let (_store, repo, ws) = seed_workspace();
         let mut cfg = DetailBarConfig {
-            bottom_rule: true,
             ..DetailBarConfig::default()
         };
         cfg.height.min_rows = 5;
@@ -1668,8 +1641,63 @@ mod tests {
         let text = render_to_text(&mut inputs, 60, h);
         assert!(text.contains("Reply to agent"), "h={h}: {text}");
         assert!(
-            text.lines().last().unwrap().starts_with('─'),
-            "rule last: {text}"
+            text.lines().last().unwrap().starts_with('╰'),
+            "reply box last: {text}"
+        );
+    }
+
+    #[test]
+    fn reply_box_borders_in_the_code_colour_while_focused() {
+        let (_store, repo, ws) = seed_workspace();
+        let cfg = DetailBarConfig::default();
+        let reg = make_registry();
+        let specs = bar_specs();
+        let theme = Theme::wsx();
+        for (focused, want) in [(true, theme.code), (false, theme.dim)] {
+            let mut offsets = Vec::new();
+            let mut inputs = layout_inputs(&repo, &ws, &cfg, &reg, &specs, &mut offsets);
+            inputs.reply_focused = focused;
+            let mut terminal = Terminal::new(TestBackend::new(60, 10)).unwrap();
+            terminal
+                .draw(|f| {
+                    render(f, Rect::new(0, 0, 60, 10), &mut inputs, &theme);
+                })
+                .unwrap();
+            let buf = terminal.backend().buffer();
+            assert_eq!(buf[(0, 7)].symbol(), "╭");
+            assert_eq!(buf[(0, 7)].fg, want, "focused={focused}");
+            assert_eq!(buf[(59, 9)].fg, want, "focused={focused}");
+        }
+    }
+
+    /// The repo focus view keeps only the reply row, in the same box.
+    #[test]
+    fn reply_only_strip_is_a_box() {
+        let (_store, repo, ws) = seed_workspace();
+        let cfg = DetailBarConfig::default();
+        let reg = make_registry();
+        let specs = bar_specs();
+        let mut offsets = Vec::new();
+        let mut inputs = layout_inputs(&repo, &ws, &cfg, &reg, &specs, &mut offsets);
+        assert_eq!(reply_only_height(&cfg), 3);
+        let mut terminal = Terminal::new(TestBackend::new(40, 3)).unwrap();
+        terminal
+            .draw(|f| {
+                render_reply_only(f, Rect::new(0, 0, 40, 3), &mut inputs, &Theme::wsx());
+            })
+            .unwrap();
+        let buf = terminal.backend().buffer();
+        let row = |y: u16| -> String { (0..40).map(|x| buf[(x, y)].symbol()).collect() };
+        assert!(
+            row(0).starts_with('╭') && row(0).ends_with('╮'),
+            "{}",
+            row(0)
+        );
+        assert!(row(1).starts_with('│') && row(1).contains("Reply to agent"));
+        assert!(
+            row(2).starts_with('╰') && row(2).ends_with('╯'),
+            "{}",
+            row(2)
         );
     }
 
@@ -1682,7 +1710,7 @@ mod tests {
             ..Default::default()
         };
         // All containers empty — bar should collapse to 4
-        // rows (header + 2 rules + reply input). Use all-empty inner
+        // rows (header + the reply box). Use all-empty inner
         // lists (sanitize resets an empty outer vec to defaults, but
         // empty inner lists are preserved as-is).
         let cfg = DetailBarConfig {
@@ -1726,10 +1754,12 @@ mod tests {
             column_weights: None,
             module_focus: None,
         };
-        // Width 100, height exactly the chrome: 4 rows plus the default
-        // bottom rule.
+        // Width 100, height exactly the chrome.
         let text = render_to_text(&mut inputs, 100, cfg.chrome_rows());
-        assert!(text.contains("Reply to agent"), "reply chip: {text:?}");
+        let lines: Vec<&str> = text.lines().collect();
+        assert!(lines[1].starts_with('╭'), "box under the header: {text}");
+        assert!(lines[2].contains("Reply to agent"), "reply chip: {text:?}");
+        assert!(lines[3].starts_with('╰'), "{text}");
         assert!(
             !text.contains("SESSION SUMMARY"),
             "no summary label: {text:?}"
@@ -2253,9 +2283,9 @@ mod tests {
             .unwrap();
         let buf = terminal.backend().buffer();
         let row = |y: u16| -> String { (0..w).map(|x| buf[(x, y)].symbol()).collect() };
-        let last = row(h - 2); // above the bottom rule
+        let last = row(h - 2); // above the reply box's bottom border
         assert!(
-            last.starts_with(" 1  PR  ❯ Reply to agent"),
+            last.starts_with("│ 1  PR  ❯ Reply to agent"),
             "chips lead the prompt: {last:?}"
         );
         assert!(
@@ -2267,7 +2297,7 @@ mod tests {
         assert_eq!(rects[0].0, 0);
         assert_eq!(
             rects[0].1,
-            Rect::new(0, h - 2, 6, 1),
+            Rect::new(1, h - 2, 6, 1),
             "the chip's own cells, ` 1 ` and ` PR`, on the reply row"
         );
     }
@@ -2327,21 +2357,29 @@ mod tests {
             column_weights: None,
             module_focus: None,
         };
-        // Area height exactly CHROME_ROWS (4). With chips present we need 5.
-        let mut terminal =
-            ratatui::Terminal::new(ratatui::backend::TestBackend::new(80, 4)).unwrap();
-        let mut returned: Vec<(usize, ratatui::layout::Rect)> = Vec::new();
-        terminal
-            .draw(|f| {
-                let theme = Theme::wsx();
-                let out = render(f, Rect::new(0, 0, 80, 4), &mut inputs, &theme);
-                returned = out.chip_rects;
-            })
-            .unwrap();
-        assert!(
-            returned.is_empty(),
-            "no chip rects when area is too short to fit chip row + chrome"
-        );
+        // Below the chrome (header + reply box = 4) nothing draws; at 4
+        // any chip drawn sits on a visible row of the area.
+        for h in [3u16, 4] {
+            let mut terminal =
+                ratatui::Terminal::new(ratatui::backend::TestBackend::new(80, h)).unwrap();
+            let mut returned: Vec<(usize, ratatui::layout::Rect)> = Vec::new();
+            terminal
+                .draw(|f| {
+                    let theme = Theme::wsx();
+                    let out = render(f, Rect::new(0, 0, 80, h), &mut inputs, &theme);
+                    returned = out.chip_rects;
+                })
+                .unwrap();
+            if h == 3 {
+                assert!(returned.is_empty(), "no chip rects below the chrome");
+            }
+            assert!(
+                returned
+                    .iter()
+                    .all(|(_, r)| r.height > 0 && r.y + r.height < h),
+                "h={h}: chip rects inside the box: {returned:?}"
+            );
+        }
     }
 
     #[test]
@@ -2506,8 +2544,9 @@ mod tests {
             .iter()
             .position(|l| l.contains("Reply to agent"))
             .expect("reply row");
-        let body: Vec<&str> = lines[1..reply_idx].to_vec();
-        assert_eq!(body.len(), 7, "{text}");
+        // Header 0, body 1..=6, reply box 7..=9.
+        let body: Vec<&str> = lines[1..reply_idx - 1].to_vec();
+        assert_eq!(body.len(), 6, "{text}");
         assert_eq!(body[0].matches('╭').count(), 3, "{text}");
         assert_eq!(body[0].matches('╮').count(), 3, "{text}");
         assert_eq!(body[body.len() - 1].matches('╰').count(), 3, "{text}");
@@ -2630,7 +2669,7 @@ mod tests {
             .collect();
         assert_eq!(drawn.len(), 1);
         assert_eq!(drawn[0].0, 3, "slot counts the empty rows' containers");
-        assert_eq!(drawn[0].1.height, 7);
+        assert_eq!(drawn[0].1.height, 6);
     }
 
     #[test]
@@ -2650,12 +2689,12 @@ mod tests {
         terminal
             .draw(|f| out = render(f, Rect::new(0, 0, 120, 10), &mut inputs, &Theme::wsx()))
             .unwrap();
-        // Header 0, body 1..=7, reply 8, bottom rule 9: 7 lines fit two
-        // 3-line rows.
+        // Header 0, body 1..=6, reply box 7..=9: 6 lines fit two 3-line
+        // rows.
         assert_eq!(out.container_rects.len(), 6);
         assert_eq!(out.container_rects.iter().flatten().count(), 2);
         assert!(out.container_rects.iter().flatten().all(|r| r.height >= 3));
-        let reply_y = 8;
+        let reply_y = 7;
         assert!(
             out.container_rects
                 .iter()

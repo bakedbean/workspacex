@@ -96,6 +96,15 @@ pub(crate) const DROP_AGENT_MISSING: &str = "target agent's binary is not instal
 /// starting one just to press a key at its fresh prompt would do harm.
 pub(crate) const DROP_KEYS_NOT_RUNNING: &str = "target agent is not running";
 
+/// `drop_reason` for keystrokes that waited too long to be delivered: the
+/// prompt they answered has likely changed since.
+pub(crate) const DROP_KEYS_EXPIRED: &str = "keystrokes expired before reaching the agent";
+
+/// How long queued keystrokes stay deliverable. A keystroke answers what the
+/// agent shows right now; one that waited out a dashboard restart or a long
+/// stall would land on whatever prompt came next.
+pub(crate) const KEYS_TTL_MS: i64 = 30_000;
+
 /// `drop_reason` for a message whose target workspace has no worktree to
 /// start the agent in.
 pub(crate) const DROP_WORKTREE_MISSING: &str = "target workspace's worktree is missing";
@@ -168,12 +177,18 @@ pub(crate) struct PendingAck {
 /// Injection is not atomic — a worker waits for its own quiet window, then
 /// writes the body and the submitting CR 80ms apart. Two workers on one
 /// session interleave those writes, so messages arrive out of order or with
-/// one message's Enter spliced into another's text. One worker per target.
+/// one message's Enter spliced into another's text. One worker per target
+/// and lane: keystrokes (`keys_ids`) run in a lane of their own, so pass
+/// `keys` to ask about that lane, else about the text lane.
 pub(crate) fn target_in_flight(
     in_flight: &std::collections::HashMap<i64, crate::data::store::AgentInstanceId>,
     target: crate::data::store::AgentInstanceId,
+    keys_ids: &std::collections::HashSet<i64>,
+    keys: bool,
 ) -> bool {
-    in_flight.values().any(|t| *t == target)
+    in_flight
+        .iter()
+        .any(|(id, t)| *t == target && keys_ids.contains(id) == keys)
 }
 
 /// The queued messages worth dispatching right now: those with no injection
@@ -336,6 +351,82 @@ impl crate::app::App {
         true
     }
 
+    /// The keystroke lane of [`drain_agent_messages`](Self::drain_agent_messages).
+    ///
+    /// Keystrokes don't wait behind a text injection to the same agent: that
+    /// one may be waiting minutes for the agent to be ready, and a permission
+    /// dialog is exactly what keeps it from being ready, so a keystroke queued
+    /// behind it could never answer the dialog. They keep their own one worker
+    /// per target, so a `↓` then `⏎` still land in order. A text injection
+    /// writes only once the agent is settled, i.e. not while it shows a dialog,
+    /// so the two rarely overlap.
+    ///
+    /// Keystrokes are never retried into a new context: past
+    /// [`KEYS_TTL_MS`], or with no live session to receive them, they are
+    /// dropped.
+    fn dispatch_keys(
+        &mut self,
+        keys: Vec<AgentMessage>,
+        keys_ids: &std::collections::HashSet<i64>,
+        now_ms: u64,
+    ) {
+        let mut groups: Vec<(crate::data::store::AgentInstanceId, Vec<AgentMessage>)> = Vec::new();
+        for m in keys {
+            if (now_ms as i64).saturating_sub(m.created_at) > KEYS_TTL_MS {
+                self.drop_message(m.id, DROP_KEYS_EXPIRED, now_ms);
+                continue;
+            }
+            match groups.iter_mut().find(|(t, _)| *t == m.target_agent_id) {
+                Some((_, v)) => v.push(m),
+                None => groups.push((m.target_agent_id, vec![m])),
+            }
+        }
+        for (target, msgs) in groups {
+            if target_in_flight(&self.delivering, target, keys_ids, true) {
+                // Its worker will finish and report back, which re-drains.
+                continue;
+            }
+            // Never start an agent for a keystroke: it would only land on
+            // the fresh agent's prompt.
+            let Some(sess) = self.session_for(target) else {
+                for m in msgs {
+                    self.drop_message(m.id, DROP_KEYS_NOT_RUNNING, now_ms);
+                }
+                continue;
+            };
+            for m in &msgs {
+                self.delivering.insert(m.id, target);
+            }
+            let items: Vec<(i64, Vec<u8>)> = msgs
+                .iter()
+                .map(|m| (m.id, m.body.as_bytes().to_vec()))
+                .collect();
+            let outcomes = self.delivery_outcomes.clone();
+            tokio::spawn(async move {
+                let mut failed = false;
+                for (i, (id, bytes)) in items.into_iter().enumerate() {
+                    let (written, attempted) = if failed {
+                        (false, false)
+                    } else {
+                        if i > 0 {
+                            // Let the agent's TUI redraw between keys, so a
+                            // `↓` moves the selection before the `⏎` reads it.
+                            tokio::time::sleep(std::time::Duration::from_millis(120)).await;
+                        }
+                        (sess.send_keys(&bytes).await, true)
+                    };
+                    failed |= !written;
+                    outcomes.lock().unwrap().push(DeliveryOutcome {
+                        id,
+                        target,
+                        written,
+                        attempted,
+                    });
+                }
+            });
+        }
+    }
+
     /// Deliver all undelivered inbox messages into their target sessions
     /// (spawning on demand). Best-effort; called from the tick when an
     /// external DB commit is detected or an injection reported back. Never
@@ -381,10 +472,20 @@ impl crate::app::App {
         // Recomputed before the dispatch filter, because the messages being
         // flagged are exactly the ones `deliverable` is about to drop.
         self.stuck_mail = stuck_workspaces(&pending, &self.delivery_attempts);
+        // Ids of every queued keystroke message, in flight or not, so the two
+        // lanes below can tell whose worker is busy on a target.
+        let keys_ids: std::collections::HashSet<i64> = pending
+            .iter()
+            .filter(|m| m.delivery == crate::data::messages::Delivery::Keys)
+            .map(|m| m.id)
+            .collect();
         let pending = deliverable(pending, &self.delivering, &self.delivery_attempts);
         if pending.is_empty() {
             return;
         }
+        let (keys, pending): (Vec<AgentMessage>, Vec<AgentMessage>) =
+            pending.into_iter().partition(|m| keys_ids.contains(&m.id));
+        self.dispatch_keys(keys, &keys_ids, now_ms);
 
         // Group by target, PRESERVING id order within each group
         // (undelivered_messages is ORDER BY id ASC). A Vec-of-(target,
@@ -397,29 +498,13 @@ impl crate::app::App {
             }
         }
 
-        for (target, mut msgs) in groups {
+        for (target, msgs) in groups {
             // One injection worker per target. Messages that arrive while a
             // worker is mid-flight wait for it to finish rather than racing it
             // through the same PTY — checked before `ensure_instance_session`
             // so a busy target costs nothing.
-            if target_in_flight(&self.delivering, target) {
+            if target_in_flight(&self.delivering, target, &keys_ids, false) {
                 continue;
-            }
-            // Keystrokes answer whatever the live agent is showing. With no
-            // session there is nothing to answer, and cold-starting the agent
-            // would only land the key on its fresh prompt: retire them.
-            if self.session_for(target).is_none() {
-                msgs.retain(|m| {
-                    if m.delivery == crate::data::messages::Delivery::Keys {
-                        self.drop_message(m.id, DROP_KEYS_NOT_RUNNING, now_ms);
-                        false
-                    } else {
-                        true
-                    }
-                });
-                if msgs.is_empty() {
-                    continue;
-                }
             }
             // Resolve the target session ONCE per target. Quiet
             // (surface_missing=false) so a missing binary doesn't pop a modal
@@ -920,10 +1005,25 @@ mod tests {
         let other = crate::data::store::AgentInstanceId(43);
         let delivering = std::collections::HashMap::from([(ids[0], target)]);
 
-        assert!(target_in_flight(&delivering, target));
-        assert!(!target_in_flight(&delivering, other));
+        assert!(target_in_flight(
+            &delivering,
+            target,
+            &Default::default(),
+            false
+        ));
+        assert!(!target_in_flight(
+            &delivering,
+            other,
+            &Default::default(),
+            false
+        ));
         assert!(
-            !target_in_flight(&std::collections::HashMap::new(), target),
+            !target_in_flight(
+                &std::collections::HashMap::new(),
+                target,
+                &Default::default(),
+                false
+            ),
             "nothing in flight leaves every target free"
         );
     }
@@ -969,6 +1069,57 @@ mod tests {
         );
     }
 
+    #[tokio::test]
+    async fn keys_are_not_held_behind_a_text_injection_in_flight() {
+        // A text injection waits for the agent to be ready, which a permission
+        // dialog prevents; the keystroke answering that dialog must not queue
+        // behind it.
+        use crate::data::messages::Delivery;
+        let (mut app, _) = app_with_queued_messages(0);
+        let ws = app.store.all_workspaces().unwrap()[0].id;
+        let target = app.store.primary_instance_id(ws).unwrap().unwrap();
+        app.sessions.insert_fake_session_for(
+            target,
+            AgentKind::Claude,
+            crate::pty::session::SessionStatus::Running { pid: 1 },
+        );
+        let text = app
+            .store
+            .enqueue_message_as(ws, target, None, "hi", Delivery::Verbatim)
+            .unwrap();
+        app.delivering.insert(text, target);
+        let key = app
+            .store
+            .enqueue_message_as(ws, target, None, "1", Delivery::Keys)
+            .unwrap();
+
+        app.drain_agent_messages();
+
+        assert_eq!(app.delivering.get(&key), Some(&target), "the key went out");
+        assert_eq!(app.delivering.len(), 2, "the text is untouched");
+    }
+
+    #[test]
+    fn stale_keys_are_dropped_not_delivered() {
+        use crate::data::messages::Delivery;
+        let (mut app, _) = app_with_queued_messages(0);
+        let ws = app.store.all_workspaces().unwrap()[0].id;
+        let target = app.store.primary_instance_id(ws).unwrap().unwrap();
+        let id = app
+            .store
+            .enqueue_message_as(ws, target, None, "1", Delivery::Keys)
+            .unwrap();
+        app.store
+            .conn()
+            .execute("UPDATE agent_messages SET created_at = 0", [])
+            .unwrap();
+
+        app.drain_agent_messages();
+
+        let m = app.store.message_by_id(id).unwrap().unwrap();
+        assert_eq!(m.drop_reason.as_deref(), Some(DROP_KEYS_EXPIRED));
+    }
+
     #[test]
     fn a_finished_batch_frees_its_target_for_the_next_drain() {
         let (mut app, ids) = app_with_queued_messages(2);
@@ -984,7 +1135,7 @@ mod tests {
 
         app.apply_delivery_outcomes();
         assert!(
-            target_in_flight(&app.delivering, target),
+            target_in_flight(&app.delivering, target, &Default::default(), false),
             "one message of the batch is still in flight"
         );
 
@@ -996,7 +1147,7 @@ mod tests {
         });
         app.apply_delivery_outcomes();
         assert!(
-            !target_in_flight(&app.delivering, target),
+            !target_in_flight(&app.delivering, target, &Default::default(), false),
             "the batch is done; the target accepts a new worker"
         );
     }

@@ -5,7 +5,7 @@ In repos with many workspaces (ssk-web), the flat mobile workspace list is hard 
 mobile repo screen the same groups the dashboard's focus view uses, foldable by tap.
 
 ## Goals
-- PR-status sections (No PR / Draft / Open / Done) with the dashboard's tally header, foldable.
+- PR-status sections (No PR / Draft / Open / Done), foldable; the header tallies count and blocked only (asking/stalled/conflict notes are left out to fit a phone).
 - Hidden groups per repo hide rule (tag and PR rules), folded by default, foldable.
 - Tap or Enter on a header toggles it.
 
@@ -27,6 +27,9 @@ mobile repo screen the same groups the dashboard's focus view uses, foldable by 
   Cursor, digits (nth workspace), taps and Enter index this list. Rows keep mobile's blocked-first order.
 - Fold state: `folded_sections: HashSet<(RepoId, FocusSection)>`, `expanded_groups: HashSet<(RepoId, HideRule)>`.
 - Headers are one line; workspace rows stay two.
+
+- "In progress" (which spares `pr:none`) comes only from the dashboard's recorded `hide_in_progress`
+  (unrecorded = busy); a stored reported status is not OR-ed in, since it may be stale.
 
 ## Left to the builder
 Exact header styling within mobile's width; scrolling window over mixed-height entries.

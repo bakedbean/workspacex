@@ -126,18 +126,11 @@ pub fn load(store: &Store, dashboard: DashboardCaps) -> Result<Snapshot> {
                 });
                 let status = statuses.get(&w.id).cloned();
                 let lifecycle = scm.get(&w.id).and_then(|c| c.pr_lifecycle);
-                let live = status.as_ref().is_some_and(|s| {
-                    matches!(
-                        s.state,
-                        ReportedState::Working
-                            | ReportedState::Waiting
-                            | ReportedState::Blocked
-                            | ReportedState::Busy
-                    )
-                });
                 let hidden = hide
                     .get(&w.id)
-                    .and_then(|f| f.classify(lifecycle, live, w.tags.clone()));
+                    // The dashboard's recorded in-progress already folds in fresh reports
+                    // and live sessions; a stored report here may be stale.
+                    .and_then(|f| f.classify(lifecycle, false, w.tags.clone()));
                 WorkspaceRow {
                     id: w.id,
                     repo_id: r.id,
@@ -502,6 +495,47 @@ mod tests {
         assert_eq!(row(merged).lifecycle, Some(BranchLifecycle::PrMerged));
         assert_eq!(row(unpolled).hidden, None);
         assert_eq!(row(unpolled).lifecycle, None);
+    }
+
+    #[test]
+    fn a_stale_report_does_not_override_a_recorded_idle() {
+        use crate::data::hide_rules::{HideRule, HideRules, PrCriterion};
+        use crate::git::forge::{BranchLifecycle, PrStatus};
+        let store = Store::open_in_memory().unwrap();
+        let repo = store
+            .add_repo(std::path::Path::new("/tmp/r"), "r", "x")
+            .unwrap();
+        store
+            .set_repo_hide_rules(repo, &HideRules::parse(Some("pr:none")))
+            .unwrap();
+        let w = ws(&store, repo, "old");
+        let pr = PrStatus {
+            lifecycle: BranchLifecycle::NoPr,
+            number: None,
+            url: None,
+            review: None,
+            unresolved: None,
+            comments: None,
+        };
+        store.upsert_scm_pr(w, &pr, 1).unwrap();
+        store
+            .set_workspace_status(w, ReportedState::Working, None, "agent")
+            .unwrap();
+        store
+            .conn()
+            .execute("UPDATE workspaces SET created_at = 1 WHERE id = ?1", [w.0])
+            .unwrap();
+        let hidden = |store: &Store| {
+            load(store, DashboardCaps::None)
+                .unwrap()
+                .workspace(w)
+                .unwrap()
+                .hidden
+                .clone()
+        };
+        assert_eq!(hidden(&store), None, "never recorded counts as busy");
+        store.set_workspace_hide_in_progress(w, false).unwrap();
+        assert_eq!(hidden(&store), Some(HideRule::Pr(PrCriterion::NoPr)));
     }
 
     #[test]

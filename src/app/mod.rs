@@ -75,7 +75,8 @@ pub(crate) use reconcile::{reconcile_archive_result, reconcile_create_result};
 pub(crate) use remote::{
     RemoteItem, attach_remote, attached_remote_record, detach_remote, queue_remote_tag,
     reconcile_remote_create, reconcile_remote_list, reconcile_remote_repos, reconcile_remote_share,
-    remote_entries, remote_items, remote_record_mut, remote_rows,
+    remote_entries, remote_items, remote_record_mut, remote_rows, remote_switchable_agents,
+    switch_remote_agent,
 };
 pub(crate) use repo_setting::apply_repo_setting;
 pub(crate) use run::rescan_processes;

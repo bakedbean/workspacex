@@ -41,6 +41,53 @@ pub(crate) fn attached_remote_record(
     })
 }
 
+/// The attached workspace's agents a pill can switch to: those with a live
+/// tmux session, in the host's order. The renderer numbers its pills by
+/// position in this list and the switch key and pill click look the same
+/// position up, so all three agree.
+pub(crate) fn remote_switchable_agents(
+    rec: &crate::commands::shared::SharedWorkspaceRecord,
+) -> Vec<&crate::commands::shared::SharedAgentRecord> {
+    rec.agents
+        .iter()
+        .filter(|a| a.alive && a.tmux_session.is_some())
+        .collect()
+}
+
+/// Move the remote pane to the attached workspace's `idx`th switchable agent
+/// (see [`remote_switchable_agents`]): drop the ssh client for the current
+/// agent's tmux session and attach to that agent's. A no-op when `idx` is
+/// out of range or already attached. Only the local ssh client dies; the
+/// agent we leave keeps running on the host.
+pub(crate) fn switch_remote_agent(app: &mut App, idx: usize) -> Result<()> {
+    let Some(current) = app.remote_target.clone() else {
+        return Ok(());
+    };
+    let Some(tmux) = attached_remote_record(app)
+        .and_then(|rec| remote_switchable_agents(rec).get(idx).copied())
+        .and_then(|a| a.tmux_session.clone())
+    else {
+        return Ok(());
+    };
+    if tmux == current.tmux {
+        return Ok(());
+    }
+    if let Some(session) = app.remote.take() {
+        session.kill();
+    }
+    // The first frame resizes the pane to the real area, as on first attach.
+    attach_remote(
+        app,
+        RemoteTarget {
+            host_name: current.host_name,
+            dest: current.dest,
+            tmux,
+        },
+        80,
+        24,
+    )
+}
+
 /// The listed record for `repo`/`workspace` on the host at `dest`, if that
 /// host's listing is the one loaded.
 pub(crate) fn remote_record_mut<'a>(

@@ -209,7 +209,7 @@ fn gather_local(app: &App, focused: crate::ui::split::AttachTarget) -> AttachedD
 
 /// Gather the ssh-attached remote pane's bar inputs. A remote attach is
 /// just an `ssh -t … tmux attach` PTY stream, so the host never ships the
-/// workspace's live process/diff/model stats — those stay off. But two
+/// workspace's live process/diff/model stats — those stay off. But some
 /// chip-row elements ARE reachable locally and worth showing:
 ///   - the GLOBAL pinned commands (`resolve(global, None)`): they
 ///     dispatch by writing bytes into the focused PTY, which here
@@ -219,6 +219,9 @@ fn gather_local(app: &App, focused: crate::ui::split::AttachTarget) -> AttachedD
 ///   - the PR chip and workspace tags, recovered from the retained
 ///     `remote_list` record whose agent owns the tmux session we attached
 ///     to (the same `lifecycle`/`pr_number` the H picker colors by).
+///   - the repo and workspace names, the attached agent's kind, and a pill
+///     per live agent on the workspace, from that same record. The record
+///     is refreshed while attached, so an agent added on the host shows up.
 fn gather_remote(app: &App, label: &str) -> AttachedData {
     let global_pinned = app.store.get_setting("pinned_commands").ok().flatten();
     let pinned = crate::commands::pinned::resolve(global_pinned.as_deref(), None);
@@ -244,11 +247,46 @@ fn gather_remote(app: &App, label: &str) -> AttachedData {
                 .collect()
         })
         .unwrap_or_default();
+    let attached_tmux = app.remote_target.as_ref().map(|t| t.tmux.as_str());
+    let switchable = record
+        .map(crate::app::remote_switchable_agents)
+        .unwrap_or_default();
+    let agent = switchable
+        .iter()
+        .find(|a| a.tmux_session.as_deref() == attached_tmux)
+        .map(|a| AgentKind::from_str_or_default(Some(&a.agent)));
+    // The remote workspace's agents, as the host last listed them. The ids
+    // are positions in `switchable`, not local instance ids: the switch key
+    // and a pill click map them back the same way. Shown, as locally, only
+    // once there is more than one; the host sends no liveness, so no spinner.
+    let (agents, active_agent) = if switchable.len() > 1 {
+        let keys = crate::ui::attached::agent_switch_keys(switchable.len());
+        let pills = switchable
+            .iter()
+            .enumerate()
+            .map(|(i, a)| AgentPill {
+                id: AgentInstanceId(i as i64),
+                kind: AgentKind::from_str_or_default(Some(&a.agent)),
+                label: a.label.clone(),
+                key: keys.get(i).copied(),
+                spinner: None,
+            })
+            .collect();
+        let active = switchable
+            .iter()
+            .position(|a| a.tmux_session.as_deref() == attached_tmux)
+            .map(|i| AgentInstanceId(i as i64));
+        (pills, active)
+    } else {
+        (Vec::new(), None)
+    };
     let (usage_window, usage_activity) = super::dashboard::usage_sparkline(app);
     AttachedData {
-        repo: String::new(),
-        name: label.to_string(),
-        agent: None,
+        repo: record.map(|r| r.repo.clone()).unwrap_or_default(),
+        name: record
+            .map(|r| r.workspace.clone())
+            .unwrap_or_else(|| label.to_string()),
+        agent,
         pinned,
         tags: crate::commands::tags::load(&app.store).unwrap_or_default(),
         workspace_tags,
@@ -256,8 +294,8 @@ fn gather_remote(app: &App, label: &str) -> AttachedData {
         diff: None,
         pr,
         model_tokens: None,
-        agents: Vec::new(),
-        active_agent: None,
+        agents,
+        active_agent,
         version: env!("CARGO_PKG_VERSION"),
         window_label: usage_window.label(),
         // Same precedent as `activity` above: these are the local fleet's
@@ -509,6 +547,7 @@ pub(super) fn draw_attached_remote(
         app.tag_chip_rects = out.tag_chip_rects;
         app.tags_manager_rect = out.tags_manager_rect;
         app.prompt_tags_cache = data.tags;
+        app.agent_chip_rects = out.agent_chip_rects;
         // The PR chip renders but isn't clickable: opening a PR keys off a
         // local WorkspaceId we don't have for a remote workspace, so
         // `out.pr_link_rect` is deliberately dropped. The other hit-test

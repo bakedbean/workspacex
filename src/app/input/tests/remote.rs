@@ -453,6 +453,121 @@ async fn remote_bottom_bar_shows_global_pinned_and_pr_chip() {
     crate::app::detach_remote(&mut app);
 }
 
+/// A remote workspace with two live agents shows both as pills in the remote
+/// bar, named after the host's repo and workspace, and `^x <key>` on the
+/// second pill re-attaches over ssh to that agent's tmux session.
+#[tokio::test(flavor = "multi_thread", worker_threads = 2)]
+async fn remote_bar_lists_the_hosts_agents_and_switches_between_them() {
+    use ratatui::Terminal;
+    use ratatui::backend::TestBackend;
+
+    let dir = tempfile::tempdir().unwrap();
+    let mut env = EnvGuard::new();
+    // Fake ssh that appends its argv per attach and stays alive.
+    let log = dir.path().join("ssh-args.log");
+    let fake = dir.path().join("fake-ssh.sh");
+    std::fs::write(
+        &fake,
+        format!(
+            "#!/bin/sh\necho \"$@\" >> {}\nfor i in $(seq 1 60); do echo beat; sleep 1; done\n",
+            log.display()
+        ),
+    )
+    .unwrap();
+    std::fs::set_permissions(&fake, std::os::unix::fs::PermissionsExt::from_mode(0o755)).unwrap();
+    env.set("WSX_SSH_BIN", fake.to_str().unwrap());
+
+    let store = Store::open_in_memory().unwrap();
+    let tmp = tempfile::TempDir::new().unwrap();
+    let mut app = App::new(store, tmp.path().to_path_buf()).unwrap();
+    app.remote_list = Some({
+        use crate::commands::shared::{SharedAgentRecord, SharedWorkspaceRecord};
+        let agent = |label: &str, kind: &str, tmux: Option<&str>, alive: bool| SharedAgentRecord {
+            label: label.into(),
+            agent: kind.into(),
+            tmux_session: tmux.map(Into::into),
+            alive,
+        };
+        crate::app::RemoteList {
+            host_name: "mini".into(),
+            dest: "eben@mini".into(),
+            can_share: true,
+            records: vec![SharedWorkspaceRecord {
+                repo: "hostrepo".into(),
+                workspace: "hostws".into(),
+                branch: "b".into(),
+                worktree_path: "/x".into(),
+                shared: true,
+                agents: vec![
+                    agent("claude", "claude", Some("wsx-r-w"), true),
+                    agent("codex", "codex", Some("wsx-r-w-codex"), true),
+                    // A stopped agent has nothing to attach to: no pill.
+                    agent("pi", "pi", Some("wsx-r-w-pi"), false),
+                ],
+                lifecycle: None,
+                pr_number: None,
+                tags: vec![],
+                hidden: None,
+            }],
+        }
+    });
+    crate::app::attach_remote(
+        &mut app,
+        crate::app::RemoteTarget {
+            host_name: "mini".into(),
+            dest: "eben@mini".into(),
+            tmux: "wsx-r-w".into(),
+        },
+        80,
+        24,
+    )
+    .unwrap();
+
+    let backend = TestBackend::new(140, 24);
+    let mut term = Terminal::new(backend).unwrap();
+    term.draw(|f| crate::app::render::draw_for_test(f, &mut app))
+        .unwrap();
+    let text: String = term
+        .backend()
+        .buffer()
+        .content()
+        .iter()
+        .map(|c| c.symbol())
+        .collect();
+    assert!(text.contains("hostws"), "workspace name: {text:?}");
+    assert!(text.contains("codex"), "second agent's pill: {text:?}");
+    assert_eq!(app.agent_chip_rects.len(), 2, "one pill per live agent");
+
+    // `w` is the second pill's switch key (see `agent_switch_keys`).
+    let shared = Arc::new(Mutex::new(app));
+    {
+        let mut g = shared.lock().await;
+        for (code, mods) in [
+            (KeyCode::Char('x'), KeyModifiers::CONTROL),
+            (KeyCode::Char('w'), KeyModifiers::empty()),
+        ] {
+            let k = CtEvent::Key(crossterm::event::KeyEvent::new(code, mods));
+            handle_event(&mut g, &shared, k).await.unwrap();
+        }
+        assert!(matches!(g.view, crate::ui::View::AttachedRemote));
+        assert_eq!(g.remote_target.as_ref().unwrap().tmux, "wsx-r-w-codex");
+    }
+    let mut attached_codex = false;
+    for _ in 0..50 {
+        let argv = std::fs::read_to_string(&log).unwrap_or_default();
+        if argv.contains("'=wsx-r-w-codex'") {
+            attached_codex = true;
+            break;
+        }
+        tokio::time::sleep(std::time::Duration::from_millis(100)).await;
+    }
+    assert!(
+        attached_codex,
+        "expected an ssh attach to the codex session"
+    );
+    crate::app::detach_remote(&mut *shared.lock().await);
+}
+
 /// `^x <digit>` in the remote view fires the matching global pinned command
 /// into the ssh PTY, driving the remote agent. The fake ssh `cat`s its stdin
 /// back out, so the dispatched command text lands on the remote screen.

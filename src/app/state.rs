@@ -158,6 +158,7 @@ impl App {
             remote: None,
             remote_target: None,
             remote_tag_writes: None,
+            remote_poll_unsupported: Default::default(),
             next_remote_gen: 0,
             pending_remote_gen: None,
             // Look once on the first tick: a request queued before this
@@ -683,6 +684,9 @@ pub struct App {
     /// Feeds the one task that writes remote tag edits to their hosts in the
     /// order they were made. Spawned on the first edit.
     pub remote_tag_writes: Option<tokio::sync::mpsc::UnboundedSender<RemoteTagWrite>>,
+    /// ssh destinations whose wsx rejected `shared list --only`, so
+    /// `remote_record_poll` stops asking them. Kept until wsx restarts.
+    pub remote_poll_unsupported: std::collections::HashSet<String>,
     /// Monotonic counter handed out to in-flight remote-list fetch tasks.
     pub next_remote_gen: u64,
     /// Generation id of the currently in-flight remote-list fetch, if any.

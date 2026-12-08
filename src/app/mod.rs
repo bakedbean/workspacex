@@ -64,7 +64,9 @@ pub(crate) mod state;
 pub(crate) mod status;
 pub(crate) mod types;
 
-pub use remote::{RemoteExpanded, RemoteFormSeed, RemoteList, RemoteTagWrite, RemoteTarget};
+pub use remote::{
+    RemoteExpanded, RemoteFormSeed, RemoteList, RemoteTagWrite, RemoteTarget, remote_record_poll,
+};
 pub use repo_setting::RepoSettingField;
 pub use run::run;
 pub use state::App;

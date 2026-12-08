@@ -805,6 +805,68 @@ pub(crate) fn detach_remote(app: &mut App) {
     app.view = crate::ui::View::Dashboard;
 }
 
+/// How often an attached remote pane re-reads its workspace's record. Each
+/// read is an ssh round trip plus one `gh` lookup on the host.
+const REMOTE_RECORD_POLL: std::time::Duration = std::time::Duration::from_secs(10);
+
+/// Keep the attached remote workspace's record current, so its bars show
+/// what the host has now (an agent added or stopped there, a new PR state,
+/// tags) rather than what it had when the list was fetched. Runs for the
+/// life of the dashboard and does nothing while no remote pane is attached.
+pub async fn remote_record_poll(app: SharedApp) {
+    let mut interval = tokio::time::interval(REMOTE_RECORD_POLL);
+    interval.set_missed_tick_behavior(tokio::time::MissedTickBehavior::Delay);
+    loop {
+        interval.tick().await;
+        refresh_attached_record(&app, |dest, repo, workspace| async move {
+            crate::commands::shared_hosts::fetch_shared_record(&dest, &repo, &workspace).await
+        })
+        .await;
+    }
+}
+
+/// One pass of [`remote_record_poll`], with the fetch injected for tests.
+pub(crate) async fn refresh_attached_record<F, Fut>(app: &SharedApp, fetch: F)
+where
+    F: FnOnce(String, String, String) -> Fut,
+    Fut: std::future::Future<Output = Result<Option<crate::commands::shared::SharedWorkspaceRecord>>>,
+{
+    let (dest, repo, workspace) = {
+        let g = app.lock().await;
+        if !matches!(g.view, crate::ui::View::AttachedRemote) {
+            return;
+        }
+        let Some(dest) = g.remote_target.as_ref().map(|t| t.dest.clone()) else {
+            return;
+        };
+        if g.remote_poll_unsupported.contains(&dest) {
+            return;
+        }
+        let Some(rec) = attached_remote_record(&g) else {
+            return;
+        };
+        (dest, rec.repo.clone(), rec.workspace.clone())
+    };
+    // The lock is released across the ssh call.
+    let result = fetch(dest.clone(), repo.clone(), workspace.clone()).await;
+    let mut g = app.lock().await;
+    match result {
+        // Write only into the same host's listing; a detach or another
+        // host's list loaded meanwhile leaves nothing to update.
+        Ok(Some(fresh)) => {
+            if let Some(rec) = remote_record_mut(&mut g, &dest, &repo, &workspace) {
+                *rec = fresh;
+            }
+        }
+        // Archived on the host; the ssh attach ends on its own.
+        Ok(None) => {}
+        Err(e) if crate::commands::shared_hosts::is_unknown_only_arg(&e) => {
+            g.remote_poll_unsupported.insert(dest);
+        }
+        Err(e) => tracing::debug!(error = %e, %dest, "remote record poll failed"),
+    }
+}
+
 /// Reconcile the outcome of a spawned `fetch_shared_list` task.
 /// Locks the app briefly; if `pending_remote_gen` no longer matches
 /// `my_gen` — the user backed out or kicked off a newer fetch — the result
@@ -1203,5 +1265,121 @@ mod reconcile_remote_tests {
             g.remote_list.is_none(),
             "stale reconcile must not store a remote_list"
         );
+    }
+}
+
+#[cfg(test)]
+mod record_poll_tests {
+    use super::*;
+    use crate::commands::shared::{SharedAgentRecord, SharedWorkspaceRecord};
+    use std::sync::atomic::{AtomicUsize, Ordering};
+    use tokio::sync::Mutex;
+
+    fn agent(label: &str, tmux: &str) -> SharedAgentRecord {
+        SharedAgentRecord {
+            label: label.into(),
+            agent: label.into(),
+            tmux_session: Some(tmux.into()),
+            alive: true,
+        }
+    }
+
+    fn record(agents: Vec<SharedAgentRecord>) -> SharedWorkspaceRecord {
+        SharedWorkspaceRecord {
+            repo: "r".into(),
+            workspace: "w".into(),
+            branch: "b".into(),
+            worktree_path: "/x".into(),
+            shared: true,
+            agents,
+            lifecycle: None,
+            pr_number: None,
+            tags: vec![],
+            hidden: None,
+        }
+    }
+
+    /// An app shown as attached to `wsx-r-w` on `d`, without a real ssh
+    /// client: the poll reads only the view, target and listing.
+    fn attached_app() -> (SharedApp, tempfile::TempDir) {
+        let store = crate::data::store::Store::open_in_memory().unwrap();
+        let tmp = tempfile::TempDir::new().unwrap();
+        let mut app = App::new(store, tmp.path().to_path_buf()).unwrap();
+        app.remote_list = Some(RemoteList {
+            host_name: "mini".into(),
+            dest: "d".into(),
+            can_share: true,
+            records: vec![record(vec![agent("claude", "wsx-r-w")])],
+        });
+        app.remote_target = Some(RemoteTarget {
+            host_name: "mini".into(),
+            dest: "d".into(),
+            tmux: "wsx-r-w".into(),
+        });
+        app.view = crate::ui::View::AttachedRemote;
+        (Arc::new(Mutex::new(app)), tmp)
+    }
+
+    #[tokio::test]
+    async fn an_agent_added_on_the_host_joins_the_attached_record() {
+        let (app, _tmp) = attached_app();
+        refresh_attached_record(&app, |dest, repo, ws| async move {
+            assert_eq!((dest.as_str(), repo.as_str(), ws.as_str()), ("d", "r", "w"));
+            Ok(Some(record(vec![
+                agent("claude", "wsx-r-w"),
+                agent("codex", "wsx-r-w-codex"),
+            ])))
+        })
+        .await;
+        let g = app.lock().await;
+        let rec = attached_remote_record(&g).unwrap();
+        assert_eq!(remote_switchable_agents(rec).len(), 2);
+    }
+
+    #[tokio::test]
+    async fn a_host_without_only_is_not_asked_again() {
+        let (app, _tmp) = attached_app();
+        let calls = Arc::new(AtomicUsize::new(0));
+        for _ in 0..2 {
+            let calls = calls.clone();
+            refresh_attached_record(&app, |_, _, _| async move {
+                calls.fetch_add(1, Ordering::SeqCst);
+                Err(crate::error::Error::UserInput(
+                    "ssh d: error: unknown arg: --only".into(),
+                ))
+            })
+            .await;
+        }
+        assert_eq!(calls.load(Ordering::SeqCst), 1);
+        // The listing is left as it was.
+        let g = app.lock().await;
+        assert_eq!(attached_remote_record(&g).unwrap().agents.len(), 1);
+    }
+
+    #[tokio::test]
+    async fn nothing_is_fetched_while_no_remote_pane_is_attached() {
+        let (app, _tmp) = attached_app();
+        app.lock().await.view = crate::ui::View::Dashboard;
+        refresh_attached_record(&app, |_, _, _| async move {
+            panic!("no fetch expected on the dashboard");
+        })
+        .await;
+    }
+
+    #[tokio::test]
+    async fn a_detach_during_the_fetch_leaves_another_hosts_list_alone() {
+        let (app, _tmp) = attached_app();
+        let app2 = app.clone();
+        refresh_attached_record(&app, |_, _, _| async move {
+            // Another host's list replaces this one while ssh is in flight.
+            app2.lock().await.remote_list.as_mut().unwrap().dest = "other".into();
+            Ok(Some(record(vec![
+                agent("claude", "wsx-r-w"),
+                agent("codex", "wsx-r-w-codex"),
+            ])))
+        })
+        .await;
+        let g = app.lock().await;
+        assert_eq!(g.remote_list.as_ref().unwrap().records[0].agents.len(), 1);
     }
 }

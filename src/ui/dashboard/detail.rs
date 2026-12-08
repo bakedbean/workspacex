@@ -669,74 +669,92 @@ fn render_container(
     offset: &mut u16,
     focus: Option<ModuleFocus<'_>>,
 ) {
-    use ratatui::widgets::Paragraph;
+    use ratatui::widgets::{Block, BorderType, Paragraph};
 
-    if module_ids.is_empty() || area.height == 0 || area.width == 0 {
+    if module_ids.is_empty() || area.height < 3 || area.width < 3 {
         return;
     }
 
-    // Scrollbars are intentionally not drawn: content scrolls via keyboard/wheel
-    // and the full container width is used for content. Overflow is silent.
-    let content_width = area.width;
-    let content_area = area;
-
-    let label_style = Style::default().fg(theme.path).add_modifier(Modifier::BOLD);
-
-    // Build virtual line list: title row + body lines + 1-row gap between
-    // modules. Last module has no trailing gap.
-    let mut virtual_lines: Vec<Line<'static>> = Vec::new();
-    // The focused module's selected line, as an index into
-    // `virtual_lines`.
-    let mut selected: Option<usize> = None;
-    let last_idx = module_ids.len().saturating_sub(1);
-    for (i, id) in module_ids.iter().enumerate() {
+    // The box is fixed; its content (bodies, and a divider before each
+    // module after the first) scrolls inside it. No scrollbar.
+    let focus = focus.filter(|fc| module_ids.iter().any(|id| id == fc.id));
+    let border_style = if focus.is_some() {
+        Style::default().fg(theme.code)
+    } else {
+        theme.rule_style()
+    };
+    let heading = |id: &str| -> Vec<Span<'static>> {
+        let mut spans = vec![Span::styled("─ ", border_style)];
         match reg.get(id) {
             Some(m) => {
-                let focused = focus.filter(|fc| fc.id == id.as_str());
-                let mut title = Line::from(Span::styled(m.title().to_string(), label_style));
-                if focused.is_some() {
-                    title.spans.extend(action_hints(m.actions(), theme));
-                }
-                virtual_lines.push(title);
-                let body_start = virtual_lines.len();
-                // Body and ids from one cache read, so the highlight is on
-                // the row the action will get.
-                let (body, lines) = subject.lines_and_ids(m, content_width, theme);
-                let body_len = body.len();
-                virtual_lines.extend(body);
-                if let Some(fc) = focused {
-                    selected = crate::ui::detail_modules::cursor_index(&lines, fc.cursor)
-                        .map(|c| lines[c].0)
-                        .filter(|l| *l < body_len)
-                        .map(|l| body_start + l);
-                    if let Some(row) = selected {
-                        let line = &mut virtual_lines[row];
-                        *line = std::mem::take(line).patch_style(theme.selected_style());
-                    }
+                let focused = focus.is_some_and(|fc| fc.id == id);
+                let fg = if focused { theme.code } else { theme.header_fg };
+                spans.push(Span::styled(
+                    m.title().to_string(),
+                    Style::default().fg(fg).add_modifier(Modifier::BOLD),
+                ));
+                if focused {
+                    spans.extend(action_hints(m.actions(), theme));
                 }
             }
-            None => {
-                tracing::warn!(id = %id, "detail_bar: unknown module id in container");
-                virtual_lines.push(Line::from(Span::styled(
-                    format!("[unknown: {id}]"),
-                    theme.dim_style(),
-                )));
-            }
+            None => spans.push(Span::styled(format!("[unknown: {id}]"), theme.dim_style())),
         }
-        if i != last_idx {
-            virtual_lines.push(Line::from(""));
+        spans.push(Span::raw(" "));
+        spans
+    };
+    let block = Block::bordered()
+        .border_type(BorderType::Rounded)
+        .border_style(border_style)
+        .title(Line::from(heading(&module_ids[0])));
+    let inner = block.inner(area);
+    let content_width = inner.width;
+
+    let mut virtual_lines: Vec<Line<'static>> = Vec::new();
+    // Indexes into `virtual_lines` of the divider rows.
+    let mut dividers: Vec<usize> = Vec::new();
+    // The focused module's selected line, as an index into `virtual_lines`.
+    let mut selected: Option<usize> = None;
+    for (i, id) in module_ids.iter().enumerate() {
+        if i > 0 {
+            let mut spans = heading(id);
+            let used: usize = spans.iter().map(Span::width).sum();
+            let fill = usize::from(content_width).saturating_sub(used);
+            spans.push(Span::styled("─".repeat(fill), border_style));
+            dividers.push(virtual_lines.len());
+            virtual_lines.push(Line::from(spans));
+        }
+        let Some(m) = reg.get(id) else {
+            tracing::warn!(id = %id, "detail_bar: unknown module id in container");
+            continue;
+        };
+        let body_start = virtual_lines.len();
+        // Body and ids from one cache read, so the highlight is on the
+        // row the action will get.
+        let (body, lines) = subject.lines_and_ids(m, content_width, theme);
+        let body_len = body.len();
+        virtual_lines.extend(body);
+        if let Some(fc) = focus.filter(|fc| fc.id == id.as_str()) {
+            selected = crate::ui::detail_modules::cursor_index(&lines, fc.cursor)
+                .map(|c| lines[c].0)
+                .filter(|l| *l < body_len)
+                .map(|l| body_start + l);
+            if let Some(row) = selected {
+                let line = &mut virtual_lines[row];
+                *line = std::mem::take(line).patch_style(theme.selected_style());
+            }
         }
     }
 
+    let height = inner.height;
     let content_height: u16 = virtual_lines.len().min(u16::MAX as usize) as u16;
-    let max_offset = content_height.saturating_sub(area.height);
+    let max_offset = content_height.saturating_sub(height);
     // Keep the selected line in view.
     if let Some(row) = selected {
         let row = row.min(u16::MAX as usize) as u16;
         if row < *offset {
             *offset = row;
-        } else if row >= offset.saturating_add(area.height) {
-            *offset = row + 1 - area.height;
+        } else if row >= offset.saturating_add(height) {
+            *offset = row + 1 - height;
         }
     }
     if *offset > max_offset {
@@ -744,9 +762,19 @@ fn render_container(
     }
 
     let start = *offset as usize;
-    let end = (start + area.height as usize).min(virtual_lines.len());
-    let visible: Vec<Line<'static>> = virtual_lines[start..end].to_vec();
-    f.render_widget(Paragraph::new(visible), content_area);
+    let end = (start + height as usize).min(virtual_lines.len());
+    f.render_widget(block, area);
+    f.render_widget(Paragraph::new(virtual_lines[start..end].to_vec()), inner);
+    // A visible divider meets the side borders as tees.
+    let buf = f.buffer_mut();
+    for d in dividers.into_iter().filter(|d| (start..end).contains(d)) {
+        let y = inner.y + (d - start) as u16;
+        for (x, glyph) in [(area.x, "├"), (area.right() - 1, "┤")] {
+            if let Some(cell) = buf.cell_mut((x, y)) {
+                cell.set_symbol(glyph).set_style(border_style);
+            }
+        }
+    }
 }
 
 use ratatui::style::{Modifier, Style};
@@ -2467,6 +2495,31 @@ mod tests {
         assert!(line_to_string(&lines[1]).contains("a.rs"));
     }
 
+    #[test]
+    fn default_bar_draws_three_boxes() {
+        let (_store, repo, ws) = seed_workspace();
+        let cfg = DetailBarConfig::default();
+        let reg = make_registry();
+        let specs = bar_specs();
+        let mut offsets = Vec::new();
+        let mut inputs = layout_inputs(&repo, &ws, &cfg, &reg, &specs, &mut offsets);
+        let text = render_to_text(&mut inputs, 120, 10);
+        let lines: Vec<&str> = text.lines().collect();
+        let reply_idx = lines
+            .iter()
+            .position(|l| l.contains("Reply to agent"))
+            .expect("reply row");
+        let body: Vec<&str> = lines[1..reply_idx].to_vec();
+        assert_eq!(body.len(), 7, "{text}");
+        assert_eq!(body[0].matches('╭').count(), 3, "{text}");
+        assert_eq!(body[0].matches('╮').count(), 3, "{text}");
+        assert_eq!(body[body.len() - 1].matches('╰').count(), 3, "{text}");
+        for r in &body[1..body.len() - 1] {
+            assert_eq!(r.matches(['│', '├', '┤']).count(), 6, "{r:?}");
+        }
+        assert!(!text.contains('┼') && !text.contains('┬') && !text.contains('┴'));
+    }
+
     /// Inputs over `cfg` with no live data, for body-layout tests.
     fn layout_inputs<'a>(
         repo: &'a Repo,
@@ -2614,6 +2667,187 @@ mod tests {
         );
     }
 
+    /// A module with `n` selectable lines `line 0`… (ids `l0`…).
+    struct ListModule(usize);
+
+    impl crate::ui::detail_modules::DetailModule for ListModule {
+        fn id(&self) -> &str {
+            "list"
+        }
+        fn title(&self) -> &str {
+            "LIST"
+        }
+        fn lines(
+            &self,
+            ctx: &crate::ui::detail_modules::DetailContext<'_>,
+            width: u16,
+        ) -> Vec<Line<'static>> {
+            self.lines_and_ids(ctx, width).0
+        }
+        fn lines_and_ids(
+            &self,
+            _ctx: &crate::ui::detail_modules::DetailContext<'_>,
+            _width: u16,
+        ) -> (Vec<Line<'static>>, Vec<(usize, String)>) {
+            (
+                (0..self.0)
+                    .map(|i| Line::from(format!("line {i}")))
+                    .collect(),
+                (0..self.0).map(|i| (i, format!("l{i}"))).collect(),
+            )
+        }
+    }
+
+    /// `render_container` over a `w`x`h` area at the origin, with the
+    /// builtins plus a 5-line `list` module, in the wsx theme.
+    fn draw_container(
+        w: u16,
+        h: u16,
+        ids: &[&str],
+        offset: u16,
+        focus: Option<ModuleFocus<'_>>,
+    ) -> (ratatui::buffer::Buffer, Theme) {
+        let mut terminal = Terminal::new(TestBackend::new(w, h)).unwrap();
+        let mut reg = make_registry();
+        reg.register(Box::new(ListModule(5)));
+        let ids: Vec<String> = ids.iter().map(|s| s.to_string()).collect();
+        let mut offset = offset;
+        let (_store, repo, workspace) = seed_workspace();
+        let theme = Theme::wsx();
+        let ctx = crate::ui::detail_modules::DetailContext {
+            repo: &repo,
+            workspace: &workspace,
+            events: None,
+            recap: None,
+            procs: &[],
+            subagents: &[],
+            diff: None,
+            diff_per_file: None,
+            git_status: None,
+            ahead_of_base: None,
+            commits: &[],
+            files: None,
+            base: None,
+            lifecycle: None,
+            pr_title: None,
+            pr_number: None,
+            status: crate::ui::dashboard::status::Status::Idle,
+            ago_secs: None,
+            events_scanned: true,
+            repo_workspaces: &[],
+            theme: &theme,
+        };
+        terminal
+            .draw(|f| {
+                render_container(
+                    f,
+                    Rect::new(0, 0, w, h),
+                    &ids,
+                    &Subject::Workspace(ctx),
+                    &reg,
+                    &theme,
+                    &mut offset,
+                    focus,
+                );
+            })
+            .unwrap();
+        (terminal.backend().buffer().clone(), theme)
+    }
+
+    fn row(buf: &ratatui::buffer::Buffer, y: u16) -> String {
+        (0..buf.area.width).map(|x| buf[(x, y)].symbol()).collect()
+    }
+
+    #[test]
+    fn container_draws_a_rounded_box_titled_in_the_top_border() {
+        let (buf, _) = draw_container(30, 5, &["processes"], 0, None);
+        assert!(
+            row(&buf, 0).starts_with("╭─ PROCESSES ─"),
+            "{}",
+            row(&buf, 0)
+        );
+        assert!(row(&buf, 0).ends_with('╮'));
+        assert!(row(&buf, 4).starts_with('╰') && row(&buf, 4).ends_with('╯'));
+        for y in 1..4 {
+            assert!(row(&buf, y).starts_with('│') && row(&buf, y).ends_with('│'));
+        }
+    }
+
+    #[test]
+    fn stacked_modules_get_a_divider_not_a_gap() {
+        let (buf, _) = draw_container(40, 10, &["processes", "session_summary"], 0, None);
+        // Border, processes' one body line (the dash), then the divider.
+        assert!(
+            row(&buf, 2).starts_with("├─ SESSION SUMMARY ─"),
+            "{}",
+            row(&buf, 2)
+        );
+        assert!(row(&buf, 2).ends_with('┤'));
+    }
+
+    #[test]
+    fn scrolled_divider_keeps_the_box_closed() {
+        // Inner rows 1..=2 show content lines [1, 3): divider, summary body.
+        let (buf, _) = draw_container(40, 4, &["processes", "session_summary"], 1, None);
+        assert!(row(&buf, 1).starts_with('├') && row(&buf, 1).ends_with('┤'));
+        assert!(row(&buf, 2).starts_with('│') && row(&buf, 2).ends_with('│'));
+        assert!(row(&buf, 3).starts_with('╰'));
+        // Divider below the viewport: no tee anywhere.
+        let (buf, _) = draw_container(40, 3, &["session_summary", "processes"], 0, None);
+        assert!((0..3).all(|y| !row(&buf, y).contains('├')));
+    }
+
+    #[test]
+    fn focused_container_borders_in_the_code_colour() {
+        let focus = Some(ModuleFocus {
+            id: "processes",
+            cursor: None,
+        });
+        let (buf, theme) = draw_container(30, 5, &["processes"], 0, focus);
+        assert_eq!(buf[(0, 0)].fg, theme.code);
+        assert_eq!(buf[(3, 0)].fg, theme.code, "focused title");
+        let (buf, theme) = draw_container(30, 5, &["processes"], 0, None);
+        assert_eq!(buf[(0, 0)].fg, theme.rule);
+        assert_eq!(buf[(3, 0)].fg, theme.header_fg);
+    }
+
+    #[test]
+    fn narrow_box_clips_its_title_inside_the_border() {
+        let focus = Some(ModuleFocus {
+            id: "session_summary",
+            cursor: None,
+        });
+        let (buf, _) = draw_container(12, 4, &["session_summary"], 0, focus);
+        let top = row(&buf, 0);
+        assert_eq!(top.chars().count(), 12);
+        assert!(top.starts_with('╭') && top.ends_with('╮'), "{top}");
+    }
+
+    #[test]
+    fn unknown_module_is_titled_in_the_border() {
+        let (buf, _) = draw_container(30, 4, &["nope"], 0, None);
+        assert!(
+            row(&buf, 0).starts_with("╭─ [unknown: nope] ─"),
+            "{}",
+            row(&buf, 0)
+        );
+    }
+
+    #[test]
+    fn focused_line_scrolls_into_the_inner_rect() {
+        let focus = Some(ModuleFocus {
+            id: "list",
+            cursor: Some("l4"),
+        });
+        let (buf, theme) = draw_container(30, 4, &["list"], 0, focus);
+        let selected: Vec<u16> = (0..4)
+            .filter(|&y| (0..30).any(|x| buf[(x, y)].bg == theme.selected_bg))
+            .collect();
+        assert_eq!(selected, vec![2], "last inner row");
+        assert!(row(&buf, 2).contains("line 4"), "{}", row(&buf, 2));
+        assert!(row(&buf, 3).starts_with('╰'));
+    }
+
     #[test]
     fn render_container_short_content_no_scrollbar() {
         let backend = TestBackend::new(40, 10);
@@ -2667,15 +2901,13 @@ mod tests {
             })
             .unwrap();
         let buf = terminal.backend().buffer();
-        // No column is reserved for a scrollbar, so no scrollbar track/thumb
-        // glyph is drawn in the rightmost column (x=39). Content is free to
-        // render there, so we assert the absence of scrollbar glyphs rather
-        // than blankness.
-        for y in 0..10 {
-            let sym = buf[(39, y)].symbol();
+        // No column is reserved for a scrollbar: the last column inside the
+        // right border (x=38) holds no track/thumb glyph.
+        for y in 1..9 {
+            let sym = buf[(38, y)].symbol();
             assert!(
                 sym != "│" && sym != "█",
-                "unexpected scrollbar glyph {sym:?} in rightmost column at row {y}"
+                "unexpected scrollbar glyph {sym:?} inside the right border at row {y}"
             );
         }
     }
@@ -2685,8 +2917,8 @@ mod tests {
         let backend = TestBackend::new(40, 4); // very short — forces overflow
         let mut terminal = Terminal::new(backend).unwrap();
         let reg = make_registry();
-        // Stack two modules so the virtual line list exceeds 4 rows
-        // (2 titles + at least 1 body line each + 1 gap = >= 5).
+        // Stack two modules so the content (body, divider, body) overflows
+        // the box's 2 inner rows.
         let ids = vec!["processes".to_string(), "session_summary".to_string()];
         let mut offset: u16 = 0;
         let (_store, repo, workspace) = seed_workspace();
@@ -2735,15 +2967,13 @@ mod tests {
             })
             .unwrap();
         let buf = terminal.backend().buffer();
-        // Even though content overflows, no scrollbar is drawn. The bar would
-        // have occupied the rightmost column (x=39), so we constrain the check
-        // there rather than scanning the whole buffer — `│` legitimately
-        // appears elsewhere in the UI.
-        for y in 0..4 {
-            let sym = buf[(39, y)].symbol();
+        // Even though content overflows, no scrollbar is drawn in the last
+        // column inside the right border (x=38).
+        for y in 1..3 {
+            let sym = buf[(38, y)].symbol();
             assert!(
                 sym != "│" && sym != "█",
-                "unexpected scrollbar glyph {sym:?} in rightmost column at row {y}"
+                "unexpected scrollbar glyph {sym:?} inside the right border at row {y}"
             );
         }
     }
@@ -2800,7 +3030,7 @@ mod tests {
                 );
             })
             .unwrap();
-        // Title + 1 dash line = 2 rows total. Area is 10 rows. max_offset = 0.
+        // One dash line in an 8-row inner area: max_offset = 0.
         assert_eq!(offset, 0);
     }
 }

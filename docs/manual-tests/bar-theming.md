@@ -245,10 +245,12 @@ Type an emoji sequence such as 👩‍💻 or an accented letter such as é
 (decomposed). Expected: the cursor sits directly after it, not a cell or two
 further right.
 
-Run `wsx config set detail_bar_config '{"bottom_rule": false}'`. Expected:
-the rule under the reply row is gone and the pane gives the row back. Set
-`{"bottom_rule": true, "height": {"min_rows": 5, "max_rows": 5}}`. Expected:
-the pane still draws at that height.
+Expected: the reply row sits in a rounded box at the bottom of the bar, with
+no rule under it; the box's border turns the code color while the reply is
+focused. Run `wsx config set detail_bar_config '{"bottom_rule": false}'`
+(retired). Expected: nothing changes. Set
+`{"height": {"min_rows": 5, "max_rows": 5}}`. Expected: the pane draws at its
+minimum (header, one boxed row, reply box) rather than going blank.
 
 Exit the scratch wsx session when finished. Close the dedicated shells to
 restore your normal environment; remove only the scratch directory you

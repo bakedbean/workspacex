@@ -6,7 +6,7 @@ A repo header can have a bar of its own too, with its own layout and modules: se
 
 ## Layout
 
-The bar's body is one or more rows stacked top to bottom. Each row holds 1–4 equal-width columns, called containers, and each container stacks one or more modules. The default layout is a single row of three containers. Add as many rows as you like; they share the body's height evenly, with a rule between each pair. A row whose containers are all empty takes no space in the bar until you put a module in it. The modules are:
+The bar's body is one or more rows stacked top to bottom. Each row holds 1–4 equal-width columns, called containers, and each container stacks one or more modules. The default layout is a single row of three containers. Each container is drawn as a rounded box with its first module's title in the top border, and each further module in it starts with a titled divider. The box of the focused module turns the theme's code color. Add as many rows as you like; they share the body's height evenly, and each needs three lines (border, a line of content, border). A row whose containers are all empty takes no space in the bar until you put a module in it. The modules are:
 
 | Module            | Shows                                                         |
 | ----------------- | ------------------------------------------------------------- |
@@ -113,6 +113,8 @@ Versions of wsx before repo header bars ignore `repo_bar_config` and its sizes.
 
 ## Replying
 
+The reply input, and the pinned commands above it when the theme gives them a row of their own, sit in a box of their own at the bottom of the bar. Its border turns the theme's code color while you type. The `bottom_rule` setting of earlier versions is retired: a config that sets it still loads, and it has no effect.
+
 Press `Tab` to focus the reply input (after any [interactive modules](custom-modules.md#interactive-modules)), type, and press `enter` to send it to the agent. wsx starts the agent first if it isn't running. `esc` discards the draft.
 
 ## Configuring
@@ -123,8 +125,7 @@ The `detail_bar_config` setting holds a JSON value. Every field is optional, and
 {
   "visible": true,
   "height": { "percent": 30, "min_rows": 8, "max_rows": 18 },
-  "containers": [["session_summary"], ["recent_chat"], ["processes", "recent_files"]],
-  "bottom_rule": true
+  "containers": [["session_summary"], ["recent_chat"], ["processes", "recent_files"]]
 }
 ```
 
@@ -136,13 +137,12 @@ The `detail_bar_config` setting holds a JSON value. Every field is optional, and
 | `height.max_rows` | `18`     | Maximum height in rows, 4–60                                |
 | `containers`      | as above | One row of up to 4 columns of module IDs; `[]` leaves a column empty |
 | `rows`            | unset    | Several rows, top to bottom, each a `containers` list; replaces `containers` when set |
-| `bottom_rule`     | `true`   | Draw a rule under the reply row; `false` saves a row        |
 
 A one-row layout is stored under `containers`, the key versions of wsx before rows read, so it works the same if you go back to one. A layout of several rows is stored under `rows`, which older versions ignore: they show their default layout instead (or, for a repo override, the global layout). Delete rows down to one in the editor before downgrading to keep your layout. If an older version then edits `containers` while `rows` is still set, the newer version keeps showing `rows`; remove the `rows` key with `wsx config edit detail_bar_config` to pick up the older edit.
 
-To resize the bar by hand, drag its top edge (the header row or the rule under it) up or down. wsx remembers the dragged height across restarts in the `detail_bar_height` setting (on the repo instead, for a repo with [its own layout](#per-repo-layouts)), which takes the place of `height` while it's set; unset it to go back to `height`. The bar never gets shorter than `min_rows`, and it always leaves the workspace list at least 10 rows. On a screen too short for both (counting the PM pane when it shows), the bar can't be dragged and takes its automatic size, `detail_bar_height` or not. A click on the edge without dragging changes nothing.
+To resize the bar by hand, drag its top edge (the header row or the box tops under it) up or down. wsx remembers the dragged height across restarts in the `detail_bar_height` setting (on the repo instead, for a repo with [its own layout](#per-repo-layouts)), which takes the place of `height` while it's set; unset it to go back to `height`. The bar never gets shorter than `min_rows`, and it always leaves the workspace list at least 10 rows. On a screen too short for both (counting the PM pane when it shows), the bar can't be dragged and takes its automatic size, `detail_bar_height` or not. A click on the edge without dragging changes nothing.
 
-To resize the containers, drag the line between two of them left or right. Only the two containers beside that line change, in that row alone, and each keeps at least 12 columns, on any screen wide enough for every container to have 12. wsx remembers the widths across restarts in the `detail_bar_widths` setting (on the repo instead, for a repo with its own layout), as proportions, so they keep the same split when the terminal is resized. Widths saved for a different number of containers are ignored, and that row's containers share the width evenly. Below 80 columns each row shows only its first non-empty container, so there's nothing to drag.
+To resize the containers, drag the gap between two boxes left or right. Only the two containers beside that line change, in that row alone, and each keeps at least 12 columns, on any screen wide enough for every container to have 12. wsx remembers the widths across restarts in the `detail_bar_widths` setting (on the repo instead, for a repo with its own layout), as proportions, so they keep the same split when the terminal is resized. Widths saved for a different number of containers are ignored, and that row's containers share the width evenly. Below 80 columns each row shows only its first non-empty container, so there's nothing to drag.
 
 With several rows, the bar's automatic height grows to give each row at least one line, up to `max_rows` and as long as that leaves the workspace list 10 rows. Rows that still don't fit drop off the bottom; drag the bar taller to show them. Interactive modules in a dropped row (or a container hidden on a narrow terminal) get no `Tab` stop until they show again. A click on the line without dragging changes nothing.
 
@@ -182,4 +182,4 @@ To change the bar for one repo, press `s` on the dashboard, select `detail_bar_c
 
 A repo header's own bar is set in the drawer's `repo_bar_config` row instead: see [Repo header bars](#repo-header-bars).
 
-`visible`, `height`, and `bottom_rule` override field by field. `rows` (or `containers`) replaces the global layout; it's what `R` in the editor writes, and a repo whose override sets it has [its own layout](#per-repo-layouts) and dragged sizes. Setting it by hand starts the repo with automatic sizes. Removing it, or clearing the override with `d`, returns the repo to the global layout and sizes and forgets the sizes dragged for its own layout.
+`visible` and `height` override field by field. `rows` (or `containers`) replaces the global layout; it's what `R` in the editor writes, and a repo whose override sets it has [its own layout](#per-repo-layouts) and dragged sizes. Setting it by hand starts the repo with automatic sizes. Removing it, or clearing the override with `d`, returns the repo to the global layout and sizes and forgets the sizes dragged for its own layout.

@@ -143,8 +143,8 @@ wsx
 
 16. **Repo header bar in the drawer.** Press `s` on A and open
     `repo_bar_config`. Expected: it holds A's layout (`containers` or
-    `rows`). Change it to `{"containers": [["repo_overview"]],
-    "bottom_rule": false}` and save. Expected: A's header bar shows one
-    container and no rule under it. Press `d` on the row. Expected: A's
+    `rows`). Change it to `{"containers": [["repo_overview"]]}` and save.
+    Expected: A's header bar shows one boxed container and no rule
+    under it. Press `d` on the row. Expected: A's
     header bar is gone, and `b` on A's header opens on one empty
     container. `detail_bar_config` is unchanged throughout.

@@ -243,12 +243,12 @@ impl DetailBarConfig {
         u16::try_from(n).unwrap_or(u16::MAX)
     }
 
-    /// The height that shows every row with one content line each (and a
-    /// rule between rows): what `preferred_height` grows to for a stack
-    /// of rows.
+    /// The height that shows every row as a 3-line box (whose borders
+    /// stand in for the chrome's two rules): what `preferred_height`
+    /// grows to for a stack of rows.
     fn rows_floor(&self) -> u16 {
         let n = self.body_rows().max(1);
-        self.chrome_rows().saturating_add(n).saturating_add(n - 1)
+        (self.chrome_rows() - 2).saturating_add(n.saturating_mul(3))
     }
 
     /// Smallest terminal height at which the bar can render usefully. With
@@ -266,7 +266,7 @@ impl DetailBarConfig {
     /// Compute the bar's preferred height for the current terminal.
     /// Returns `chrome_rows()` when no container has any modules.
     /// Defensive against inverted `min_rows`/`max_rows`. A stack of rows
-    /// grows it to give each row a line, up to `max_rows` and while that
+    /// grows it to give each row its box, up to `max_rows` and while that
     /// leaves [`Self::LIST_MIN_ROWS`] for the workspace list; rows past
     /// that drop off the bottom (dragging the bar taller shows them).
     pub fn preferred_height(&self, total: u16) -> u16 {
@@ -1205,9 +1205,13 @@ mod tests {
             rows: vec![row.clone(); 6],
             ..Default::default()
         };
-        // Chrome (5) plus 6 content lines and 5 rules between them, over
-        // the 30% target (15).
-        assert_eq!(cfg.preferred_height(50), 16);
+        // Chrome less its two rules (3) plus a 3-line box per row (18),
+        // capped at `max_rows` (18).
+        assert_eq!(cfg.preferred_height(50), 18);
+        // Two rows get both boxes (3 + 6) over `min_rows` (8).
+        cfg.rows = vec![row.clone(); 2];
+        assert_eq!(cfg.preferred_height(25), 9);
+        cfg.rows = vec![row.clone(); 6];
         // Never past what leaves the list its minimum...
         assert_eq!(cfg.preferred_height(25), 15);
         // ...nor past `max_rows`: rows beyond it drop off.

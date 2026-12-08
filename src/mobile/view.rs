@@ -137,33 +137,62 @@ fn draw_buttons(
     theme: &Theme,
     items: &[(String, Hit, bool)],
 ) {
-    let mut x = area.x;
-    let mut spans = Vec::new();
-    for (label, hit, active) in items {
-        let text = format!(" {label} ");
-        let w = display_width(&text) as u16;
-        if x + w > area.x + area.width {
+    for (r, row) in button_rows(items, area.width).into_iter().enumerate() {
+        let y = area.y + r as u16;
+        if y >= area.y + area.height {
             break;
         }
-        let style = if *active {
-            theme.selected_style().add_modifier(Modifier::REVERSED)
-        } else {
-            theme.chip_bg_style()
-        };
-        spans.push(Span::styled(text, style));
-        spans.push(Span::raw(" "));
-        m.hits.push((
+        let mut x = area.x;
+        let mut spans = Vec::new();
+        for i in row {
+            let (label, hit, active) = &items[i];
+            let text = format!(" {label} ");
+            let w = display_width(&text) as u16;
+            let style = if *active {
+                theme.selected_style().add_modifier(Modifier::REVERSED)
+            } else {
+                theme.chip_bg_style()
+            };
+            spans.push(Span::styled(text, style));
+            spans.push(Span::raw(" "));
+            m.hits.push((
+                Rect {
+                    x,
+                    y,
+                    width: w.min(area.width),
+                    height: 1,
+                },
+                hit.clone(),
+            ));
+            x += w + 1;
+        }
+        f.render_widget(
+            Paragraph::new(Line::from(spans)),
             Rect {
-                x,
-                y: area.y,
-                width: w,
+                y,
                 height: 1,
+                ..area
             },
-            hit.clone(),
-        ));
+        );
+    }
+}
+
+/// Lay buttons out left to right, wrapping onto another row rather than
+/// dropping one: on a narrow phone a button that isn't drawn can't be
+/// tapped, and touch may be the only input.
+fn button_rows(items: &[(String, Hit, bool)], width: u16) -> Vec<Vec<usize>> {
+    let mut rows: Vec<Vec<usize>> = vec![Vec::new()];
+    let mut x = 0u16;
+    for (i, (label, _, _)) in items.iter().enumerate() {
+        let w = display_width(label) as u16 + 2;
+        if x > 0 && x + w > width {
+            rows.push(Vec::new());
+            x = 0;
+        }
+        rows.last_mut().expect("never empty").push(i);
         x += w + 1;
     }
-    f.render_widget(Paragraph::new(Line::from(spans)), area);
+    rows
 }
 
 fn toast_line(m: &Mobile, theme: &Theme) -> Option<Line<'static>> {
@@ -593,8 +622,29 @@ fn draw_chat(
             .map(|l| Line::styled(l, theme.header_style()))
             .collect()
     };
+    let items: Vec<(String, Hit, bool)> = if m.keys_mode {
+        // `done` first: it is the way out of keys mode by touch.
+        let mut v: Vec<(String, Hit, bool)> = vec![("done".into(), Hit::ToggleKeys, true)];
+        v.extend(
+            KEY_BUTTONS
+                .iter()
+                .map(|(l, b)| ((*l).to_string(), Hit::Key(b), false)),
+        );
+        v
+    } else {
+        let mut v = vec![
+            ("send".to_string(), Hit::Send, !m.draft.is_empty()),
+            ("keys".to_string(), Hit::ToggleKeys, false),
+            ("screen".to_string(), Hit::ToggleScreen, m.show_screen),
+        ];
+        if row.agents.len() > 1 {
+            v.push(("agent".to_string(), Hit::NextAgent, false));
+        }
+        v
+    };
+    let button_h = button_rows(&items, width).len() as u16;
     let toast = toast_line(m, theme);
-    let foot_h = compose.len() as u16 + 1 + u16::from(toast.is_some());
+    let foot_h = compose.len() as u16 + button_h + u16::from(toast.is_some());
     let mid = Rect {
         y: area.y + 1,
         height: area.height.saturating_sub(1),
@@ -607,32 +657,14 @@ fn draw_chat(
     f.render_widget(
         Paragraph::new(lines),
         Rect {
-            height: foot.height.saturating_sub(1),
+            height: foot.height.saturating_sub(button_h),
             ..foot
         },
     );
     let buttons_area = Rect {
-        y: foot.y + foot.height.saturating_sub(1),
-        height: 1,
+        y: foot.y + foot.height.saturating_sub(button_h),
+        height: button_h.min(foot.height),
         ..foot
-    };
-    let items: Vec<(String, Hit, bool)> = if m.keys_mode {
-        let mut v: Vec<(String, Hit, bool)> = KEY_BUTTONS
-            .iter()
-            .map(|(l, b)| ((*l).to_string(), Hit::Key(b), false))
-            .collect();
-        v.push(("done".into(), Hit::ToggleKeys, true));
-        v
-    } else {
-        let mut v = vec![
-            ("send".to_string(), Hit::Send, !m.draft.is_empty()),
-            ("keys".to_string(), Hit::ToggleKeys, false),
-            ("screen".to_string(), Hit::ToggleScreen, m.show_screen),
-        ];
-        if row.agents.len() > 1 {
-            v.push(("agent".to_string(), Hit::NextAgent, false));
-        }
-        v
     };
     draw_buttons(m, f, buttons_area, theme, &items);
 
@@ -904,6 +936,26 @@ mod tests {
         let out = render(&mut m, 40, 14);
         assert!(out.contains("KEYS"), "{out}");
         assert!(m.hits.iter().any(|(_, h)| *h == Hit::Key("\x1b")));
+    }
+
+    #[test]
+    fn keys_mode_keeps_every_button_tappable_on_a_narrow_phone() {
+        let mut m = Mobile::new(snap());
+        m.open_chat(WorkspaceId(1), Some(AgentInstanceId(7)));
+        m.keys_mode = true;
+        for width in [24, 32, 40] {
+            render(&mut m, width, 16);
+            assert!(
+                m.hits.iter().any(|(_, h)| *h == Hit::ToggleKeys),
+                "done is tappable at {width} columns"
+            );
+            for (_, bytes) in KEY_BUTTONS {
+                assert!(
+                    m.hits.iter().any(|(_, h)| *h == Hit::Key(bytes)),
+                    "{bytes:?} is tappable at {width} columns"
+                );
+            }
+        }
     }
 
     #[test]

@@ -10,10 +10,24 @@ pub(in crate::cli) fn parse_shared(it: &mut Args) -> Result<CliAction> {
         Some("list") => {
             let mut json = false;
             let mut all = false;
-            for arg in &mut *it {
+            let mut only = None;
+            while let Some(arg) = it.next() {
                 match arg.as_str() {
                     "--json" => json = true,
                     "--all" => all = true,
+                    "--only" => {
+                        let spec = it.next().unwrap_or_default();
+                        let Some((repo, workspace)) = spec
+                            .split_once('/')
+                            .filter(|(r, w)| !r.is_empty() && !w.is_empty())
+                        else {
+                            return Err(Error::Usage {
+                                group: None,
+                                msg: "--only needs <repo>/<workspace>".into(),
+                            });
+                        };
+                        only = Some((repo.to_string(), workspace.to_string()));
+                    }
                     other => {
                         return Err(Error::Usage {
                             group: None,
@@ -22,7 +36,7 @@ pub(in crate::cli) fn parse_shared(it: &mut Args) -> Result<CliAction> {
                     }
                 }
             }
-            Ok(CliAction::SharedList { json, all })
+            Ok(CliAction::SharedList { json, all, only })
         }
         other => Err(Error::Usage {
             group: None,

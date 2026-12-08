@@ -73,7 +73,7 @@ Without a name, lists your saved remote shortcuts. With a name, replaces the `ws
 ## wsx shared list
 
 ```
-wsx shared list [--json] [--all]
+wsx shared list [--json] [--all] [--only <repo>/<slug>]
 ```
 
 Lists tmux-shared workspaces as tab-separated `repo  slug  session  alive` rows, one per agent. See [Shared workspaces](../integrations/shared-workspaces.md).
@@ -81,6 +81,7 @@ Lists tmux-shared workspaces as tab-separated `repo  slug  session  alive` rows,
 | Flag | Effect |
 | --- | --- |
 | `--all` | Also list every ready workspace that isn't shared. |
+| `--only <repo>/<slug>` | List just that workspace. An attached peer polls this to keep its bars current. |
 | `--json` | Print records with each workspace's PR status, and the hide rule that hides it on this host's dashboard, if any. Needs `gh` for the PR status. |
 
 ## wsx setup install-skill

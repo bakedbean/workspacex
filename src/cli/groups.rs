@@ -236,7 +236,7 @@ pub static GROUPS: &[GroupInfo] = &[
         blurb: "Inspect tmux-shared workspaces",
         usage: None,
         commands: &[CmdInfo {
-            usage: "list [--json] [--all]",
+            usage: "list [--json] [--all] [--only <repo>/<slug>]",
             blurb: "List shared workspaces (--all: every ready one) and their agent sessions",
         }],
     },

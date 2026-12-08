@@ -97,6 +97,44 @@ pub async fn fetch_shared_list(dest: &str) -> crate::error::Result<SharedListing
     }
 }
 
+/// How long one poll of an attached workspace's record may take. Far below
+/// `REMOTE_TIMEOUT`: it runs in the background on a loop, so a hung host
+/// should only cost one skipped refresh.
+const RECORD_POLL_TIMEOUT: std::time::Duration = std::time::Duration::from_secs(30);
+
+/// Run `wsx shared list --json --all --only <repo>/<workspace>` on the host:
+/// the one workspace's record, for refreshing an attached remote pane's bars.
+/// `Ok(None)` when the host no longer lists it. A host whose wsx predates
+/// `--only` fails with `unknown arg: --only`; see [`is_unknown_only_arg`].
+pub async fn fetch_shared_record(
+    dest: &str,
+    repo: &str,
+    workspace: &str,
+) -> crate::error::Result<Option<crate::commands::shared::SharedWorkspaceRecord>> {
+    for name in [repo, workspace] {
+        if !shell_safe(name) {
+            return Err(crate::error::Error::UserInput(format!(
+                "can't poll {name:?} remotely: the name has characters that \
+                 would need shell quoting"
+            )));
+        }
+    }
+    let stdout = run_remote_wsx(
+        dest,
+        &format!("shared list --json --all --only {repo}/{workspace}"),
+        RECORD_POLL_TIMEOUT,
+    )
+    .await?;
+    Ok(parse_shared_list_output(&stdout)?
+        .into_iter()
+        .find(|r| r.repo == repo && r.workspace == workspace))
+}
+
+/// Whether `e` is an older host rejecting `--only`: polling it again won't help.
+pub fn is_unknown_only_arg(e: &crate::error::Error) -> bool {
+    e.to_string().contains("unknown arg: --only")
+}
+
 /// Run `wsx workspace share <repo> <workspace> --restart --json` on the host:
 /// its dashboard shares the workspace and restarts the agents inside tmux,
 /// and the command returns once their sessions are live. Returns the
@@ -404,6 +442,45 @@ mod tests {
         assert_eq!(hosts[0].name, "a");
         assert_eq!(lookup(&store, "a").unwrap().unwrap().dest, "host-a2");
         assert!(lookup(&store, "zz").unwrap().is_none());
+    }
+
+    #[tokio::test]
+    async fn fetch_shared_record_asks_for_one_workspace_and_picks_it() {
+        let dir = tempfile::tempdir().unwrap();
+        let mut env = crate::test_support::EnvGuard::new();
+        let log = dir.path().join("ssh-args.log");
+        let fake = dir.path().join("fake-ssh.sh");
+        std::fs::write(
+            &fake,
+            format!(
+                "#!/bin/sh\nprintf '%s\\n' \"$@\" > {}\necho '[{{\"repo\":\"r\",\"workspace\":\"w\",\"branch\":\"b\",\"worktree_path\":\"/x\",\"agents\":[]}}]'\n",
+                log.display()
+            ),
+        )
+        .unwrap();
+        std::fs::set_permissions(&fake, std::os::unix::fs::PermissionsExt::from_mode(0o755))
+            .unwrap();
+        env.set("WSX_SSH_BIN", fake.to_str().unwrap());
+        let rec = fetch_shared_record("mini", "r", "w").await.unwrap();
+        assert_eq!(rec.unwrap().branch, "b");
+        let argv = std::fs::read_to_string(&log).unwrap();
+        assert!(
+            argv.lines()
+                .any(|l| l == "sh -lc 'wsx shared list --json --all --only r/w'"),
+            "{argv}"
+        );
+        // A listing without the workspace (archived on the host) is `None`.
+        assert!(
+            fetch_shared_record("mini", "r", "gone")
+                .await
+                .unwrap()
+                .is_none()
+        );
+    }
+
+    #[tokio::test]
+    async fn fetch_shared_record_refuses_names_needing_quotes() {
+        assert!(fetch_shared_record("mini", "r", "w;rm").await.is_err());
     }
 
     #[tokio::test]

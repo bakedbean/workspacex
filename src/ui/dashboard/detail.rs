@@ -104,14 +104,14 @@ pub struct DetailDrawOutput {
     /// `crate::ui::attached::PanesDrawOutput::chip_rects` for why the index
     /// travels with the rect.
     pub chip_rects: Vec<(usize, ratatui::layout::Rect)>,
-    /// Each container's content rect by slot (its index in
+    /// Each container's box rect by slot (its index in
     /// `DetailBarConfig::containers`); `None` for one not drawn.
     pub container_rects: Vec<Option<ratatui::layout::Rect>>,
     pub pr_link_rect: Option<ratatui::layout::Rect>,
-    /// Per body row, each container column's full rect (the rules above
-    /// and below included), left to right, when two or more draw side by
-    /// side — a separator sits one cell right of each column but the
-    /// last, and dragging it resizes the pair. Empty for other rows.
+    /// Per body row, each container's box rect, left to right, when two
+    /// or more draw side by side — the gap cell right of each box but the
+    /// last is a separator, and dragging it resizes the pair. Empty for
+    /// other rows.
     pub columns: Vec<Vec<ratatui::layout::Rect>>,
 }
 
@@ -539,25 +539,21 @@ fn render_body_region(
         return (rects, columns);
     }
 
-    // Always draw full-width top and bottom horizontal rules (and one
-    // between each pair of rows). Vertical separators between containers
-    // overwrite the rules' `─` cells with `┬` / `┴` / `┼` junctions so
-    // both lines stay visually continuous through the intersection.
-    let rule_style = theme.dim_style();
-    let rule_line = Line::from(Span::styled("─".repeat(area.width as usize), rule_style));
-    let rule_at = |y: u16| Rect {
-        x: area.x,
-        y,
-        width: area.width,
-        height: 1,
-    };
-    f.render_widget(Paragraph::new(rule_line.clone()), rule_at(area.y));
-    f.render_widget(
-        Paragraph::new(rule_line.clone()),
-        rule_at(area.y + area.height - 1),
-    );
-
+    // A bar with no modules keeps two plain rules; otherwise each
+    // container draws its own box (`render_container`).
     if !cfg.has_body() {
+        let rule_line = Line::from(Span::styled(
+            "─".repeat(area.width as usize),
+            theme.dim_style(),
+        ));
+        for y in [area.y, area.y + area.height - 1] {
+            let at = Rect {
+                y,
+                height: 1,
+                ..area
+            };
+            f.render_widget(Paragraph::new(rule_line.clone()), at);
+        }
         return (rects, columns);
     }
 
@@ -591,38 +587,19 @@ fn render_body_region(
         };
         shown.push((r, cells));
     }
-    // Rows that can't get a content line (each but the first also takes
-    // a rule above it) drop off the bottom.
-    let content_h = area.height - 2;
-    let fit = usize::from(content_h.div_ceil(2));
+    // A boxed row needs 3 lines (border, content, border); rows that
+    // can't get them drop off the bottom.
+    let fit = usize::from(area.height / 3);
     shown.truncate(fit.max(1));
-    if shown.is_empty() || content_h == 0 {
+    if shown.is_empty() {
         return (rects, columns);
     }
 
-    // Vertical split: rows share the content height evenly, a 1-row
-    // rule between each pair.
-    let n_rows = shown.len();
-    let inner = Rect {
-        x: area.x,
-        y: area.y + 1,
-        width: area.width,
-        height: content_h,
-    };
-    let mut v_constraints: Vec<Constraint> = Vec::with_capacity(2 * n_rows - 1);
-    for i in 0..n_rows {
-        if i > 0 {
-            v_constraints.push(Constraint::Length(1));
-        }
-        v_constraints.push(Constraint::Fill(1));
-    }
+    // Vertical split: rows share the height evenly, stacked directly.
     let v_chunks = Layout::default()
         .direction(Direction::Vertical)
-        .constraints(v_constraints)
-        .split(inner);
-    for i in 1..n_rows {
-        f.render_widget(Paragraph::new(rule_line.clone()), v_chunks[i * 2 - 1]);
-    }
+        .constraints(vec![Constraint::Fill(1); shown.len()])
+        .split(area);
 
     let subject = &inputs.subject;
     let registry = inputs.registry;
@@ -630,20 +607,12 @@ fn render_body_region(
     let weights = inputs.column_weights;
     let scroll_offsets: &mut Vec<u16> = inputs.scroll_offsets;
 
-    // Junction arms on rule cells, keyed by (x, y): (reaches up, reaches
-    // down). Painted after every row so a separator from the row above
-    // and one from the row below meet as `┼`.
-    let mut junctions: std::collections::BTreeMap<(u16, u16), (bool, bool)> =
-        std::collections::BTreeMap::new();
-
     for (vi, (r, cells)) in shown.iter().enumerate() {
-        let row_area = v_chunks[vi * 2];
+        let row_area = v_chunks[vi];
         let n = cells.len();
         // Horizontal split: N columns share the row's width — evenly, or
         // in proportion to the widths the user dragged them to — with a
-        // single 1-cell separator chunk between each pair. No additional
-        // gap cells — module renderers already pad their content
-        // internally. Saved widths keep each container its minimum while
+        // 1-cell gap between each pair, which is the drag handle. Saved widths keep each container its minimum while
         // they all fit.
         let widths = weights
             .and_then(|w| w.get(*r))
@@ -681,45 +650,8 @@ fn render_body_region(
             rects[*slot] = Some(content);
         }
 
-        // Separators run the row's content height; the rule cells above
-        // and below become junctions.
-        for i in 1..n {
-            let sep = h_chunks[i * 2 - 1];
-            let bar: Vec<Line<'static>> = (0..sep.height)
-                .map(|_| Line::from(Span::styled("│", rule_style)))
-                .collect();
-            f.render_widget(Paragraph::new(bar), sep);
-            junctions.entry((sep.x, row_area.y - 1)).or_default().1 = true;
-            junctions
-                .entry((sep.x, row_area.y + row_area.height))
-                .or_default()
-                .0 = true;
-        }
-
-        // A column's grab rect spans the rules above and below its row,
-        // so a separator can be dragged from its junctions too.
         if n > 1 {
-            columns[*r] = h_chunks
-                .iter()
-                .step_by(2)
-                .map(|c| Rect {
-                    y: c.y - 1,
-                    height: c.height + 2,
-                    ..*c
-                })
-                .collect();
-        }
-    }
-
-    let buf = f.buffer_mut();
-    for ((x, y), arms) in junctions {
-        let glyph = match arms {
-            (true, true) => "┼",
-            (false, true) => "┬",
-            _ => "┴",
-        };
-        if let Some(cell) = buf.cell_mut((x, y)) {
-            cell.set_symbol(glyph).set_style(rule_style);
+            columns[*r] = h_chunks.iter().step_by(2).copied().collect();
         }
     }
 
@@ -2535,103 +2467,6 @@ mod tests {
         assert!(line_to_string(&lines[1]).contains("a.rs"));
     }
 
-    #[test]
-    fn body_renders_vertical_separator_between_containers() {
-        // Three columns → two vertical rules running floor-to-ceiling
-        // of the body region, including the top and bottom horizontal
-        // rule rows. Every row between the header and reply must show
-        // exactly two `│` glyphs.
-        let (_store, repo, ws) = seed_workspace();
-        let evt = crate::activity::events::WorkspaceEvents {
-            first_user_text: Some("hi".into()),
-            last_assistant_text: Some("ack".into()),
-            ..Default::default()
-        };
-        let cfg = DetailBarConfig::default();
-        let reg = make_registry();
-        let mut offsets = vec![0u16; 4];
-        let specs = bar_specs();
-        let mut inputs = DetailInputs {
-            repo: &repo,
-            workspace: &ws,
-            events: Some(&evt),
-            recap: None,
-            procs: &[],
-            subagents: &[],
-            diff: None,
-            diff_per_file: None,
-            git_status: None,
-            ahead_of_base: None,
-            commits: &[],
-            files: None,
-            base: None,
-            lifecycle: None,
-            pr_title: None,
-            pr_number: None,
-            review: None,
-            unresolved: None,
-            status: Status::Idle,
-            ago_secs: None,
-            reply_draft: "",
-            reply_focused: false,
-            events_scanned: true,
-            repo_workspaces: &[],
-            config: &cfg,
-            registry: &reg,
-            pinned: &[],
-            bar_specs: &specs,
-            fleet: crate::ui::bar::fleet::empty(),
-            scroll_offsets: &mut offsets,
-            column_weights: None,
-            module_focus: None,
-        };
-        let text = render_to_text(&mut inputs, 120, 10);
-        let lines: Vec<&str> = text.lines().collect();
-        let reply_idx = lines
-            .iter()
-            .position(|l| l.contains("Reply to agent"))
-            .expect("reply row");
-        // Body region: rows 1..reply_idx (after the header, before the
-        // reply). Each row carries exactly 2 separator glyphs (3
-        // containers → 2 separators), but the glyph differs by row:
-        //   - first row (top rule):    `┬`
-        //   - middle rows (content):   `│`
-        //   - last row (bottom rule):  `┴`
-        let body_rows: Vec<&str> = lines[1..reply_idx].to_vec();
-        assert!(body_rows.len() >= 3, "body region needs >= 3 rows");
-        let last = body_rows.len() - 1;
-        for (i, row) in body_rows.iter().enumerate() {
-            let total = row
-                .chars()
-                .filter(|c| matches!(*c, '│' | '┬' | '┴'))
-                .count();
-            assert_eq!(total, 2, "expected 2 separator glyphs in row {i}: {row:?}");
-            let expected = if i == 0 {
-                '┬'
-            } else if i == last {
-                '┴'
-            } else {
-                '│'
-            };
-            let kind_count = row.chars().filter(|c| *c == expected).count();
-            assert_eq!(kind_count, 2, "expected 2 `{expected}` in row {i}: {row:?}",);
-        }
-        // The top and bottom rule rows must still show plenty of `─`
-        // (otherwise the horizontal rule wouldn't actually be drawn).
-        let top_dashes = body_rows[0].chars().filter(|c| *c == '─').count();
-        assert!(
-            top_dashes >= 10,
-            "top rule needs `─` glyphs: {:?}",
-            body_rows[0]
-        );
-        let bot_dashes = body_rows[last].chars().filter(|c| *c == '─').count();
-        assert!(
-            bot_dashes >= 10,
-            "bottom rule needs `─` glyphs: {:?}",
-            body_rows[last]
-        );
-    }
-
     /// Inputs over `cfg` with no live data, for body-layout tests.
     fn layout_inputs<'a>(
         repo: &'a Repo,
@@ -2684,7 +2519,7 @@ mod tests {
     }
 
     #[test]
-    fn rows_stack_with_a_rule_and_junctions_between_them() {
+    fn rows_stack_directly() {
         let (_store, repo, ws) = seed_workspace();
         let cfg = DetailBarConfig {
             rows: vec![
@@ -2697,56 +2532,26 @@ mod tests {
         let specs = bar_specs();
         let mut offsets = Vec::new();
         let mut inputs = layout_inputs(&repo, &ws, &cfg, &reg, &specs, &mut offsets);
-        let text = render_to_text(&mut inputs, 120, 16);
-        let lines: Vec<&str> = text.lines().collect();
-        let at = |needle: &str| {
-            lines
-                .iter()
-                .position(|l| l.contains(needle))
-                .unwrap_or_else(|| panic!("{needle} missing:\n{text}"))
-        };
-        // Row 1's modules sit above row 2's, on separate lines.
-        assert_eq!(at("SESSION SUMMARY"), at("RECENT CHAT"));
-        assert_eq!(at("PROCESSES"), at("AGENTS"));
-        assert!(at("SESSION SUMMARY") < at("PROCESSES"), "{text}");
-        // The rule between them carries row 1's separator from above
-        // (`┴`) and row 2's two from below (`┬`).
-        let between = lines[at("PROCESSES") - 1];
-        assert_eq!(between.matches('┴').count(), 1, "{between:?}");
-        assert_eq!(between.matches('┬').count(), 2, "{between:?}");
-        // Every container got a scroll slot, in row order.
-        assert_eq!(offsets.len(), 5);
-    }
-
-    #[test]
-    fn aligned_separators_cross_between_rows() {
-        let (_store, repo, ws) = seed_workspace();
-        let row = ids(&[&["processes"], &["agents"]]);
-        let cfg = DetailBarConfig {
-            rows: vec![row.clone(), row],
-            ..Default::default()
-        };
-        let reg = make_registry();
-        let specs = bar_specs();
-        let mut offsets = Vec::new();
-        let mut inputs = layout_inputs(&repo, &ws, &cfg, &reg, &specs, &mut offsets);
         let backend = TestBackend::new(120, 16);
         let mut terminal = Terminal::new(backend).unwrap();
         let mut out = DetailDrawOutput::default();
         terminal
             .draw(|f| out = render(f, Rect::new(0, 0, 120, 16), &mut inputs, &Theme::wsx()))
             .unwrap();
-        let buf = terminal.backend().buffer();
-        let text: String = (0..16)
-            .map(|y| (0..120).map(|x| buf[(x, y)].symbol()).collect::<String>() + "\n")
-            .collect();
-        assert_eq!(text.matches('┼').count(), 1, "{text}");
-        // Each row reports its own columns for dragging, and every
-        // container a content rect.
-        assert_eq!(out.columns.len(), 2);
-        assert!(out.columns.iter().all(|c| c.len() == 2));
-        assert_eq!(out.container_rects.iter().flatten().count(), 4);
-        assert!(out.columns[0][0].y < out.columns[1][0].y);
+        let rects: Vec<Rect> = out.container_rects.iter().flatten().copied().collect();
+        assert_eq!(rects.len(), 5);
+        assert_eq!(
+            rects[0].y + rects[0].height,
+            rects[2].y,
+            "row 2 starts right under row 1"
+        );
+        assert_eq!(rects[0].x + rects[0].width + 1, rects[1].x, "1-cell gap");
+        assert_eq!(
+            out.columns[1],
+            rects[2..5].to_vec(),
+            "columns are the container rects"
+        );
+        assert_eq!(offsets.len(), 5);
     }
 
     #[test]
@@ -2775,11 +2580,11 @@ mod tests {
             .collect();
         assert_eq!(drawn.len(), 1);
         assert_eq!(drawn[0].0, 3, "slot counts the empty rows' containers");
-        assert_eq!(drawn[0].1.height, 5);
+        assert_eq!(drawn[0].1.height, 7);
     }
 
     #[test]
-    fn rows_that_cannot_get_a_line_drop_off_the_bottom() {
+    fn rows_that_cannot_get_three_lines_drop_off_the_bottom() {
         let (_store, repo, ws) = seed_workspace();
         let cfg = DetailBarConfig {
             rows: (0..6).map(|_| ids(&[&["processes"]])).collect(),
@@ -2795,11 +2600,18 @@ mod tests {
         terminal
             .draw(|f| out = render(f, Rect::new(0, 0, 120, 10), &mut inputs, &Theme::wsx()))
             .unwrap();
-        // 10 rows less chrome (5) leaves 5 content lines: three rows fit,
-        // one line each with a rule between.
+        // Header 0, body 1..=7, reply 8, bottom rule 9: 7 lines fit two
+        // 3-line rows.
         assert_eq!(out.container_rects.len(), 6);
-        assert_eq!(out.container_rects.iter().flatten().count(), 3);
-        assert!(out.container_rects.iter().flatten().all(|r| r.height == 1));
+        assert_eq!(out.container_rects.iter().flatten().count(), 2);
+        assert!(out.container_rects.iter().flatten().all(|r| r.height >= 3));
+        let reply_y = 8;
+        assert!(
+            out.container_rects
+                .iter()
+                .flatten()
+                .all(|r| r.y + r.height <= reply_y)
+        );
     }
 
     #[test]

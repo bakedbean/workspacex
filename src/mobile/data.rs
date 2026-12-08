@@ -157,6 +157,47 @@ pub fn load(store: &Store, dashboard: DashboardCaps) -> Result<Snapshot> {
     Ok(snap)
 }
 
+/// How much of a transcript a chat reads when it opens. A long session's
+/// file runs to tens of megabytes, and parsing all of it on the UI thread
+/// would freeze the screen just to show the last few turns.
+const INITIAL_TAIL_BYTES: u64 = 2 * 1024 * 1024;
+
+/// Where to start reading `file` so that at most `cap` bytes are parsed:
+/// the start of the first whole line in its last `cap` bytes. 0 for a short
+/// file, and for Hermes, whose "file" is a database row, not JSONL.
+fn initial_offset(kind: crate::pty::session::AgentKind, file: &std::path::Path, cap: u64) -> u64 {
+    use std::io::{Read, Seek, SeekFrom};
+    if kind == crate::pty::session::AgentKind::Hermes {
+        return 0;
+    }
+    let Ok(mut f) = std::fs::File::open(file) else {
+        return 0;
+    };
+    let Ok(len) = f.metadata().map(|m| m.len()) else {
+        return 0;
+    };
+    if len <= cap {
+        return 0;
+    }
+    let start = len - cap;
+    if f.seek(SeekFrom::Start(start)).is_err() {
+        return 0;
+    }
+    // Skip the partial line the cut lands in.
+    let mut buf = [0u8; 64 * 1024];
+    let mut pos = start;
+    loop {
+        let Ok(n) = f.read(&mut buf) else { return 0 };
+        if n == 0 {
+            return len;
+        }
+        if let Some(i) = buf[..n].iter().position(|b| *b == b'\n') {
+            return pos + i as u64 + 1;
+        }
+        pos += n as u64;
+    }
+}
+
 /// The most events a feed keeps; older ones scroll off.
 const FEED_CAP: usize = 300;
 
@@ -218,6 +259,7 @@ impl ChatFeed {
         if self.file.as_ref() != Some(&file) {
             self.reset();
             self.file = Some(file.clone());
+            self.offset = initial_offset(inst.agent, &file, INITIAL_TAIL_BYTES);
         }
         let Ok(update) = crate::activity::tail_session_for(inst.agent, &file, self.offset) else {
             return;
@@ -399,6 +441,22 @@ mod tests {
         assert_eq!(snap.repos[0].blocked, 1);
         assert_eq!(snap.repos[0].working, 1);
         assert_eq!(snap.workspaces[0].agents.len(), 1, "agents are attached");
+    }
+
+    #[test]
+    fn initial_offset_reads_only_the_tail_from_a_line_start() {
+        use crate::pty::session::AgentKind;
+        let tmp = tempfile::tempdir().unwrap();
+        let file = tmp.path().join("s.jsonl");
+        std::fs::write(&file, "aaaa\nbbbb\ncccc\n").unwrap();
+        assert_eq!(
+            initial_offset(AgentKind::Claude, &file, 100),
+            0,
+            "short file"
+        );
+        // The last 7 bytes are "b\ncccc\n": skip the partial "b" line.
+        assert_eq!(initial_offset(AgentKind::Claude, &file, 7), 10);
+        assert_eq!(initial_offset(AgentKind::Hermes, &file, 7), 0);
     }
 
     #[test]

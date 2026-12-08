@@ -21,9 +21,6 @@ use serde::{Deserialize, Serialize};
 fn default_visible() -> bool {
     true
 }
-fn default_bottom_rule() -> bool {
-    true
-}
 fn default_percent() -> u8 {
     30
 }
@@ -64,9 +61,6 @@ pub struct DetailBarConfig {
     /// The body's rows, top to bottom. Stored as `containers` when there
     /// is one row; see [`LayoutKey`].
     pub rows: Rows,
-    /// Draw a rule under the reply row, separating the bar from the
-    /// dashboard footer below it. Costs one row.
-    pub bottom_rule: bool,
     /// Whether the bar draws the reply row. The workspace bar does; a
     /// repo header's bar has no agent to reply to. Not stored: set by
     /// whichever resolver built the config.
@@ -85,8 +79,6 @@ struct RawConfig {
     rows: Option<Rows>,
     #[serde(default)]
     containers: Option<Containers>,
-    #[serde(default = "default_bottom_rule")]
-    bottom_rule: bool,
 }
 
 impl From<RawConfig> for DetailBarConfig {
@@ -95,7 +87,6 @@ impl From<RawConfig> for DetailBarConfig {
             visible: raw.visible,
             height: raw.height,
             rows: rows_or_legacy(raw.rows, raw.containers).unwrap_or_else(default_rows),
-            bottom_rule: raw.bottom_rule,
             reply_row: true,
         }
     }
@@ -140,7 +131,6 @@ struct RawConfigOut {
     containers: Option<Containers>,
     #[serde(skip_serializing_if = "Option::is_none")]
     rows: Option<Rows>,
-    bottom_rule: bool,
 }
 
 impl From<DetailBarConfig> for RawConfigOut {
@@ -151,7 +141,6 @@ impl From<DetailBarConfig> for RawConfigOut {
             height: cfg.height,
             containers,
             rows,
-            bottom_rule: cfg.bottom_rule,
         }
     }
 }
@@ -177,7 +166,6 @@ impl Default for DetailBarConfig {
             visible: default_visible(),
             height: Height::default(),
             rows: default_rows(),
-            bottom_rule: default_bottom_rule(),
             reply_row: true,
         }
     }
@@ -194,11 +182,14 @@ impl Default for Height {
 }
 
 impl DetailBarConfig {
-    /// Number of always-on chrome rows (header + 2 rules + reply).
+    /// Rows outside the body: the header and the 3-row reply box.
     pub const CHROME_ROWS: u16 = 4;
 
-    /// The chrome rows of a bar without a reply row (header + 2 rules).
-    pub const CHROME_ROWS_NO_REPLY: u16 = 3;
+    /// The chrome rows of a bar without a reply row: the header.
+    pub const CHROME_ROWS_NO_REPLY: u16 = 1;
+
+    /// Rows one boxed body row needs: border, a content line, border.
+    pub const BOX_ROWS: u16 = 3;
 
     /// Rows a dragged bar always leaves the workspace list above it.
     pub const LIST_MIN_ROWS: u16 = 10;
@@ -211,16 +202,14 @@ impl DetailBarConfig {
     /// Columns a dragged container always keeps.
     pub const CONTAINER_MIN_WIDTH: u16 = 12;
 
-    /// The chrome rows this config draws: `CHROME_ROWS` (or
-    /// `CHROME_ROWS_NO_REPLY` without the reply row), plus one for
-    /// `bottom_rule`.
+    /// The chrome rows this config draws: `CHROME_ROWS`, or
+    /// `CHROME_ROWS_NO_REPLY` without the reply row.
     pub fn chrome_rows(&self) -> u16 {
-        let base = if self.reply_row {
+        if self.reply_row {
             Self::CHROME_ROWS
         } else {
             Self::CHROME_ROWS_NO_REPLY
-        };
-        base + u16::from(self.bottom_rule)
+        }
     }
 
     /// True when at least one container is non-empty.
@@ -243,21 +232,22 @@ impl DetailBarConfig {
         u16::try_from(n).unwrap_or(u16::MAX)
     }
 
-    /// The height that shows every row with one content line each (and a
-    /// rule between rows): what `preferred_height` grows to for a stack
-    /// of rows.
+    /// The height that shows every row as a 3-line box: what
+    /// `preferred_height` grows to for a stack of rows.
     fn rows_floor(&self) -> u16 {
         let n = self.body_rows().max(1);
-        self.chrome_rows().saturating_add(n).saturating_add(n - 1)
+        self.chrome_rows()
+            .saturating_add(n.saturating_mul(Self::BOX_ROWS))
     }
 
-    /// Smallest terminal height at which the bar can render usefully. With
-    /// a body that is `min_rows`, but never less than the chrome plus one
-    /// content row, so `bottom_rule` can't push a small bar below what the
-    /// renderer needs.
+    /// Smallest terminal height at which the bar can render usefully:
+    /// `min_rows` with a body, but never less than the chrome plus one
+    /// boxed row.
     pub fn minimum_height(&self) -> u16 {
         if self.has_body() {
-            self.height.min_rows.max(self.chrome_rows() + 1)
+            self.height
+                .min_rows
+                .max(self.chrome_rows() + Self::BOX_ROWS)
         } else {
             self.chrome_rows()
         }
@@ -266,7 +256,7 @@ impl DetailBarConfig {
     /// Compute the bar's preferred height for the current terminal.
     /// Returns `chrome_rows()` when no container has any modules.
     /// Defensive against inverted `min_rows`/`max_rows`. A stack of rows
-    /// grows it to give each row a line, up to `max_rows` and while that
+    /// grows it to give each row its box, up to `max_rows` and while that
     /// leaves [`Self::LIST_MIN_ROWS`] for the workspace list; rows past
     /// that drop off the bottom (dragging the bar taller shows them).
     pub fn preferred_height(&self, total: u16) -> u16 {
@@ -274,7 +264,7 @@ impl DetailBarConfig {
             return self.chrome_rows();
         }
         let target = (u32::from(total) * u32::from(self.height.percent) / 100) as u16;
-        let floor = self.chrome_rows() + 1;
+        let floor = self.chrome_rows() + Self::BOX_ROWS;
         let lo = self.height.min_rows.min(self.height.max_rows).max(floor);
         let hi = self.height.min_rows.max(self.height.max_rows).max(floor);
         let rows = self
@@ -285,14 +275,14 @@ impl DetailBarConfig {
     }
 
     /// The rows a dragged bar may take in a `total`-row area: no shorter
-    /// than the chrome plus a content row (and `min_rows`), and always
+    /// than the chrome plus a boxed row (and `min_rows`), and always
     /// leaving [`Self::LIST_MIN_ROWS`] above it for the workspace list.
     /// `None` when the bar has no body to grow, or `total` can't hold both.
     pub fn drag_bounds(&self, total: u16) -> Option<(u16, u16)> {
         if !self.has_body() {
             return None;
         }
-        let lo = self.minimum_height().max(self.chrome_rows() + 2);
+        let lo = self.minimum_height();
         let hi = total.checked_sub(Self::LIST_MIN_ROWS)?;
         (hi >= lo).then_some((lo, hi))
     }
@@ -389,9 +379,6 @@ impl DetailBarConfig {
         }
         if let Some(r) = &ovr.rows {
             self.rows = r.clone();
-        }
-        if let Some(b) = ovr.bottom_rule {
-            self.bottom_rule = b;
         }
         self
     }
@@ -491,7 +478,6 @@ pub struct DetailBarOverride {
     /// Read from `rows`, else the single-row `containers`; written under
     /// [`LayoutKey`].
     pub rows: Option<Rows>,
-    pub bottom_rule: Option<bool>,
 }
 
 /// The written shape of [`DetailBarOverride`].
@@ -505,8 +491,6 @@ struct RawOverrideOut {
     containers: Option<Containers>,
     #[serde(skip_serializing_if = "Option::is_none")]
     rows: Option<Rows>,
-    #[serde(skip_serializing_if = "Option::is_none")]
-    bottom_rule: Option<bool>,
 }
 
 impl From<DetailBarOverride> for RawOverrideOut {
@@ -517,7 +501,6 @@ impl From<DetailBarOverride> for RawOverrideOut {
             height: ovr.height,
             containers,
             rows,
-            bottom_rule: ovr.bottom_rule,
         }
     }
 }
@@ -533,8 +516,6 @@ struct RawOverride {
     rows: Option<Rows>,
     #[serde(default)]
     containers: Option<Containers>,
-    #[serde(default)]
-    bottom_rule: Option<bool>,
 }
 
 impl From<RawOverride> for DetailBarOverride {
@@ -543,7 +524,6 @@ impl From<RawOverride> for DetailBarOverride {
             visible: raw.visible,
             height: raw.height,
             rows: rows_or_legacy(raw.rows, raw.containers),
-            bottom_rule: raw.bottom_rule,
         }
     }
 }
@@ -687,7 +667,8 @@ mod tests {
         assert!(cfg.rows.is_empty());
         assert!(!cfg.has_body());
         assert!(!cfg.reply_row);
-        assert_eq!(cfg.chrome_rows(), DetailBarConfig::CHROME_ROWS_NO_REPLY + 1);
+        assert_eq!(cfg.chrome_rows(), DetailBarConfig::CHROME_ROWS_NO_REPLY);
+        assert_eq!(DetailBarConfig::CHROME_ROWS_NO_REPLY, 1, "just the header");
     }
 
     #[test]
@@ -697,7 +678,6 @@ mod tests {
         let cfg = resolve_repo_bar(&repo);
         assert_eq!(cfg.rows, vec![vec![vec!["mine".to_string()], vec![]]]);
         assert!(cfg.has_body());
-        assert!(!cfg.bottom_rule);
         assert_eq!(cfg.chrome_rows(), DetailBarConfig::CHROME_ROWS_NO_REPLY);
     }
 
@@ -791,7 +771,7 @@ mod tests {
     #[test]
     fn height_for_falls_back_when_the_list_minimum_cannot_hold() {
         let cfg = DetailBarConfig::default();
-        let lo = cfg.minimum_height().max(cfg.chrome_rows() + 2);
+        let lo = cfg.minimum_height().max(cfg.chrome_rows() + 3);
         let tight = lo + DetailBarConfig::LIST_MIN_ROWS;
         assert_eq!(cfg.drag_bounds(tight), Some((lo, lo)));
         assert_eq!(cfg.height_for(tight, Some(30)), lo);
@@ -832,16 +812,16 @@ mod tests {
             rows: vec![vec![vec![], vec![]]],
             ..Default::default()
         };
-        // The default bottom rule is chrome too: 5 rows.
-        assert_eq!(cfg.preferred_height(20), DetailBarConfig::CHROME_ROWS + 1);
-        assert_eq!(cfg.preferred_height(100), DetailBarConfig::CHROME_ROWS + 1);
+        // The header and the reply box: 4 rows.
+        assert_eq!(DetailBarConfig::CHROME_ROWS, 4);
+        assert_eq!(cfg.preferred_height(20), DetailBarConfig::CHROME_ROWS);
+        assert_eq!(cfg.preferred_height(100), DetailBarConfig::CHROME_ROWS);
     }
 
     #[test]
     fn minimum_height_chrome_only_when_no_body() {
         let cfg = DetailBarConfig {
             rows: vec![vec![vec![]]],
-            bottom_rule: false,
             ..Default::default()
         };
         assert_eq!(cfg.minimum_height(), DetailBarConfig::CHROME_ROWS);
@@ -952,25 +932,17 @@ mod tests {
         assert!(!cfg.with_override(&ovr).visible);
     }
 
+    /// `bottom_rule` is retired: old configs that set it still load,
+    /// and it changes nothing.
     #[test]
-    fn bottom_rule_defaults_on_and_overrides_per_repo() {
-        let cfg: DetailBarConfig = serde_json::from_str("{}").unwrap();
-        assert!(cfg.bottom_rule);
-        let ovr: DetailBarOverride = serde_json::from_str(r#"{"bottom_rule": false}"#).unwrap();
-        assert!(!cfg.with_override(&ovr).bottom_rule);
-    }
-
-    /// The rule is chrome: a body-less bar grows by it.
-    #[test]
-    fn bottom_rule_adds_a_chrome_row() {
-        let cfg = DetailBarConfig {
-            rows: vec![vec![vec![], vec![]]],
-            bottom_rule: true,
-            ..DetailBarConfig::default()
-        };
-        assert_eq!(cfg.chrome_rows(), DetailBarConfig::CHROME_ROWS + 1);
-        assert_eq!(cfg.minimum_height(), DetailBarConfig::CHROME_ROWS + 1);
-        assert_eq!(cfg.preferred_height(100), DetailBarConfig::CHROME_ROWS + 1);
+    fn retired_bottom_rule_still_parses_and_does_nothing() {
+        let plain: DetailBarConfig = serde_json::from_str("{}").unwrap();
+        let old: DetailBarConfig = serde_json::from_str(r#"{"bottom_rule": false}"#).unwrap();
+        assert_eq!(old, plain);
+        let ovr: DetailBarOverride = serde_json::from_str(r#"{"bottom_rule": true}"#).unwrap();
+        assert_eq!(plain.clone().with_override(&ovr), plain);
+        let out = serde_json::to_string(&plain).unwrap();
+        assert!(!out.contains("bottom_rule"), "{out}");
     }
 
     #[test]
@@ -1021,12 +993,10 @@ mod tests {
                 max_rows: None,
             }),
             rows: Some(vec![vec![vec!["recent_chat".into()]]]),
-            bottom_rule: Some(true),
         };
         let json = serde_json::to_string(&ovr).unwrap();
         let parsed: DetailBarOverride = serde_json::from_str(&json).unwrap();
         assert_eq!(parsed.visible, Some(false));
-        assert_eq!(parsed.bottom_rule, Some(true));
         assert_eq!(parsed.height.unwrap().percent, Some(20));
         assert_eq!(
             parsed.rows.unwrap(),
@@ -1205,9 +1175,13 @@ mod tests {
             rows: vec![row.clone(); 6],
             ..Default::default()
         };
-        // Chrome (5) plus 6 content lines and 5 rules between them, over
-        // the 30% target (15).
-        assert_eq!(cfg.preferred_height(50), 16);
+        // Chrome (4) plus a 3-line box per row (18), capped at
+        // `max_rows` (18).
+        assert_eq!(cfg.preferred_height(50), 18);
+        // Two rows get both boxes (4 + 6) over `min_rows` (8).
+        cfg.rows = vec![row.clone(); 2];
+        assert_eq!(cfg.preferred_height(25), 10);
+        cfg.rows = vec![row.clone(); 6];
         // Never past what leaves the list its minimum...
         assert_eq!(cfg.preferred_height(25), 15);
         // ...nor past `max_rows`: rows beyond it drop off.

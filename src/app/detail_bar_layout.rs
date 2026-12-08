@@ -568,13 +568,13 @@ mod tests {
     fn global_save_keeps_other_fields() {
         let (mut app, _) = app();
         app.store
-            .set_setting("detail_bar_config", r#"{"bottom_rule": false}"#)
+            .set_setting("detail_bar_config", r#"{"visible": false}"#)
             .unwrap();
         let l = layout(&[&["agents"], &[]]);
         save_layout(&mut app, LayoutScope::Global, &l, WidthsEdit::Keep).unwrap();
         let cfg = crate::config::detail_bar_config::resolve_global_only(&app.store);
         assert_eq!(cfg.rows, l);
-        assert!(!cfg.bottom_rule);
+        assert!(!cfg.visible);
     }
 
     #[test]

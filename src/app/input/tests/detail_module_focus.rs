@@ -320,9 +320,9 @@ async fn a_row_dropped_for_height_offers_no_tab_stop() {
     // Tickets focused in the one-row layout first.
     fx.key(KeyCode::Tab).await;
     assert_eq!(fx.app.detail_module_focus.as_deref(), Some("tickets"));
-    // Eight rows of `plain` above `tickets`: more rows than the bar's
-    // automatic height (at most `max_rows`) has lines for.
-    let mut rows = vec![r#"[["plain"]]"#; 8];
+    // Seven rows of `plain` above `tickets`: more 3-line rows than the
+    // bar's automatic height (at most `max_rows`) has room for.
+    let mut rows = vec![r#"[["plain"]]"#; 7];
     rows.push(r#"[["tickets"]]"#);
     let cfg = format!(r#"{{"rows": [{}]}}"#, rows.join(", "));
     fx.app.store.set_setting("detail_bar_config", &cfg).unwrap();

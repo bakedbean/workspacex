@@ -41,6 +41,10 @@ pub struct WorkspaceRow {
     pub pr: Option<(String, Option<u32>)>,
     /// Primary first.
     pub agents: Vec<AgentInstance>,
+    /// From the cached PR poll; `None` until polled.
+    pub lifecycle: Option<crate::git::forge::BranchLifecycle>,
+    /// The repo hide rule that keeps this row in a folded group, as on the dashboard.
+    pub hidden: Option<crate::data::hide_rules::HideRule>,
 }
 
 /// Everything the list screens draw, from one pass over the store.
@@ -51,6 +55,8 @@ pub struct Snapshot {
     /// Whether a dashboard is running here to deliver what we queue, and
     /// whether it understands verbatim text and raw keys.
     pub dashboard: DashboardCaps,
+    /// The dashboard's `dashboard_focus_group_by_pr` setting: section rows by PR state.
+    pub group_by_pr: bool,
 }
 
 impl Snapshot {
@@ -92,8 +98,13 @@ pub fn load(store: &Store, dashboard: DashboardCaps) -> Result<Snapshot> {
     let recaps = store.all_workspace_recaps()?;
     let mut agents = store.all_workspace_agents()?;
     let scm = store.all_scm_cache()?;
+    let hide = crate::data::hide_rules::stored_facts(store, crate::util::time::now_ms())?;
     let mut snap = Snapshot {
         dashboard,
+        group_by_pr: crate::config::settings::toggle_on(
+            store,
+            crate::ui::dashboard::FOCUS_GROUP_BY_PR_SETTING,
+        ),
         ..Default::default()
     };
     for r in &repos {
@@ -113,6 +124,13 @@ pub fn load(store: &Store, dashboard: DashboardCaps) -> Result<Snapshot> {
                         c.pr_number,
                     ))
                 });
+                let status = statuses.get(&w.id).cloned();
+                let lifecycle = scm.get(&w.id).and_then(|c| c.pr_lifecycle);
+                let hidden = hide
+                    .get(&w.id)
+                    // The dashboard's recorded in-progress already folds in fresh reports
+                    // and live sessions; a stored report here may be stale.
+                    .and_then(|f| f.classify(lifecycle, false, w.tags.clone()));
                 WorkspaceRow {
                     id: w.id,
                     repo_id: r.id,
@@ -120,10 +138,12 @@ pub fn load(store: &Store, dashboard: DashboardCaps) -> Result<Snapshot> {
                     slug: w.name.clone(),
                     worktree: w.worktree_path.clone(),
                     shared: w.shared,
-                    status: statuses.get(&w.id).cloned(),
+                    status,
                     recap,
                     pr,
                     agents: agents.remove(&w.id).unwrap_or_default(),
+                    lifecycle,
+                    hidden,
                 }
             })
             .collect();
@@ -441,6 +461,91 @@ mod tests {
         assert_eq!(snap.repos[0].blocked, 1);
         assert_eq!(snap.repos[0].working, 1);
         assert_eq!(snap.workspaces[0].agents.len(), 1, "agents are attached");
+    }
+
+    #[test]
+    fn load_classifies_hidden_rows() {
+        use crate::data::hide_rules::{HideRule, HideRules, PrCriterion};
+        use crate::git::forge::{BranchLifecycle, PrStatus};
+        let store = Store::open_in_memory().unwrap();
+        let repo = store
+            .add_repo(std::path::Path::new("/tmp/r"), "r", "x")
+            .unwrap();
+        store
+            .set_repo_hide_rules(repo, &HideRules::parse(Some("tag:parked,pr:merged")))
+            .unwrap();
+        let parked = ws(&store, repo, "parked");
+        store.add_workspace_tag(parked, "parked").unwrap();
+        let merged = ws(&store, repo, "merged");
+        let pr = PrStatus {
+            lifecycle: BranchLifecycle::PrMerged,
+            number: Some(1),
+            url: None,
+            review: None,
+            unresolved: None,
+            comments: None,
+        };
+        store.upsert_scm_pr(merged, &pr, 1).unwrap();
+        let unpolled = ws(&store, repo, "unpolled");
+
+        let snap = load(&store, DashboardCaps::None).unwrap();
+        let row = |id| snap.workspace(id).unwrap();
+        assert_eq!(row(parked).hidden, Some(HideRule::tag("parked")));
+        assert_eq!(row(merged).hidden, Some(HideRule::Pr(PrCriterion::Merged)));
+        assert_eq!(row(merged).lifecycle, Some(BranchLifecycle::PrMerged));
+        assert_eq!(row(unpolled).hidden, None);
+        assert_eq!(row(unpolled).lifecycle, None);
+    }
+
+    #[test]
+    fn a_stale_report_does_not_override_a_recorded_idle() {
+        use crate::data::hide_rules::{HideRule, HideRules, PrCriterion};
+        use crate::git::forge::{BranchLifecycle, PrStatus};
+        let store = Store::open_in_memory().unwrap();
+        let repo = store
+            .add_repo(std::path::Path::new("/tmp/r"), "r", "x")
+            .unwrap();
+        store
+            .set_repo_hide_rules(repo, &HideRules::parse(Some("pr:none")))
+            .unwrap();
+        let w = ws(&store, repo, "old");
+        let pr = PrStatus {
+            lifecycle: BranchLifecycle::NoPr,
+            number: None,
+            url: None,
+            review: None,
+            unresolved: None,
+            comments: None,
+        };
+        store.upsert_scm_pr(w, &pr, 1).unwrap();
+        store
+            .set_workspace_status(w, ReportedState::Working, None, "agent")
+            .unwrap();
+        store
+            .conn()
+            .execute("UPDATE workspaces SET created_at = 1 WHERE id = ?1", [w.0])
+            .unwrap();
+        let hidden = |store: &Store| {
+            load(store, DashboardCaps::None)
+                .unwrap()
+                .workspace(w)
+                .unwrap()
+                .hidden
+                .clone()
+        };
+        assert_eq!(hidden(&store), None, "never recorded counts as busy");
+        store.set_workspace_hide_in_progress(w, false).unwrap();
+        assert_eq!(hidden(&store), Some(HideRule::Pr(PrCriterion::NoPr)));
+    }
+
+    #[test]
+    fn load_reads_group_by_pr_setting() {
+        let store = Store::open_in_memory().unwrap();
+        assert!(load(&store, DashboardCaps::None).unwrap().group_by_pr);
+        store
+            .set_setting(crate::ui::dashboard::FOCUS_GROUP_BY_PR_SETTING, "off")
+            .unwrap();
+        assert!(!load(&store, DashboardCaps::None).unwrap().group_by_pr);
     }
 
     #[test]

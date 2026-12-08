@@ -3,7 +3,7 @@
 //! tappable thing records its rect in `Mobile::hits`.
 
 use super::data::WorkspaceRow;
-use super::state::{Hit, KEY_BUTTONS, Mobile, NewField, Screen};
+use super::state::{Entry, Hit, KEY_BUTTONS, Mobile, NewField, Screen};
 use crate::activity::events::EventKind;
 use crate::data::store::{ReportedState, ReportedStatus};
 use crate::ui::text::{display_width, truncate};
@@ -111,6 +111,55 @@ fn window(len: usize, cursor: usize, height: usize, rows_each: usize) -> (usize,
     let fit = (height / rows_each).max(1);
     let first = cursor.saturating_sub(fit - 1).min(len.saturating_sub(fit));
     (first, (first + fit).min(len))
+}
+
+/// Entries from `first` to `end` whose `heights` fit in `height`, keeping
+/// `cursor` on screen and filling upward from it first, as `window` does.
+fn window_by(heights: &[usize], cursor: usize, height: usize) -> (usize, usize) {
+    if heights.is_empty() {
+        return (0, 0);
+    }
+    let cursor = cursor.min(heights.len() - 1);
+    let (mut first, mut used) = (cursor, heights[cursor]);
+    while first > 0 && used + heights[first - 1] <= height {
+        first -= 1;
+        used += heights[first];
+    }
+    let mut end = cursor + 1;
+    while end < heights.len() && used + heights[end] <= height {
+        used += heights[end];
+        end += 1;
+    }
+    (first, end)
+}
+
+/// `▾ Open · 3 · ! 1 blocked` in the section's dashboard colour.
+fn section_line(
+    section: crate::ui::dashboard::FocusSection,
+    count: usize,
+    blocked: usize,
+    folded: bool,
+    theme: &Theme,
+) -> Line<'static> {
+    let color = Style::default().fg(crate::ui::dashboard::section_color(section, theme));
+    let mut spans = vec![
+        Span::styled(
+            format!(" {} ", if folded { '▸' } else { '▾' }),
+            theme.dim_style(),
+        ),
+        Span::styled(
+            format!("{} · {count}", section.label()),
+            color.add_modifier(Modifier::BOLD),
+        ),
+    ];
+    if blocked > 0 {
+        spans.push(Span::styled(" · ", color));
+        spans.push(Span::styled(
+            format!("! {blocked} blocked"),
+            theme.attention_style(),
+        ));
+    }
+    Line::from(spans)
 }
 
 /// Split `area` into a body and a bottom strip `n` rows tall.
@@ -276,8 +325,8 @@ fn draw_workspaces(
 ) {
     let theme = cx.theme;
     let (list, foot) = split_bottom(area, 2);
-    let rows: Vec<WorkspaceRow> = m.snap.workspaces_in(repo).into_iter().cloned().collect();
-    if rows.is_empty() {
+    let entries = m.entries(repo);
+    if entries.is_empty() {
         f.render_widget(
             Paragraph::new(vec![
                 Line::raw(""),
@@ -286,56 +335,46 @@ fn draw_workspaces(
             list,
         );
     }
-    let (first, end) = window(rows.len(), m.ws_cursor, list.height as usize, 2);
+    let heights: Vec<usize> = entries
+        .iter()
+        .map(|e| {
+            if matches!(e, Entry::Workspace(_)) {
+                2
+            } else {
+                1
+            }
+        })
+        .collect();
+    let (first, end) = window_by(&heights, m.ws_cursor, list.height as usize);
     let width = list.width as usize;
-    for (n, i) in (first..end).enumerate() {
-        let w = &rows[i];
+    let mut y = list.y;
+    for i in first..end {
         let rect = Rect {
-            y: list.y + (n as u16) * 2,
-            height: 2,
+            y,
+            height: heights[i] as u16,
             ..list
         };
-        let (glyph, style, _) = state_mark(w.status.as_ref(), theme);
-        let age = w
-            .status
-            .as_ref()
-            .map(|s| crate::util::time::format_age(cx.now_ms - s.reported_at))
-            .unwrap_or_default();
-        let lead = format!(" {glyph} ");
-        let name = truncate(
-            &w.slug,
-            width.saturating_sub(display_width(&lead) + age.len() + 1),
-        );
-        let pad = width.saturating_sub(display_width(&lead) + display_width(&name) + age.len());
-        let l1 = Line::from(vec![
-            Span::styled(lead, style),
-            Span::styled(name, theme.header_style()),
-            Span::raw(" ".repeat(pad)),
-            Span::styled(age, theme.dim_style()),
-        ]);
-        let mut detail = Vec::new();
-        if let Some(msg) = w
-            .status
-            .as_ref()
-            .and_then(|s| s.message.clone())
-            .or_else(|| w.recap.clone())
-        {
-            detail.push(msg);
-        }
-        if let Some((state, num)) = w.pr.as_ref().filter(|(s, _)| s != "no_pr") {
-            detail.push(match num {
-                Some(n) => format!("#{n} {state}"),
-                None => state.clone(),
-            });
-        }
-        if w.agents.len() > 1 {
-            detail.push(format!("{} agents", w.agents.len()));
-        }
-        let l2 = Line::styled(
-            truncate(&format!("   {}", detail.join(" · ")), width),
-            theme.dim_style(),
-        );
-        let mut p = Paragraph::new(vec![l1, l2]);
+        y += rect.height;
+        let lines = match &entries[i] {
+            Entry::Section {
+                section,
+                count,
+                blocked,
+                folded,
+            } => vec![section_line(*section, *count, *blocked, *folded, theme)],
+            Entry::Group {
+                rule,
+                count,
+                expanded,
+            } => vec![crate::ui::dashboard::hidden::group_line(
+                rule, *expanded, *count, None, false, theme,
+            )],
+            Entry::Workspace(id) => match m.snap.workspace(*id) {
+                Some(w) => workspace_lines(w, width, cx),
+                None => continue,
+            },
+        };
+        let mut p = Paragraph::new(lines);
         if i == m.ws_cursor {
             p = p.style(theme.selected_bg_style());
         }
@@ -356,6 +395,53 @@ fn draw_workspaces(
             ("+ new".into(), Hit::NewWorkspace, false),
         ],
     );
+}
+
+/// A workspace's two lines: state glyph, name and age; then its message or
+/// recap, PR and agent count.
+fn workspace_lines(w: &WorkspaceRow, width: usize, cx: &Ctx<'_>) -> Vec<Line<'static>> {
+    let theme = cx.theme;
+    let (glyph, style, _) = state_mark(w.status.as_ref(), theme);
+    let age = w
+        .status
+        .as_ref()
+        .map(|s| crate::util::time::format_age(cx.now_ms - s.reported_at))
+        .unwrap_or_default();
+    let lead = format!(" {glyph} ");
+    let name = truncate(
+        &w.slug,
+        width.saturating_sub(display_width(&lead) + age.len() + 1),
+    );
+    let pad = width.saturating_sub(display_width(&lead) + display_width(&name) + age.len());
+    let l1 = Line::from(vec![
+        Span::styled(lead, style),
+        Span::styled(name, theme.header_style()),
+        Span::raw(" ".repeat(pad)),
+        Span::styled(age, theme.dim_style()),
+    ]);
+    let mut detail = Vec::new();
+    if let Some(msg) = w
+        .status
+        .as_ref()
+        .and_then(|s| s.message.clone())
+        .or_else(|| w.recap.clone())
+    {
+        detail.push(msg);
+    }
+    if let Some((state, num)) = w.pr.as_ref().filter(|(s, _)| s != "no_pr") {
+        detail.push(match num {
+            Some(n) => format!("#{n} {state}"),
+            None => state.clone(),
+        });
+    }
+    if w.agents.len() > 1 {
+        detail.push(format!("{} agents", w.agents.len()));
+    }
+    let l2 = Line::styled(
+        truncate(&format!("   {}", detail.join(" · ")), width),
+        theme.dim_style(),
+    );
+    vec![l1, l2]
 }
 
 /// Hard-wrap `s` to `width` columns, keeping blank lines.
@@ -860,8 +946,11 @@ mod tests {
                 recap: None,
                 pr: Some(("open".into(), Some(523))),
                 agents: vec![agent],
+                lifecycle: None,
+                hidden: None,
             }],
             dashboard: crate::app::ipc::DashboardCaps::None,
+            group_by_pr: true,
         }
     }
 
@@ -961,5 +1050,63 @@ mod tests {
     #[test]
     fn hard_wrap_splits_on_width_and_keeps_blank_lines() {
         assert_eq!(hard_wrap("abcdef\n\nxy", 4), ["abcd", "ef", "", "xy"]);
+    }
+
+    /// `snap()` plus two rows hidden by `pr:merged`; with `all_hidden` the visible row is too.
+    fn with_merged(all_hidden: bool) -> Snapshot {
+        use crate::data::hide_rules::{HideRule, PrCriterion};
+        let mut s = snap();
+        let base = s.workspaces[0].clone();
+        for (id, slug) in [(2, "m1"), (3, "m2")] {
+            s.workspaces.push(WorkspaceRow {
+                id: WorkspaceId(id),
+                slug: slug.into(),
+                hidden: Some(HideRule::Pr(PrCriterion::Merged)),
+                ..base.clone()
+            });
+        }
+        if all_hidden {
+            s.workspaces[0].hidden = Some(HideRule::Pr(PrCriterion::Merged));
+        }
+        s
+    }
+
+    #[test]
+    fn draws_section_headers_and_group_lines() {
+        let mut m = Mobile::new(with_merged(false));
+        m.screen = Screen::Workspaces(RepoId(1));
+        let out = render(&mut m, 40, 12);
+        assert!(out.contains("No PR · 1 · ! 1 blocked"), "{out}");
+        assert!(out.contains("merged  ·  2 hidden"), "{out}");
+        assert!(!out.contains("m1"), "a folded group's rows stay off: {out}");
+        assert!(
+            m.hits
+                .iter()
+                .any(|(r, h)| *h == Hit::Row(2) && r.height == 1)
+        );
+    }
+
+    #[test]
+    fn all_hidden_repo_shows_only_group_headers() {
+        let mut m = Mobile::new(with_merged(true));
+        m.screen = Screen::Workspaces(RepoId(1));
+        let out = render(&mut m, 40, 12);
+        assert!(out.contains("merged  ·  3 hidden"), "{out}");
+        assert!(!out.contains("No workspaces"), "{out}");
+    }
+
+    #[test]
+    fn window_by_keeps_cursor_visible_with_mixed_heights() {
+        let h = [1, 2, 2, 1, 2, 2, 1];
+        assert_eq!(window_by(&h, 0, 5), (0, 3));
+        let (first, end) = window_by(&h, 5, 5);
+        assert!(first <= 5 && 5 < end, "{first}..{end}");
+        assert!(h[first..end].iter().sum::<usize>() <= 5);
+        assert_eq!(window_by(&[], 3, 5), (0, 0));
+        assert_eq!(
+            window_by(&[2], 0, 1),
+            (0, 1),
+            "an oversized row still shows"
+        );
     }
 }

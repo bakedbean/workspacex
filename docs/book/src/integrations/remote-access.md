@@ -40,7 +40,7 @@ ssh -t desktop wsx mobile
 
 In Termius, save `wsx mobile` as the host's startup snippet, so connecting opens it.
 
-It runs next to the dashboard and doesn't replace it. Keep a dashboard running on the host, in tmux for example: it delivers what you send and starts an agent that isn't running. Without a dashboard, the header shows **no dashboard** and messages wait in the queue until one starts.
+It runs next to the dashboard and doesn't replace it. Keep a dashboard running on the host, in tmux for example: it delivers what you send and starts an agent that isn't running. Without a dashboard, the header shows **no dashboard** and messages wait in the queue until one starts. If the running dashboard is an older wsx, the header shows **old dashboard**: restart it to send keys.
 
 | Screen | What it shows |
 | --- | --- |
@@ -60,10 +60,10 @@ In a chat:
 | `Ctrl-a` or **agent** | Switches to the workspace's next agent. |
 | `↑` `↓` `PgUp` `PgDn`, or swipe | Scrolls the transcript. |
 
-On a repo's workspaces screen, `n` or **+ new** opens a form. Enter a task for the agent, plus an optional name and the yolo choice (on by default). **create** runs `wsx workspace create --prompt` in the background and opens the new workspace's chat.
+On a repo's workspaces screen, `n` or **+ new** opens a form. Enter a task for the agent, plus an optional name and the yolo choice (off by default). **create** runs `wsx workspace create --prompt` in the background and opens the new workspace's chat.
 
-- Keystrokes are dropped if the agent isn't running, so a key never lands on a freshly started agent's prompt.
-- After upgrading wsx, restart the dashboard as well. An older dashboard delivers phone messages with a `[message]` banner, and keystrokes as text.
+- Keystrokes answer what the agent shows now, so they're never held for later. Keys mode refuses to send without a dashboard, or with an older one that would type them in as text. A keystroke is dropped if the agent isn't running, or if it hasn't been delivered within 30 seconds.
+- After upgrading wsx, restart the dashboard as well. Until then, an older dashboard delivers phone messages with a `[message]` banner.
 
 See [`wsx mobile`](../cli-reference/other.md#wsx-mobile).
 

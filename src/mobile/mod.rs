@@ -41,11 +41,15 @@ fn host_name() -> String {
         .unwrap_or_else(|| "localhost".into())
 }
 
+/// Pids of running dashboards, and whether each answered the `caps` query.
+type CapsCache = std::collections::HashMap<u32, bool>;
+
 /// Re-read everything the current screen shows.
-fn refresh(m: &mut Mobile, store: &Store) {
-    let running = crate::app::ipc::any_live_tui();
-    if let Ok(snap) = data::load(store, running) {
-        m.set_snapshot(snap);
+fn refresh(m: &mut Mobile, store: &Store, caps: &mut CapsCache) {
+    let dashboard = crate::app::ipc::dashboard_caps(caps);
+    match data::load(store, dashboard) {
+        Ok(snap) => m.set_snapshot(snap),
+        Err(e) => m.toast = Some(format!("refresh failed: {e}")),
     }
     refresh_chat(m, store);
 }
@@ -125,12 +129,11 @@ fn apply(
     effect: Effect,
     tx: &tokio::sync::mpsc::UnboundedSender<CreateResult>,
 ) -> bool {
-    let queued_note = |m: &Mobile| {
-        if m.snap.dashboard_running {
-            ""
-        } else {
-            " (queued until a dashboard runs)"
-        }
+    use crate::app::ipc::DashboardCaps;
+    let queued_note = |m: &Mobile| match m.snap.dashboard {
+        DashboardCaps::Delivery => "",
+        DashboardCaps::None => " (queued until a dashboard runs)",
+        DashboardCaps::Outdated => " (an older dashboard adds a [message] header; restart it)",
     };
     match effect {
         Effect::None => {}
@@ -140,8 +143,23 @@ fn apply(
                 m.toast = Some(format!("sent{}", queued_note(m)));
                 refresh_chat(m, store);
             }
-            Err(e) => m.toast = Some(format!("send failed: {e}")),
+            Err(e) => {
+                // Don't lose what was typed on a phone keyboard.
+                if m.draft.is_empty() {
+                    m.draft = text;
+                }
+                m.toast = Some(format!("send failed: {e}"));
+            }
         },
+        // A keystroke answers what the agent shows now: queueing one for a
+        // dashboard that isn't there, or that would type it in as bannered
+        // text, does harm instead.
+        Effect::SendKeys { .. } if m.snap.dashboard == DashboardCaps::None => {
+            m.toast = Some("no dashboard is running to deliver keys".into());
+        }
+        Effect::SendKeys { .. } if m.snap.dashboard == DashboardCaps::Outdated => {
+            m.toast = Some("the dashboard runs an older wsx; restart it to send keys".into());
+        }
         Effect::SendKeys { ws, agent, bytes } => match data::send_keys(store, ws, agent, &bytes) {
             Ok(_) => {
                 let label = state::KEY_BUTTONS
@@ -189,7 +207,11 @@ pub async fn run(dirs: &Dirs) -> Result<()> {
     let store = Store::open(&dirs.db_path())?;
     let host = host_name();
     let theme = crate::ui::theme::Theme::default();
-    let mut m = Mobile::new(data::load(&store, crate::app::ipc::any_live_tui())?);
+    let mut caps = CapsCache::new();
+    let mut m = Mobile::new(data::load(
+        &store,
+        crate::app::ipc::dashboard_caps(&mut caps),
+    )?);
 
     crossterm::terminal::enable_raw_mode()?;
     let _guard = TermGuard;
@@ -223,12 +245,12 @@ pub async fn run(dirs: &Dirs) -> Result<()> {
         terminal.draw(|f| view::draw(&mut m, f, &cx))?;
 
         tokio::select! {
-            _ = tick.tick() => refresh(&mut m, &store),
+            _ = tick.tick() => refresh(&mut m, &store, &mut caps),
             Some(result) = rx.recv() => {
                 m.creating = false;
                 match result {
                     Ok((repo, slug)) => {
-                        refresh(&mut m, &store);
+                        refresh(&mut m, &store, &mut caps);
                         let found = m
                             .snap
                             .workspaces
@@ -276,6 +298,70 @@ pub async fn run(dirs: &Dirs) -> Result<()> {
 #[cfg(test)]
 mod tests {
     use super::*;
+
+    fn one_workspace() -> (Store, Mobile, Effect, Effect) {
+        use crate::data::store::NewWorkspace;
+        let store = Store::open_in_memory().unwrap();
+        let repo = store
+            .add_repo(std::path::Path::new("/tmp/r"), "r", "x")
+            .unwrap();
+        let ws = store
+            .insert_workspace(&NewWorkspace {
+                repo_id: repo,
+                name: "w",
+                branch: "w",
+                worktree_path: std::path::Path::new("/nonexistent/m"),
+                yolo: false,
+                agent: crate::pty::session::AgentKind::Claude,
+                shared: false,
+            })
+            .unwrap();
+        let agent = store
+            .add_primary_agent(ws, crate::pty::session::AgentKind::Claude, 1)
+            .unwrap()
+            .id;
+        let m = Mobile::new(data::load(&store, crate::app::ipc::DashboardCaps::None).unwrap());
+        let keys = Effect::SendKeys {
+            ws,
+            agent,
+            bytes: "1".into(),
+        };
+        let text = Effect::SendText {
+            ws,
+            agent,
+            text: "hello".into(),
+        };
+        (store, m, keys, text)
+    }
+
+    #[test]
+    fn keys_need_a_dashboard_that_understands_them() {
+        use crate::app::ipc::DashboardCaps;
+        let (store, mut m, keys, _) = one_workspace();
+        let (tx, _rx) = tokio::sync::mpsc::unbounded_channel();
+        for caps in [DashboardCaps::None, DashboardCaps::Outdated] {
+            m.snap.dashboard = caps;
+            assert!(apply(&mut m, &store, keys.clone(), &tx));
+            assert!(store.undelivered_messages().unwrap().is_empty(), "{caps:?}");
+            assert!(m.toast.is_some(), "the refusal says why ({caps:?})");
+        }
+        m.snap.dashboard = DashboardCaps::Delivery;
+        apply(&mut m, &store, keys, &tx);
+        assert_eq!(store.undelivered_messages().unwrap().len(), 1);
+    }
+
+    #[test]
+    fn a_failed_send_gives_the_draft_back() {
+        let (store, mut m, _, text) = one_workspace();
+        let (tx, _rx) = tokio::sync::mpsc::unbounded_channel();
+        store
+            .conn()
+            .execute("DROP TABLE agent_messages", [])
+            .unwrap();
+        apply(&mut m, &store, text, &tx);
+        assert_eq!(m.draft, "hello");
+        assert!(m.toast.as_deref().unwrap().starts_with("send failed"));
+    }
 
     #[test]
     fn parse_created_reads_the_create_report() {

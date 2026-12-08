@@ -3,6 +3,7 @@
 //! sends go through the `agent_messages` inbox, which the dashboard drains.
 
 use crate::activity::events::{EventKind, EventSnapshot};
+use crate::app::ipc::DashboardCaps;
 use crate::data::agents::AgentInstance;
 use crate::data::messages::{AgentMessage, Delivery, MessageScope};
 use crate::data::store::{
@@ -47,11 +48,16 @@ pub struct WorkspaceRow {
 pub struct Snapshot {
     pub repos: Vec<RepoRow>,
     pub workspaces: Vec<WorkspaceRow>,
-    /// A dashboard is running here to deliver what we queue.
-    pub dashboard_running: bool,
+    /// Whether a dashboard is running here to deliver what we queue, and
+    /// whether it understands verbatim text and raw keys.
+    pub dashboard: DashboardCaps,
 }
 
 impl Snapshot {
+    pub fn dashboard_running(&self) -> bool {
+        self.dashboard != DashboardCaps::None
+    }
+
     pub fn workspaces_in(&self, repo: RepoId) -> Vec<&WorkspaceRow> {
         self.workspaces
             .iter()
@@ -80,14 +86,14 @@ pub fn state_rank(s: Option<&ReportedStatus>) -> u8 {
     }
 }
 
-pub fn load(store: &Store, dashboard_running: bool) -> Result<Snapshot> {
+pub fn load(store: &Store, dashboard: DashboardCaps) -> Result<Snapshot> {
     let repos = crate::data::repo::list(store)?;
     let statuses = store.all_workspace_status()?;
     let recaps = store.all_workspace_recaps()?;
     let mut agents = store.all_workspace_agents()?;
     let scm = store.all_scm_cache()?;
     let mut snap = Snapshot {
-        dashboard_running,
+        dashboard,
         ..Default::default()
     };
     for r in &repos {
@@ -371,7 +377,7 @@ mod tests {
             store.set_workspace_status(id, st, None, "agent").unwrap();
         }
 
-        let snap = load(&store, false).unwrap();
+        let snap = load(&store, DashboardCaps::None).unwrap();
         let order: Vec<&str> = snap.workspaces.iter().map(|w| w.slug.as_str()).collect();
         assert_eq!(order, ["blocked", "working", "done", "quiet"]);
         assert_eq!(snap.repos.len(), 1);
@@ -383,7 +389,7 @@ mod tests {
             .add_repo(std::path::Path::new("/tmp/o"), "other", "x")
             .unwrap();
         ws(&store, other, "o1");
-        let names: Vec<String> = load(&store, false)
+        let names: Vec<String> = load(&store, DashboardCaps::None)
             .unwrap()
             .repos
             .into_iter()
@@ -446,7 +452,7 @@ mod tests {
             })
             .unwrap();
         store.add_primary_agent(id, AgentKind::Claude, 1).unwrap();
-        let snap = load(&store, false).unwrap();
+        let snap = load(&store, DashboardCaps::None).unwrap();
         let row = &snap.workspaces[0];
         let mut feed = ChatFeed::for_agent(row.agents[0].id);
         feed.refresh(row);

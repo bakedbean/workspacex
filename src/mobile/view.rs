@@ -67,7 +67,11 @@ pub fn draw(m: &mut Mobile, f: &mut Frame, cx: &Ctx<'_>) {
 
 fn draw_header(m: &mut Mobile, f: &mut Frame, area: Rect, cx: &Ctx<'_>, title: &str, back: bool) {
     let style = cx.theme.header_style().add_modifier(Modifier::REVERSED);
-    let warn = (!m.snap.dashboard_running).then_some(" no dashboard ");
+    let warn = match m.snap.dashboard {
+        crate::app::ipc::DashboardCaps::None => Some(" no dashboard "),
+        crate::app::ipc::DashboardCaps::Outdated => Some(" old dashboard "),
+        crate::app::ipc::DashboardCaps::Delivery => None,
+    };
     let lead = if back { "‹ " } else { " " };
     let room = (area.width as usize).saturating_sub(lead.len() + warn.map_or(0, str::len));
     let mut spans = vec![Span::styled(
@@ -825,7 +829,7 @@ mod tests {
                 pr: Some(("open".into(), Some(523))),
                 agents: vec![agent],
             }],
-            dashboard_running: false,
+            dashboard: crate::app::ipc::DashboardCaps::None,
         }
     }
 

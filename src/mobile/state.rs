@@ -122,7 +122,7 @@ impl Mobile {
             screen_text: None,
             new_name: String::new(),
             new_prompt: String::new(),
-            new_yolo: true,
+            new_yolo: false,
             new_field: NewField::Prompt,
             creating: false,
             toast: None,
@@ -610,7 +610,7 @@ mod tests {
                 },
             ],
             workspaces: vec![row(1, 1, "a1", 2), row(2, 1, "a2", 1), row(3, 2, "b1", 1)],
-            dashboard_running: true,
+            dashboard: crate::app::ipc::DashboardCaps::Delivery,
         }
     }
 
@@ -728,8 +728,9 @@ mod tests {
                 repo: "alpha".into(),
                 name: Some("fix-it".into()),
                 prompt: "fix it".into(),
-                yolo: false,
-            }
+                yolo: true,
+            },
+            "yolo starts off; space at the yolo field turns it on"
         );
     }
 

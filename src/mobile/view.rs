@@ -335,26 +335,28 @@ fn draw_workspaces(
             list,
         );
     }
+    // Headers after the first get a blank row above; workspaces under one are indented.
+    let header = |e: &Entry| !matches!(e, Entry::Workspace(_));
+    let gaps: Vec<u16> = (0..entries.len())
+        .map(|i| u16::from(i > 0 && header(&entries[i])))
+        .collect();
     let heights: Vec<usize> = entries
         .iter()
-        .map(|e| {
-            if matches!(e, Entry::Workspace(_)) {
-                2
-            } else {
-                1
-            }
-        })
+        .zip(&gaps)
+        .map(|(e, g)| if header(e) { 1 } else { 2 } + *g as usize)
         .collect();
     let (first, end) = window_by(&heights, m.ws_cursor, list.height as usize);
     let width = list.width as usize;
     let mut y = list.y;
     for i in first..end {
+        let gap = if i == first { 0 } else { gaps[i] };
         let rect = Rect {
-            y,
-            height: heights[i] as u16,
+            y: y + gap,
+            height: heights[i] as u16 - gaps[i],
             ..list
         };
-        y += rect.height;
+        y = rect.y + rect.height;
+        let indent = entries[..i].iter().any(header);
         let lines = match &entries[i] {
             Entry::Section {
                 section,
@@ -370,7 +372,7 @@ fn draw_workspaces(
                 rule, *expanded, *count, None, false, theme,
             )],
             Entry::Workspace(id) => match m.snap.workspace(*id) {
-                Some(w) => workspace_lines(w, width, cx),
+                Some(w) => workspace_lines(w, width, indent, cx),
                 None => continue,
             },
         };
@@ -398,8 +400,14 @@ fn draw_workspaces(
 }
 
 /// A workspace's two lines: state glyph, name and age; then its message or
-/// recap, PR and agent count.
-fn workspace_lines(w: &WorkspaceRow, width: usize, cx: &Ctx<'_>) -> Vec<Line<'static>> {
+/// recap, PR and agent count. `indent` shifts both under a group header.
+fn workspace_lines(
+    w: &WorkspaceRow,
+    width: usize,
+    indent: bool,
+    cx: &Ctx<'_>,
+) -> Vec<Line<'static>> {
+    let pre = if indent { "  " } else { "" };
     let theme = cx.theme;
     let (glyph, style, _) = state_mark(w.status.as_ref(), theme);
     let age = w
@@ -407,7 +415,7 @@ fn workspace_lines(w: &WorkspaceRow, width: usize, cx: &Ctx<'_>) -> Vec<Line<'st
         .as_ref()
         .map(|s| crate::util::time::format_age(cx.now_ms - s.reported_at))
         .unwrap_or_default();
-    let lead = format!(" {glyph} ");
+    let lead = format!("{pre} {glyph} ");
     let name = truncate(
         &w.slug,
         width.saturating_sub(display_width(&lead) + age.len() + 1),
@@ -438,7 +446,7 @@ fn workspace_lines(w: &WorkspaceRow, width: usize, cx: &Ctx<'_>) -> Vec<Line<'st
         detail.push(format!("{} agents", w.agents.len()));
     }
     let l2 = Line::styled(
-        truncate(&format!("   {}", detail.join(" · ")), width),
+        truncate(&format!("{pre}   {}", detail.join(" · ")), width),
         theme.dim_style(),
     );
     vec![l1, l2]
@@ -1084,6 +1092,18 @@ mod tests {
                 .iter()
                 .any(|(r, h)| *h == Hit::Row(2) && r.height == 1)
         );
+    }
+
+    #[test]
+    fn groups_are_spaced_and_their_workspaces_indented() {
+        let mut m = Mobile::new(with_merged(false));
+        m.screen = Screen::Workspaces(RepoId(1));
+        let out = render(&mut m, 40, 12);
+        let lines: Vec<&str> = out.lines().collect();
+        let group = lines.iter().position(|l| l.contains("merged")).unwrap();
+        assert!(lines[group - 1].trim().is_empty(), "{out}");
+        let row = lines.iter().position(|l| l.contains("No PR")).unwrap() + 1;
+        assert!(lines[row].starts_with("   "), "{out}");
     }
 
     #[test]

@@ -19,6 +19,45 @@ pub struct AgentMessage {
     pub delivered_at: Option<i64>,
     /// Set when the message was retired WITHOUT reaching the agent.
     pub drop_reason: Option<String>,
+    /// How the dashboard injects it.
+    pub delivery: Delivery,
+}
+
+/// How a queued message reaches the agent's terminal.
+#[derive(Debug, Clone, Copy, PartialEq, Eq, Default)]
+pub enum Delivery {
+    /// Peer mail: wrapped in the `[message #N …]` banner, then submitted.
+    #[default]
+    Mail,
+    /// Text a person typed (from `wsx mobile`): submitted as is, no banner,
+    /// so it reads to the agent like a prompt typed at its own composer.
+    Verbatim,
+    /// Raw keystrokes (a digit, Esc, an arrow) written straight to the
+    /// terminal with no submitting Enter, to answer a menu or permission
+    /// prompt. Never starts an agent: with no live session it is dropped.
+    Keys,
+}
+
+impl Delivery {
+    /// The `agent_messages.delivery` column value. `None` for mail, which is
+    /// what every row written before the column existed reads as.
+    pub fn store_value(self) -> Option<&'static str> {
+        match self {
+            Delivery::Mail => None,
+            Delivery::Verbatim => Some("verbatim"),
+            Delivery::Keys => Some("keys"),
+        }
+    }
+
+    /// Inverse of [`store_value`](Self::store_value). An unknown value (a
+    /// newer wsx's) reads as mail, the one shape every agent can take.
+    pub fn from_stored(s: Option<&str>) -> Self {
+        match s {
+            Some("verbatim") => Delivery::Verbatim,
+            Some("keys") => Delivery::Keys,
+            _ => Delivery::Mail,
+        }
+    }
 }
 
 impl AgentMessage {
@@ -42,8 +81,8 @@ pub enum MessageScope {
     Workspace(WorkspaceId),
 }
 
-const MESSAGE_COLUMNS: &str =
-    "id, workspace_id, target_agent_id, from_agent_id, body, created_at, delivered_at, drop_reason";
+const MESSAGE_COLUMNS: &str = "id, workspace_id, target_agent_id, from_agent_id, body, created_at, \
+     delivered_at, drop_reason, delivery";
 
 fn row_to_message(r: &rusqlite::Row) -> rusqlite::Result<AgentMessage> {
     Ok(AgentMessage {
@@ -55,6 +94,7 @@ fn row_to_message(r: &rusqlite::Row) -> rusqlite::Result<AgentMessage> {
         created_at: r.get(5)?,
         delivered_at: r.get(6)?,
         drop_reason: r.get(7)?,
+        delivery: Delivery::from_stored(r.get::<_, Option<String>>(8)?.as_deref()),
     })
 }
 
@@ -66,11 +106,31 @@ impl Store {
         from: Option<AgentInstanceId>,
         body: &str,
     ) -> Result<i64> {
+        self.enqueue_message_as(workspace_id, target, from, body, Delivery::Mail)
+    }
+
+    /// [`enqueue_message`](Self::enqueue_message) with an explicit delivery.
+    pub fn enqueue_message_as(
+        &self,
+        workspace_id: WorkspaceId,
+        target: AgentInstanceId,
+        from: Option<AgentInstanceId>,
+        body: &str,
+        delivery: Delivery,
+    ) -> Result<i64> {
         let conn = self.conn();
         conn.execute(
-            "INSERT INTO agent_messages (workspace_id, target_agent_id, from_agent_id, body, created_at)
-             VALUES (?1, ?2, ?3, ?4, ?5)",
-            rusqlite::params![workspace_id.0, target.0, from.map(|f| f.0), body, now_ms()],
+            "INSERT INTO agent_messages
+                 (workspace_id, target_agent_id, from_agent_id, body, created_at, delivery)
+             VALUES (?1, ?2, ?3, ?4, ?5, ?6)",
+            rusqlite::params![
+                workspace_id.0,
+                target.0,
+                from.map(|f| f.0),
+                body,
+                now_ms(),
+                delivery.store_value()
+            ],
         )?;
         Ok(conn.last_insert_rowid())
     }
@@ -210,6 +270,25 @@ mod tests {
         store.add_primary_agent(ws, AgentKind::Claude, 1).unwrap();
         let target = store.add_workspace_agent(ws, AgentKind::Codex).unwrap();
         (ws, target.id)
+    }
+
+    #[test]
+    fn delivery_round_trips_and_defaults_to_mail() {
+        let store = Store::open_in_memory().unwrap();
+        let (ws, target) = seed(&store);
+        let mail = store.enqueue_message(ws, target, None, "m").unwrap();
+        let typed = store
+            .enqueue_message_as(ws, target, None, "t", Delivery::Verbatim)
+            .unwrap();
+        let keys = store
+            .enqueue_message_as(ws, target, None, "\x1b", Delivery::Keys)
+            .unwrap();
+        let get = |id| store.message_by_id(id).unwrap().unwrap().delivery;
+        assert_eq!(get(mail), Delivery::Mail);
+        assert_eq!(get(typed), Delivery::Verbatim);
+        assert_eq!(get(keys), Delivery::Keys);
+        // A value from a newer wsx falls back to the banner-wrapped shape.
+        assert_eq!(Delivery::from_stored(Some("future")), Delivery::Mail);
     }
 
     #[test]

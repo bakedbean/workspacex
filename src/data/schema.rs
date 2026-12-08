@@ -18,7 +18,7 @@ use crate::error::Result;
 
 /// The `user_version` the last step of `migrate()` sets. Bump it with each
 /// new step.
-pub(crate) const SCHEMA_VERSION: i64 = 36;
+pub(crate) const SCHEMA_VERSION: i64 = 37;
 
 impl Store {
     pub(crate) fn migrate(&self) -> Result<()> {
@@ -304,6 +304,14 @@ impl Store {
             self.add_column_if_missing("series_parts", "base_sha", "base_sha TEXT")?;
             self.conn().execute("PRAGMA user_version = 36", [])?;
         }
+        if v < 37 {
+            // How the dashboard injects a queued message: NULL is peer mail
+            // (wrapped in the `[message #N …]` banner), `verbatim` is text a
+            // person typed (`wsx mobile`), `keys` is raw keystrokes written
+            // without a submitting Enter. See `data::messages::Delivery`.
+            self.add_column_if_missing("agent_messages", "delivery", "delivery TEXT")?;
+            self.conn().execute("PRAGMA user_version = 37", [])?;
+        }
         debug_assert_eq!(
             self.conn()
                 .query_row("PRAGMA user_version", [], |r| r.get::<_, i64>(0))?,
@@ -515,7 +523,8 @@ CREATE TABLE IF NOT EXISTS agent_messages (
     body            TEXT NOT NULL,
     created_at      INTEGER NOT NULL,
     delivered_at    INTEGER,
-    drop_reason     TEXT
+    drop_reason     TEXT,
+    delivery        TEXT
 );
 CREATE INDEX IF NOT EXISTS idx_agent_messages_undelivered
     ON agent_messages(workspace_id) WHERE delivered_at IS NULL;

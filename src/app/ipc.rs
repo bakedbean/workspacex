@@ -4,7 +4,7 @@
 
 use std::path::PathBuf;
 
-use tokio::io::AsyncBufReadExt;
+use tokio::io::{AsyncBufReadExt, AsyncWriteExt};
 
 use crate::app::SharedApp;
 
@@ -56,6 +56,73 @@ pub fn any_live_tui() -> bool {
         .any(|(path, _pid)| std::os::unix::net::UnixStream::connect(path).is_ok())
 }
 
+/// The `caps` query: a dashboard answers with this line, naming what it
+/// supports. A dashboard older than the query says nothing.
+///
+/// - `delivery`: honours `agent_messages.delivery` (verbatim text, raw keys).
+pub const CAPS_REPLY: &str = "caps delivery";
+
+/// What the live dashboards here can do, from the `caps` query.
+#[derive(Debug, Clone, Copy, PartialEq, Eq, Default)]
+pub enum DashboardCaps {
+    /// No dashboard is running.
+    #[default]
+    None,
+    /// Every running dashboard delivers verbatim text and raw keys.
+    Delivery,
+    /// At least one running dashboard predates `delivery`: it would wrap a
+    /// keystroke in the peer-mail banner and submit it as text.
+    Outdated,
+}
+
+/// Ask one dashboard's socket for its caps line; `None` when it doesn't
+/// answer within `timeout` (an older dashboard ignores the query).
+fn query_caps(path: &std::path::Path, timeout: std::time::Duration) -> Option<String> {
+    use std::io::{BufRead, Write};
+    let mut stream = std::os::unix::net::UnixStream::connect(path).ok()?;
+    stream.set_read_timeout(Some(timeout)).ok()?;
+    stream.write_all(b"caps\n").ok()?;
+    let mut line = String::new();
+    std::io::BufReader::new(stream).read_line(&mut line).ok()?;
+    Some(line.trim().to_string()).filter(|l| !l.is_empty())
+}
+
+/// Probe every live dashboard. `cache` maps a pid to whether it supports
+/// `delivery`, so a dashboard that ignores the query costs its timeout once,
+/// not on every call.
+pub fn dashboard_caps(cache: &mut std::collections::HashMap<u32, bool>) -> DashboardCaps {
+    let mut any = false;
+    let mut outdated = false;
+    let mut live = std::collections::HashSet::new();
+    for (path, pid) in live_socket_candidates() {
+        let supported = match cache.get(&pid) {
+            Some(s) => *s,
+            None => {
+                if std::os::unix::net::UnixStream::connect(&path).is_err() {
+                    continue; // stale socket file
+                }
+                let s = query_caps(&path, std::time::Duration::from_millis(400))
+                    .is_some_and(|l| l.split_whitespace().any(|c| c == "delivery"));
+                cache.insert(pid, s);
+                s
+            }
+        };
+        // A cached pid whose socket went stale is no longer running.
+        if std::os::unix::net::UnixStream::connect(&path).is_err() {
+            continue;
+        }
+        live.insert(pid);
+        any = true;
+        outdated |= !supported;
+    }
+    cache.retain(|pid, _| live.contains(pid));
+    match (any, outdated) {
+        (false, _) => DashboardCaps::None,
+        (true, true) => DashboardCaps::Outdated,
+        (true, false) => DashboardCaps::Delivery,
+    }
+}
+
 /// Wire protocol: `select <repo...> <slug>` — repo names may contain spaces,
 /// slugs never do, so the last token is the slug.
 pub fn parse_line(line: &str) -> Option<(String, String)> {
@@ -104,8 +171,13 @@ pub async fn listen(app: SharedApp, path: PathBuf) {
         };
         let app = app.clone();
         tokio::spawn(async move {
-            let mut lines = tokio::io::BufReader::new(stream).lines();
+            let (read, mut write) = stream.into_split();
+            let mut lines = tokio::io::BufReader::new(read).lines();
             while let Ok(Some(line)) = lines.next_line().await {
+                if line.trim() == "caps" {
+                    let _ = write.write_all(format!("{CAPS_REPLY}\n").as_bytes()).await;
+                    continue;
+                }
                 let ok = handle_line(&app, &line).await;
                 tracing::debug!("waybar ipc: {line:?} -> {ok}");
             }
@@ -130,6 +202,35 @@ mod ipc_tests {
         assert_eq!(parse_line("select onlyslug"), None);
         assert_eq!(parse_line("nonsense alpha one"), None);
         assert_eq!(parse_line(""), None);
+    }
+
+    #[test]
+    fn dashboard_caps_tells_current_from_outdated_dashboards() {
+        use std::io::{BufRead, Write};
+        let dir = tempfile::tempdir().unwrap();
+        let mut guard = crate::test_support::EnvGuard::new();
+        guard.set("XDG_RUNTIME_DIR", dir.path());
+        std::fs::create_dir_all(socket_dir()).unwrap();
+        let mut cache = std::collections::HashMap::new();
+        assert_eq!(dashboard_caps(&mut cache), DashboardCaps::None);
+
+        // A current dashboard answers the query.
+        let current = std::os::unix::net::UnixListener::bind(socket_path_for(1)).unwrap();
+        std::thread::spawn(move || {
+            for stream in current.incoming().flatten() {
+                let mut line = String::new();
+                let mut r = std::io::BufReader::new(stream.try_clone().unwrap());
+                if r.read_line(&mut line).is_ok() && line.trim() == "caps" {
+                    let _ = (&stream).write_all(format!("{CAPS_REPLY}\n").as_bytes());
+                }
+            }
+        });
+        assert_eq!(dashboard_caps(&mut cache), DashboardCaps::Delivery);
+
+        // An older one accepts the connection and says nothing.
+        let _old = std::os::unix::net::UnixListener::bind(socket_path_for(2)).unwrap();
+        assert_eq!(dashboard_caps(&mut cache), DashboardCaps::Outdated);
+        assert_eq!(cache.get(&2), Some(&false), "remembered, not re-probed");
     }
 
     #[test]

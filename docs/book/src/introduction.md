@@ -22,6 +22,7 @@ working together in one workspace.
 - **Editor-hosted agents**: give an agent in your editor the workspace's context with `wsx context`. See [Editor-hosted agents](integrations/editor-agent-context.md).
 - **Related repos**: let agents read sibling repos without editing them. See [Related repos](integrations/related-repos.md).
 - **Remote and shared workspaces**: attach over ssh, or run agents in tmux on this or another host. See [Remote access](integrations/remote-access.md) and [Shared workspaces](integrations/shared-workspaces.md).
+- **Phone view**: `wsx mobile` shows repos, workspaces and agent chats at phone width over ssh, and sends prompts and prompt answers. See [Remote access](integrations/remote-access.md#wsx-mobile).
 - **Desktop widgets**: a waybar module, a KDE Plasma applet, and a macOS menubar plugin. See [Desktop widgets](integrations/desktop-widgets.md).
 - **Less setup per workspace**: auto-rename branches from your first prompt, and run per-repo setup and archive scripts. See [Auto-rename](configuration/auto-rename.md) and [Setup and archive scripts](configuration/setup-scripts.md).
 

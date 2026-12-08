@@ -51,6 +51,8 @@ pub enum CliAction {
     },
     Help(HelpTopic),
     Version,
+    /// `wsx mobile`: the phone-sized repo/workspace/chat view.
+    Mobile,
     RepoAdd {
         path: PathBuf,
         name: String,

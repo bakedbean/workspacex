@@ -60,6 +60,14 @@ wsx theme init
 
 Writes the bundled default `theme.toml` to that path. It refuses to overwrite an existing file.
 
+## wsx mobile
+
+```
+wsx mobile
+```
+
+Opens a phone-sized view of this host's repos, workspaces and agent chats, for use over `ssh -t` from a mobile terminal. It runs alongside the dashboard, and what you send goes through the message queue the dashboard delivers. See [Remote access](../integrations/remote-access.md#wsx-mobile).
+
 ## wsx remote
 
 ```

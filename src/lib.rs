@@ -8,6 +8,7 @@ pub mod data;
 pub mod desktop;
 pub mod error;
 pub mod git;
+pub mod mobile;
 pub mod pty;
 #[doc(hidden)]
 pub mod test_support;

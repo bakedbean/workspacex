@@ -28,6 +28,7 @@ pub async fn run_cli(action: CliAction, dirs: &Dirs) -> Result<()> {
             println!("wsx {}", env!("CARGO_PKG_VERSION"));
             return Ok(());
         }
+        CliAction::Mobile => return crate::mobile::run(dirs).await,
         _ => {}
     }
     if matches!(action, CliAction::SetupInstallSkill) {
@@ -1521,7 +1522,7 @@ pub async fn run_cli(action: CliAction, dirs: &Dirs) -> Result<()> {
         | CliAction::SetupMenubar => {
             unreachable!("handled before store open")
         }
-        CliAction::Help(_) | CliAction::Version => {
+        CliAction::Help(_) | CliAction::Version | CliAction::Mobile => {
             unreachable!("handled before store open")
         }
     }

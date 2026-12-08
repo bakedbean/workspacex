@@ -167,6 +167,13 @@ pub fn parse_args(args: Vec<String>) -> Result<CliAction> {
         "waybar" => parse_waybar(&mut it).map_err(|e| tag_group(e, group)),
         "desktop" => parse_desktop(&mut it).map_err(|e| tag_group(e, group)),
         "menubar" => parse_menubar(&mut it).map_err(|e| tag_group(e, group)),
+        "mobile" => match it.next() {
+            None => Ok(CliAction::Mobile),
+            Some(other) => Err(Error::Usage {
+                group: Some("mobile"),
+                msg: format!("unexpected argument: {other} (usage: wsx mobile)"),
+            }),
+        },
         other => Err(Error::Usage {
             group: None,
             msg: format!("unknown command: {other}"),

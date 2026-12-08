@@ -36,6 +36,7 @@ wsx sets `$WSX_WORKSPACE_ID` and `$WSX_AGENT_INSTANCE_ID` in every agent session
 | `wsx context` | Print a context digest for editor-hosted agents | [wsx status, recap, context](status-recap-context.md) |
 | `wsx config` | Get and set global settings | [Other commands](other.md#wsx-config-get) |
 | `wsx theme` | Validate and scaffold the bar theme file | [Other commands](other.md#wsx-theme-check) |
+| `wsx mobile` | Phone-sized repo, workspace and chat view for use over ssh | [Other commands](other.md#wsx-mobile) |
 | `wsx remote` | Run saved remote shortcuts | [Other commands](other.md#wsx-remote) |
 | `wsx shared` | List tmux-shared workspaces | [Other commands](other.md#wsx-shared-list) |
 | `wsx setup` | Install the agent skills and desktop widgets | [Other commands](other.md#wsx-setup-install-skill) |

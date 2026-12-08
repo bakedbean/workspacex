@@ -13,6 +13,7 @@ Terminal UI for managing Claude Code, Pi, Hermes, Codex, oh-my-pi, or Antigravit
 - **Multi-agent workspaces**: several agents in one worktree that message each other through the `wsx` CLI.
 - **Attention alerts and recaps**: see which sessions need you, and what each one is for and doing.
 - **Shared and remote workspaces**: run agents in tmux, on this machine or another host, and attach over ssh.
+- **Phone view**: `wsx mobile` lists repos, workspaces and agent chats at phone width over ssh, so you can read and answer agents from a mobile terminal.
 - **Desktop widgets**: a [waybar module, KDE Plasma applet, and macOS menubar plugin](https://bakedbean.github.io/workspacex/docs/integrations/desktop-widgets.html).
 - **Pinned commands, prompt tags, a configurable detail bar, and themes.**
 

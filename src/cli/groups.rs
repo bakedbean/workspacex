@@ -26,6 +26,12 @@ pub static GROUPS: &[GroupInfo] = &[
         commands: &[],
     },
     GroupInfo {
+        name: "mobile",
+        blurb: "Phone-sized view for driving wsx over ssh: repos, workspaces, agent chat",
+        usage: Some("wsx mobile"),
+        commands: &[],
+    },
+    GroupInfo {
         name: "workspace",
         blurb: "Create, list, rename, and archive workspaces",
         usage: None,

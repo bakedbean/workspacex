@@ -2592,6 +2592,7 @@ fn registry_matches_dispatched_groups() {
     // help entry must be a real group. Update BOTH when adding a command group.
     let dispatched = [
         "new",
+        "mobile",
         "workspace",
         "agent",
         "repo",

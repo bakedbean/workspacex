@@ -103,3 +103,23 @@ apart inside the bar. Telling the bar apart from the list is secondary.
   `aligned_separators_cross_between_rows`) and the column-resize tests'
   expected rects to match the box geometry.
 - Updating demo stills if any capture the detail bar.
+
+## Addendum: brighter borders, boxed reply, `bottom_rule` retired
+
+Follow-up after review in PR #526, at the user's request:
+
+- **Border colour:** box borders use `theme.dim_style()`, the colour of the old
+  rule under the reply row, not `rule_style()`. Focused boxes stay `theme.code`.
+- **Reply box:** the workspace bar's chip row (when present) and reply row sit
+  in their own rounded box under the module boxes. It has no title. Its border
+  is `theme.code` while the reply is focused, and `dim` otherwise. The repo
+  focus view's reply-only strip is the same box, holding just the reply row.
+- **`bottom_rule` retired:** the field is dropped from `DetailBarConfig`. Old
+  JSON that sets it still loads (unknown fields are ignored on read and kept on
+  save), and the setting does nothing. Bottom borders separate every bar from
+  the footer, including the repo header bar, which loses its bottom rule.
+- **Height:** `chrome_rows()` is the header plus the reply box (1 + 3 = 4), or
+  just the header (1) without a reply row. The body is 3 lines per boxed row,
+  so `rows_floor = chrome_rows() + 3n` and `minimum_height` is at least
+  `chrome_rows() + 3`. A workspace bar with no modules is the header plus the
+  reply box; it no longer has two empty rules.

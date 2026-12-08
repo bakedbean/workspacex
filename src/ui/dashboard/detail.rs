@@ -678,7 +678,7 @@ fn render_container(
     let border_style = if focus.is_some() {
         Style::default().fg(theme.code)
     } else {
-        theme.rule_style()
+        theme.dim_style()
     };
     let heading = |id: &str| -> Vec<Span<'static>> {
         let mut spans = vec![Span::styled("─ ", border_style)];
@@ -2804,7 +2804,7 @@ mod tests {
         assert_eq!(buf[(0, 0)].fg, theme.code);
         assert_eq!(buf[(3, 0)].fg, theme.code, "focused title");
         let (buf, theme) = draw_container(30, 5, &["processes"], 0, None);
-        assert_eq!(buf[(0, 0)].fg, theme.rule);
+        assert_eq!(buf[(0, 0)].fg, theme.dim, "same tone as the reply box");
         assert_eq!(buf[(3, 0)].fg, theme.header_fg);
     }
 

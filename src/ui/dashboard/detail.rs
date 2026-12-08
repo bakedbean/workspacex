@@ -136,11 +136,8 @@ pub fn render(
     let chip_present = (!inputs.pinned.is_empty() && !pins_in_reply)
         || specs.places_module(&specs.dashboard_detail);
     let has_body = inputs.config.has_body();
-    // The body region holds the top horizontal rule, container content,
-    // and bottom horizontal rule as a single 3+ row strip — so that
-    // vertical separators between containers run uninterrupted across
-    // all three rows. When `!has_body` it collapses to just the two
-    // rule rows (no content between).
+    // The body region needs 3+ rows: one boxed row (border, content,
+    // border). When `!has_body` it collapses to two plain rules.
     let body_region_rows: u16 = if has_body { 3 } else { 2 };
     let bottom_rule = inputs.config.bottom_rule;
     let min_rows: u16 = 1 // header
@@ -514,9 +511,9 @@ struct BodyInputs<'a> {
     subject: Subject<'a>,
 }
 
-/// What [`render_body_region`] drew: each container's content rect by
-/// slot (`None` for one not drawn), and per row the full column rects
-/// of rows with two or more containers side by side.
+/// What [`render_body_region`] drew: each container's box rect by slot
+/// (`None` for one not drawn), and per row the box rects of rows with two
+/// or more containers side by side.
 type BodyRects = (Vec<Option<Rect>>, Vec<Vec<Rect>>);
 
 fn render_body_region(

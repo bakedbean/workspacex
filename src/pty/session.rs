@@ -345,6 +345,25 @@ impl Session {
         await_ack(ack_rx, WRITE_ACK_TIMEOUT_MS).await
     }
 
+    /// Write raw keystrokes (a digit, Esc, an arrow) to the agent's terminal
+    /// right away: no readiness wait, no bracketed paste, no submitting CR.
+    /// This is how a remote answers a menu or permission prompt, which is
+    /// exactly when `wait_until_settled` would refuse (codex hides its cursor
+    /// at a dialog). Returns whether the write reached the PTY.
+    pub async fn send_keys(&self, bytes: &[u8]) -> bool {
+        self.scroll_to_live();
+        let (ack_tx, ack_rx) = tokio::sync::oneshot::channel();
+        if self
+            .writer
+            .send(WriteReq::Acked(bytes.to_vec(), ack_tx))
+            .await
+            .is_err()
+        {
+            return false;
+        }
+        await_ack(ack_rx, WRITE_ACK_TIMEOUT_MS).await
+    }
+
     /// Encode a wheel event for the inner program when it has mouse reporting
     /// enabled. Returns `None` when mouse mode is off, in which case the caller
     /// should fall back to wsx's own scrollback. `col`/`row` are 1-based cell

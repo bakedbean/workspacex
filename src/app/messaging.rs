@@ -65,8 +65,36 @@ pub fn workspace_ref(store: &Store, ws: crate::data::store::WorkspaceId) -> Opti
     Some(format!("{}/{}", repo.name, w.name))
 }
 
+/// What one queued message becomes in the target's terminal.
+#[derive(Debug, Clone, PartialEq, Eq)]
+pub(crate) enum Injection {
+    /// Typed (or pasted) and submitted with Enter, once the agent is ready.
+    Submit(String),
+    /// Written as is, at once, with no Enter.
+    Keys(Vec<u8>),
+}
+
+/// How `m` is injected, per its [`Delivery`](crate::data::messages::Delivery):
+/// peer mail gets the banner, a person's text goes in verbatim, keystrokes
+/// go in raw.
+pub(crate) fn injection_for(store: &Store, m: &AgentMessage) -> Injection {
+    use crate::data::messages::Delivery;
+    match m.delivery {
+        Delivery::Mail => {
+            let from = sender_label(store, m);
+            Injection::Submit(delivery_banner(m.id, from.as_deref(), &m.body))
+        }
+        Delivery::Verbatim => Injection::Submit(m.body.clone()),
+        Delivery::Keys => Injection::Keys(m.body.as_bytes().to_vec()),
+    }
+}
+
 /// `drop_reason` for a message whose target agent's binary is not installed.
 pub(crate) const DROP_AGENT_MISSING: &str = "target agent's binary is not installed";
+
+/// `drop_reason` for keystrokes sent to an agent with no live session:
+/// starting one just to press a key at its fresh prompt would do harm.
+pub(crate) const DROP_KEYS_NOT_RUNNING: &str = "target agent is not running";
 
 /// `drop_reason` for a message whose target workspace has no worktree to
 /// start the agent in.
@@ -369,13 +397,29 @@ impl crate::app::App {
             }
         }
 
-        for (target, msgs) in groups {
+        for (target, mut msgs) in groups {
             // One injection worker per target. Messages that arrive while a
             // worker is mid-flight wait for it to finish rather than racing it
             // through the same PTY — checked before `ensure_instance_session`
             // so a busy target costs nothing.
             if target_in_flight(&self.delivering, target) {
                 continue;
+            }
+            // Keystrokes answer whatever the live agent is showing. With no
+            // session there is nothing to answer, and cold-starting the agent
+            // would only land the key on its fresh prompt: retire them.
+            if self.session_for(target).is_none() {
+                msgs.retain(|m| {
+                    if m.delivery == crate::data::messages::Delivery::Keys {
+                        self.drop_message(m.id, DROP_KEYS_NOT_RUNNING, now_ms);
+                        false
+                    } else {
+                        true
+                    }
+                });
+                if msgs.is_empty() {
+                    continue;
+                }
             }
             // Resolve the target session ONCE per target. Quiet
             // (surface_missing=false) so a missing binary doesn't pop a modal
@@ -437,12 +481,9 @@ impl crate::app::App {
             // SEQUENTIALLY in a single detached task so two messages to the
             // same target can't interleave in the PTY. Order is preserved
             // (id order).
-            let items: Vec<(i64, String)> = msgs
+            let items: Vec<(i64, Injection)> = msgs
                 .iter()
-                .map(|m| {
-                    let from = sender_label(&self.store, m);
-                    (m.id, delivery_banner(m.id, from.as_deref(), &m.body))
-                })
+                .map(|m| (m.id, injection_for(&self.store, m)))
                 .collect();
             for m in &msgs {
                 self.delivering.insert(m.id, target);
@@ -451,7 +492,7 @@ impl crate::app::App {
             let outcomes = self.delivery_outcomes.clone();
             tokio::spawn(async move {
                 let mut failed = false;
-                for (id, banner) in items {
+                for (id, injection) in items {
                     // Once one injection fails, abandon the rest of this
                     // target's batch rather than writing them out of order:
                     // report them unwritten AND unattempted so they are
@@ -461,9 +502,17 @@ impl crate::app::App {
                     let (written, attempted) = if failed {
                         (false, false)
                     } else {
-                        let ok = sess
-                            .send_text_when_settled(&banner, DELIVERY_QUIET_MS, DELIVERY_TIMEOUT_MS)
-                            .await;
+                        let ok = match &injection {
+                            Injection::Submit(text) => {
+                                sess.send_text_when_settled(
+                                    text,
+                                    DELIVERY_QUIET_MS,
+                                    DELIVERY_TIMEOUT_MS,
+                                )
+                                .await
+                            }
+                            Injection::Keys(bytes) => sess.send_keys(bytes).await,
+                        };
                         (ok, true)
                     };
                     failed |= !written;
@@ -547,6 +596,51 @@ mod tests {
             !app.delivering.contains_key(&ids[0]),
             "no longer in flight, so the next drain can retry it"
         );
+    }
+
+    #[test]
+    fn injection_follows_the_messages_delivery() {
+        use crate::data::messages::Delivery;
+        let (app, _) = app_with_queued_messages(0);
+        let ws = app.store.all_workspaces().unwrap()[0].id;
+        let target = app.store.primary_instance_id(ws).unwrap().unwrap();
+        let get = |body: &str, d: Delivery| {
+            let id = app
+                .store
+                .enqueue_message_as(ws, target, None, body, d)
+                .unwrap();
+            let m = app.store.message_by_id(id).unwrap().unwrap();
+            (id, injection_for(&app.store, &m))
+        };
+        let (id, mail) = get("hi", Delivery::Mail);
+        assert_eq!(mail, Injection::Submit(format!("[message #{id}]\nhi")));
+        assert_eq!(
+            get("fix it", Delivery::Verbatim).1,
+            Injection::Submit("fix it".into()),
+            "a person's text goes in without the peer-mail banner"
+        );
+        assert_eq!(
+            get("\x1b[B", Delivery::Keys).1,
+            Injection::Keys(b"\x1b[B".to_vec())
+        );
+    }
+
+    #[test]
+    fn keys_for_an_agent_with_no_session_are_dropped_not_started() {
+        use crate::data::messages::Delivery;
+        let (mut app, _) = app_with_queued_messages(0);
+        let ws = app.store.all_workspaces().unwrap()[0].id;
+        let target = app.store.primary_instance_id(ws).unwrap().unwrap();
+        let id = app
+            .store
+            .enqueue_message_as(ws, target, None, "1", Delivery::Keys)
+            .unwrap();
+
+        app.drain_agent_messages();
+
+        let m = app.store.message_by_id(id).unwrap().unwrap();
+        assert_eq!(m.drop_reason.as_deref(), Some(DROP_KEYS_NOT_RUNNING));
+        assert!(app.session_for(target).is_none(), "no agent was started");
     }
 
     #[test]

@@ -440,6 +440,7 @@ mod tests {
             created_at: 0,
             delivered_at: None,
             drop_reason: None,
+            delivery: Default::default(),
         };
         assert_eq!(delivery_state(&m, false), "queued");
         m.delivered_at = Some(1_000);

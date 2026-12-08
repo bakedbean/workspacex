@@ -231,9 +231,8 @@ impl StoredHideFacts {
 pub fn stored_facts(
     store: &crate::data::store::Store,
     now_ms: i64,
-) -> crate::error::Result<
-    std::collections::HashMap<crate::data::store::WorkspaceId, StoredHideFacts>,
-> {
+) -> crate::error::Result<std::collections::HashMap<crate::data::store::WorkspaceId, StoredHideFacts>>
+{
     let in_progress = store.workspace_hide_in_progress()?;
     let recent_ms = NO_PR_RECENT_DAYS as i64 * 86_400_000;
     let mut out = std::collections::HashMap::new();

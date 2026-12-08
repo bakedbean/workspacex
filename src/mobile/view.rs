@@ -860,8 +860,11 @@ mod tests {
                 recap: None,
                 pr: Some(("open".into(), Some(523))),
                 agents: vec![agent],
+                lifecycle: None,
+                hidden: None,
             }],
             dashboard: crate::app::ipc::DashboardCaps::None,
+            group_by_pr: true,
         }
     }
 

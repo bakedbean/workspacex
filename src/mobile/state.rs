@@ -588,6 +588,8 @@ mod tests {
             agents: (0..agents)
                 .map(|i| agent(id, id * 10 + i as i64, i == 0))
                 .collect(),
+            lifecycle: None,
+            hidden: None,
         }
     }
 
@@ -611,6 +613,7 @@ mod tests {
             ],
             workspaces: vec![row(1, 1, "a1", 2), row(2, 1, "a2", 1), row(3, 2, "b1", 1)],
             dashboard: crate::app::ipc::DashboardCaps::Delivery,
+            group_by_pr: true,
         }
     }
 

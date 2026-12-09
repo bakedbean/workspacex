@@ -9,16 +9,19 @@ use crate::data::store::{ReportedState, ReportedStatus};
 use crate::ui::text::{display_width, truncate};
 use crate::ui::theme::Theme;
 use ratatui::Frame;
+use ratatui::buffer::Buffer;
 use ratatui::layout::Rect;
 use ratatui::style::{Modifier, Style};
 use ratatui::text::{Line, Span};
-use ratatui::widgets::Paragraph;
+use ratatui::widgets::{Paragraph, Widget};
 
 /// Everything the view needs besides the state.
 pub struct Ctx<'a> {
     pub theme: &'a Theme,
     pub host: &'a str,
     pub now_ms: i64,
+    /// The detail modules a workspace page draws under its rows.
+    pub registry: &'a crate::ui::detail_modules::Registry,
 }
 
 pub fn draw(m: &mut Mobile, f: &mut Frame, cx: &Ctx<'_>) {
@@ -111,26 +114,6 @@ fn window(len: usize, cursor: usize, height: usize, rows_each: usize) -> (usize,
     let fit = (height / rows_each).max(1);
     let first = cursor.saturating_sub(fit - 1).min(len.saturating_sub(fit));
     (first, (first + fit).min(len))
-}
-
-/// Entries from `first` to `end` whose `heights` fit in `height`, keeping
-/// `cursor` on screen and filling upward from it first, as `window` does.
-fn window_by(heights: &[usize], cursor: usize, height: usize) -> (usize, usize) {
-    if heights.is_empty() {
-        return (0, 0);
-    }
-    let cursor = cursor.min(heights.len() - 1);
-    let (mut first, mut used) = (cursor, heights[cursor]);
-    while first > 0 && used + heights[first - 1] <= height {
-        first -= 1;
-        used += heights[first];
-    }
-    let mut end = cursor + 1;
-    while end < heights.len() && used + heights[end] <= height {
-        used += heights[end];
-        end += 1;
-    }
-    (first, end)
 }
 
 /// `▾ Open · 3 · ! 1 blocked` in the section's dashboard colour.
@@ -335,29 +318,54 @@ fn draw_workspaces(
             list,
         );
     }
-    // Headers after the first get a blank row above; workspaces under one are indented.
+    // The page: every row (headers after the first get a blank row above;
+    // workspaces under one are indented), then the selected workspace's
+    // detail modules. Drawn whole off screen, shown scrolled by line.
     let header = |e: &Entry| !matches!(e, Entry::Workspace(_));
     let gaps: Vec<u16> = (0..entries.len())
         .map(|i| u16::from(i > 0 && header(&entries[i])))
         .collect();
-    let heights: Vec<usize> = entries
+    let heights: Vec<u16> = entries
         .iter()
         .zip(&gaps)
-        .map(|(e, g)| if header(e) { 1 } else { 2 } + *g as usize)
+        .map(|(e, g)| if header(e) { 1 } else { 2 } + *g)
         .collect();
-    let (first, end) = window_by(&heights, m.ws_cursor, list.height as usize);
+    let detail =
+        m.selected_workspace()
+            .map(|ws| match m.detail.as_ref().filter(|d| d.id() == ws) {
+                Some(d) => d.render(cx.registry, list.width, cx.now_ms, theme),
+                None => {
+                    let mut b = Buffer::empty(Rect::new(0, 0, list.width, 1));
+                    Paragraph::new(Line::styled(" loading…", theme.dim_style()))
+                        .render(b.area, &mut b);
+                    b
+                }
+            });
+    let rows_height: u16 = heights.iter().fold(0, |a, h| a.saturating_add(*h));
+    // A blank line between the rows and the modules.
+    let detail_height = detail
+        .as_ref()
+        .filter(|b| b.area.height > 0)
+        .map_or(0, |b| b.area.height.saturating_add(1));
+    let mut page = Buffer::empty(Rect::new(
+        0,
+        0,
+        list.width,
+        rows_height.saturating_add(detail_height),
+    ));
     let width = list.width as usize;
-    let mut y = list.y;
-    for i in first..end {
-        let gap = if i == first { 0 } else { gaps[i] };
+    let mut rows: Vec<(Rect, usize)> = Vec::with_capacity(entries.len());
+    let mut y = 0u16;
+    for (i, entry) in entries.iter().enumerate() {
         let rect = Rect {
-            y: y + gap,
-            height: heights[i] as u16 - gaps[i],
-            ..list
+            x: 0,
+            y: y + gaps[i],
+            width: list.width,
+            height: heights[i] - gaps[i],
         };
         y = rect.y + rect.height;
         let indent = entries[..i].iter().any(header);
-        let lines = match &entries[i] {
+        let lines = match entry {
             Entry::Section {
                 section,
                 count,
@@ -380,8 +388,47 @@ fn draw_workspaces(
         if i == m.ws_cursor {
             p = p.style(theme.selected_bg_style());
         }
-        f.render_widget(p, rect);
-        m.hits.push((rect, Hit::Row(i)));
+        p.render(rect, &mut page);
+        rows.push((rect, i));
+    }
+    if let Some(d) = detail.filter(|_| detail_height > 0) {
+        blit(&d, 0, &mut page, rows_height + 1, d.area.height);
+    }
+
+    let view = list.height;
+    m.page_max = usize::from(page.area.height.saturating_sub(view));
+    if m.follow_cursor {
+        if let Some((r, _)) = rows.iter().find(|(_, i)| *i == m.ws_cursor) {
+            // A header right above the cursor comes into view with it.
+            let top = usize::from(r.y.saturating_sub(u16::from(
+                m.ws_cursor > 0 && header(&entries[m.ws_cursor - 1]),
+            )));
+            let bottom = usize::from(r.y + r.height);
+            if top < m.page_scroll {
+                m.page_scroll = top;
+            } else if bottom > m.page_scroll + usize::from(view) {
+                m.page_scroll = bottom - usize::from(view);
+            }
+        }
+        m.follow_cursor = false;
+    }
+    m.page_scroll = m.page_scroll.min(m.page_max);
+    let scroll = m.page_scroll as u16;
+    let shown = view.min(page.area.height.saturating_sub(scroll));
+    blit(&page, scroll, f.buffer_mut(), list.y, shown);
+    // Each row's tap target, clipped to what shows.
+    for (r, i) in rows {
+        let top = r.y.max(scroll);
+        let bottom = (r.y + r.height).min(scroll + shown);
+        if top < bottom {
+            let rect = Rect {
+                x: list.x,
+                y: list.y + top - scroll,
+                width: list.width,
+                height: bottom - top,
+            };
+            m.hits.push((rect, Hit::Row(i)));
+        }
     }
     let (t, b) = split_bottom(foot, 1);
     if let Some(l) = toast_line(m, theme) {
@@ -397,6 +444,21 @@ fn draw_workspaces(
             ("+ new".into(), Hit::NewWorkspace, false),
         ],
     );
+}
+
+/// Copy `rows` lines of `src` from line `from` into `dst` from line `to`,
+/// left-aligned at `dst`'s left edge, clipped to both.
+fn blit(src: &Buffer, from: u16, dst: &mut Buffer, to: u16, rows: u16) {
+    let width = src.area.width.min(dst.area.width);
+    for dy in 0..rows {
+        for dx in 0..width {
+            let (sx, sy) = (src.area.x + dx, src.area.y + from + dy);
+            let (tx, ty) = (dst.area.x + dx, to + dy);
+            if let (Some(cell), Some(out)) = (src.cell((sx, sy)), dst.cell_mut((tx, ty))) {
+                *out = cell.clone();
+            }
+        }
+    }
 }
 
 /// A workspace's two lines: state glyph, name and age; then its message or
@@ -965,10 +1027,13 @@ mod tests {
     fn render(m: &mut Mobile, w: u16, h: u16) -> String {
         let mut t = Terminal::new(TestBackend::new(w, h)).unwrap();
         let theme = Theme::default();
+        let mut registry = crate::ui::detail_modules::Registry::new();
+        crate::ui::detail_modules::register_builtins(&mut registry);
         let cx = Ctx {
             theme: &theme,
             host: "box",
             now_ms: 120_000,
+            registry: &registry,
         };
         t.draw(|f| draw(m, f, &cx)).unwrap();
         let buf = t.backend().buffer().clone();
@@ -1115,18 +1180,88 @@ mod tests {
         assert!(!out.contains("No workspaces"), "{out}");
     }
 
+    /// Detail data for snapshot workspace 1, from a store seeded so its
+    /// ids line up with `snap()`'s.
+    fn detail_for_one() -> crate::mobile::detail::DetailData {
+        use crate::data::store::{NewWorkspace, Store};
+        let store = Store::open_in_memory().unwrap();
+        let repo = store
+            .add_repo(std::path::Path::new("/tmp/r"), "workspacex", "x")
+            .unwrap();
+        let ws = store
+            .insert_workspace(&NewWorkspace {
+                repo_id: repo,
+                name: "mobile-remote-tui",
+                branch: "mobile-remote-tui",
+                worktree_path: std::path::Path::new("/nonexistent"),
+                yolo: false,
+                agent: crate::pty::session::AgentKind::Claude,
+                shared: false,
+            })
+            .unwrap();
+        assert_eq!(ws, WorkspaceId(1));
+        let mut reg = crate::ui::detail_modules::Registry::new();
+        crate::ui::detail_modules::register_builtins(&mut reg);
+        let facts = crate::mobile::detail::Facts::load(&store, ws, &reg, 0).unwrap();
+        crate::mobile::detail::DetailData::new(facts)
+    }
+
     #[test]
-    fn window_by_keeps_cursor_visible_with_mixed_heights() {
-        let h = [1, 2, 2, 1, 2, 2, 1];
-        assert_eq!(window_by(&h, 0, 5), (0, 3));
-        let (first, end) = window_by(&h, 5, 5);
-        assert!(first <= 5 && 5 < end, "{first}..{end}");
-        assert!(h[first..end].iter().sum::<usize>() <= 5);
-        assert_eq!(window_by(&[], 3, 5), (0, 0));
-        assert_eq!(
-            window_by(&[2], 0, 1),
-            (0, 1),
-            "an oversized row still shows"
+    fn the_selected_workspace_shows_its_modules_stacked_below_the_rows() {
+        let mut m = Mobile::new(snap());
+        m.screen = Screen::Workspaces(RepoId(1));
+        m.ws_cursor = 1;
+        let out = render(&mut m, 40, 40);
+        assert!(out.contains("loading…"), "before the first gather: {out}");
+        m.detail = Some(detail_for_one());
+        let out = render(&mut m, 40, 40);
+        let lines: Vec<&str> = out.lines().collect();
+        let row = lines
+            .iter()
+            .position(|l| l.contains("mobile-remote-tui"))
+            .unwrap();
+        let boxes: Vec<usize> = lines
+            .iter()
+            .enumerate()
+            .filter(|(_, l)| l.starts_with("╭─ "))
+            .map(|(i, _)| i)
+            .collect();
+        assert!(boxes.len() >= 2, "one box per container: {out}");
+        assert!(boxes[0] > row + 1, "below the rows: {out}");
+        assert!(
+            lines
+                .iter()
+                .all(|l| !l.contains("╮ ╭") && !l.contains("│ │")),
+            "never side by side: {out}"
+        );
+    }
+
+    #[test]
+    fn the_page_scrolls_by_line_and_taps_follow_what_shows() {
+        let mut m = Mobile::new(snap());
+        m.screen = Screen::Workspaces(RepoId(1));
+        m.ws_cursor = 1;
+        m.detail = Some(detail_for_one());
+        render(&mut m, 40, 12);
+        assert!(m.page_max > 0, "the modules run past a short screen");
+        let max = m.page_max;
+        m.page_scroll = 2;
+        let out = render(&mut m, 40, 12);
+        assert!(!out.contains("mobile-remote-tui"), "scrolled off: {out}");
+        assert!(
+            m.hits
+                .iter()
+                .all(|(r, h)| !matches!(h, Hit::Row(_)) || r.y >= 1),
+            "no tap target above the list"
+        );
+        m.page_scroll = usize::MAX;
+        render(&mut m, 40, 12);
+        assert_eq!(m.page_scroll, max, "clamped to the page");
+        m.follow_cursor = true;
+        let out = render(&mut m, 40, 12);
+        assert!(
+            out.contains("mobile-remote-tui"),
+            "back to the cursor: {out}"
         );
     }
 }

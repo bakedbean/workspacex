@@ -127,6 +127,16 @@ pub struct Mobile {
     /// Folded PR sections and opened hide-rule groups; session-only, like the dashboard's.
     pub folded_sections: HashSet<(RepoId, FocusSection)>,
     pub expanded_groups: HashSet<(RepoId, HideRule)>,
+    /// Lines a repo's workspace page is scrolled down: its rows, then the
+    /// selected workspace's detail modules.
+    pub page_scroll: usize,
+    /// The furthest `page_scroll` goes, from the last frame.
+    pub page_max: usize,
+    /// Scroll the page to the cursor's row on the next frame: set when the
+    /// cursor moves by key, cleared once the view has done it.
+    pub follow_cursor: bool,
+    /// The detail modules' data, for the workspace it was gathered for.
+    pub detail: Option<super::detail::DetailData>,
 }
 
 impl Mobile {
@@ -153,6 +163,10 @@ impl Mobile {
             hits: Vec::new(),
             folded_sections: HashSet::new(),
             expanded_groups: HashSet::new(),
+            page_scroll: 0,
+            page_max: 0,
+            follow_cursor: true,
+            detail: None,
         }
     }
 
@@ -279,6 +293,19 @@ impl Mobile {
         if let Some(c) = self.cursor_mut() {
             *c = c.saturating_add_signed(delta).min(n.saturating_sub(1));
         }
+        self.follow_cursor = true;
+    }
+
+    /// The workspace whose detail modules the workspace page shows: the
+    /// one under the cursor, when it's on a workspace row.
+    pub fn selected_workspace(&self) -> Option<WorkspaceId> {
+        let Screen::Workspaces(r) = self.screen else {
+            return None;
+        };
+        match self.entries(r).into_iter().nth(self.ws_cursor)? {
+            Entry::Workspace(ws) => Some(ws),
+            _ => None,
+        }
     }
 
     /// Open the row at `i` on the current list screen.
@@ -288,6 +315,8 @@ impl Mobile {
                 if let Some(r) = self.snap.repos.get(i).map(|r| r.id) {
                     self.repo_cursor = i;
                     self.screen = Screen::Workspaces(r);
+                    self.page_scroll = 0;
+                    self.follow_cursor = true;
                     // Land on the first workspace, not its section header.
                     self.ws_cursor = self
                         .entries(r)
@@ -325,6 +354,21 @@ impl Mobile {
             }
             _ => {}
         }
+    }
+
+    /// A tap on row `i`. On a repo's page, a workspace row not yet selected
+    /// is selected, so its detail modules show below the list; tapping it
+    /// again opens its chat. Headers fold at once; repos open.
+    fn tap_row(&mut self, i: usize) {
+        if let Screen::Workspaces(r) = self.screen {
+            let unselected_workspace =
+                i != self.ws_cursor && matches!(self.entries(r).get(i), Some(Entry::Workspace(_)));
+            if unselected_workspace {
+                self.ws_cursor = i;
+                return;
+            }
+        }
+        self.open(i);
     }
 
     /// Open the n-th workspace row (0-based), skipping headers on a repo's list.
@@ -409,6 +453,7 @@ impl Mobile {
         };
         self.keys_mode = false;
         self.show_screen = false;
+        self.follow_cursor = true;
         self.clamp_ws_cursor();
     }
 
@@ -651,7 +696,15 @@ impl Mobile {
             Screen::Chat(_) => {
                 self.scroll = self.scroll.saturating_add_signed(-delta);
             }
-            Screen::Repos | Screen::Workspaces(_) => self.move_cursor(delta.signum()),
+            Screen::Repos => self.move_cursor(delta.signum()),
+            // The page scrolls past the rows to the detail modules below.
+            Screen::Workspaces(_) => {
+                self.page_scroll = self
+                    .page_scroll
+                    .saturating_add_signed(delta)
+                    .min(self.page_max);
+                self.follow_cursor = false;
+            }
             Screen::NewWorkspace(_) => {}
         }
     }
@@ -659,7 +712,7 @@ impl Mobile {
     pub fn on_hit(&mut self, h: Hit) -> Effect {
         match h {
             Hit::Back => self.back(),
-            Hit::Row(i) => self.open(i),
+            Hit::Row(i) => self.tap_row(i),
             Hit::NewWorkspace => {
                 if let Screen::Workspaces(r) = self.screen {
                     self.start_new_workspace(r);
@@ -1013,6 +1066,7 @@ mod tests {
             ]
         );
         m.on_hit(Hit::Row(5));
+        m.on_hit(Hit::Row(5));
         assert_eq!(m.screen, Screen::Chat(WorkspaceId(4)));
     }
 
@@ -1058,10 +1112,65 @@ mod tests {
         m.on_key(key(KeyCode::Enter));
         m.on_hit(Hit::Row(4));
         m.on_hit(Hit::Row(6));
+        m.on_hit(Hit::Row(6));
         assert_eq!(m.screen, Screen::Chat(WorkspaceId(5)));
         m.expanded_groups.clear();
         m.on_key(key(KeyCode::Esc));
         assert_eq!(m.screen, Screen::Workspaces(RepoId(1)));
         assert!(m.ws_cursor < m.entries(RepoId(1)).len());
+    }
+
+    #[test]
+    fn a_tap_selects_a_workspace_and_a_second_opens_it() {
+        let mut m = Mobile::new(grouped());
+        m.on_key(key(KeyCode::Enter));
+        assert_eq!(m.selected_workspace(), Some(WorkspaceId(1)));
+        // No PR header, plain, Open header, open.
+        m.on_hit(Hit::Row(3));
+        assert_eq!(
+            m.screen,
+            Screen::Workspaces(RepoId(1)),
+            "selected, not opened"
+        );
+        assert_eq!(m.selected_workspace(), Some(WorkspaceId(2)));
+        m.on_hit(Hit::Row(3));
+        assert_eq!(m.screen, Screen::Chat(WorkspaceId(2)));
+    }
+
+    #[test]
+    fn swiping_scrolls_the_page_within_its_length_and_keys_follow_the_cursor() {
+        let mut m = Mobile::new(grouped());
+        m.on_key(key(KeyCode::Enter));
+        m.page_max = 5;
+        let cursor = m.ws_cursor;
+        let swipe = |m: &mut Mobile, kind| {
+            m.on_mouse(MouseEvent {
+                kind,
+                column: 0,
+                row: 0,
+                modifiers: KeyModifiers::NONE,
+            });
+        };
+        swipe(&mut m, MouseEventKind::ScrollDown);
+        assert_eq!(
+            (m.page_scroll, m.ws_cursor),
+            (3, cursor),
+            "the cursor stays"
+        );
+        assert!(!m.follow_cursor);
+        swipe(&mut m, MouseEventKind::ScrollDown);
+        assert_eq!(m.page_scroll, 5, "clamped to the page");
+        swipe(&mut m, MouseEventKind::ScrollUp);
+        assert_eq!(m.page_scroll, 2);
+        m.on_key(key(KeyCode::Down));
+        assert!(m.follow_cursor);
+    }
+
+    #[test]
+    fn headers_select_no_workspace() {
+        let mut m = Mobile::new(grouped());
+        m.on_key(key(KeyCode::Enter));
+        m.ws_cursor = 0;
+        assert_eq!(m.selected_workspace(), None);
     }
 }

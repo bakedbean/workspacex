@@ -70,6 +70,40 @@ fn refresh_chat(m: &mut Mobile, store: &Store) {
     }
 }
 
+/// Gather the selected workspace's detail module data in the background,
+/// unless a gather is already running: its result lands on `tx`, and
+/// [`land_detail`] starts the next one if the selection moved meanwhile.
+fn kick_detail(
+    m: &Mobile,
+    store: &Store,
+    registry: &crate::ui::detail_modules::Registry,
+    busy: &mut bool,
+    tx: &tokio::sync::mpsc::UnboundedSender<detail::DetailData>,
+) {
+    if *busy {
+        return;
+    }
+    let Some(ws) = m.selected_workspace() else {
+        return;
+    };
+    let Some(facts) = detail::Facts::load(store, ws, registry, crate::util::time::now_ms()) else {
+        return;
+    };
+    let prev = m.detail.clone().filter(|d| d.id() == ws);
+    *busy = true;
+    let tx = tx.clone();
+    tokio::spawn(async move {
+        let _ = tx.send(detail::refresh(facts, prev).await);
+    });
+}
+
+/// Show a finished gather if it's still for the selected workspace.
+fn land_detail(m: &mut Mobile, d: detail::DetailData) {
+    if m.selected_workspace() == Some(d.id()) {
+        m.detail = Some(d);
+    }
+}
+
 /// What a background `wsx workspace create` reports.
 type CreateResult = std::result::Result<(String, String), String>;
 
@@ -213,6 +247,12 @@ pub async fn run(dirs: &Dirs) -> Result<()> {
         &store,
         crate::app::ipc::dashboard_caps(&mut caps),
     )?);
+    let mut registry = crate::ui::detail_modules::Registry::new();
+    crate::ui::detail_modules::register_builtins(&mut registry);
+    let mut user_modules = crate::ui::detail_modules::lua::UserModules::new(dirs.modules_dir());
+    user_modules.sync(&mut registry);
+    let (detail_tx, mut detail_rx) = tokio::sync::mpsc::unbounded_channel::<detail::DetailData>();
+    let mut detail_busy = false;
 
     crossterm::terminal::enable_raw_mode()?;
     let _guard = TermGuard;
@@ -242,11 +282,22 @@ pub async fn run(dirs: &Dirs) -> Result<()> {
             theme: &theme,
             host: &host,
             now_ms: crate::util::time::now_ms(),
+            registry: &registry,
         };
         terminal.draw(|f| view::draw(&mut m, f, &cx))?;
+        let selected = m.selected_workspace();
 
         tokio::select! {
-            _ = tick.tick() => refresh(&mut m, &store, &mut caps),
+            _ = tick.tick() => {
+                refresh(&mut m, &store, &mut caps);
+                user_modules.poll(&mut registry);
+                user_modules.sync(&mut registry);
+                kick_detail(&m, &store, &registry, &mut detail_busy, &detail_tx);
+            }
+            Some(d) = detail_rx.recv() => {
+                detail_busy = false;
+                land_detail(&mut m, d);
+            }
             Some(result) = rx.recv() => {
                 m.creating = false;
                 match result {
@@ -290,6 +341,10 @@ pub async fn run(dirs: &Dirs) -> Result<()> {
                     refresh_chat(&mut m, &store);
                 }
             }
+        }
+        // A new selection gathers at once rather than on the next tick.
+        if m.selected_workspace() != selected {
+            kick_detail(&m, &store, &registry, &mut detail_busy, &detail_tx);
         }
     }
     terminal.show_cursor()?;

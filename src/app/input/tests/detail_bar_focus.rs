@@ -330,3 +330,30 @@ async fn ctrl_x_digit_works_while_reply_focused() {
         "Ctrl-X+1 while reply focused must dispatch /pull-request to PTY; got: {screen_text:?}"
     );
 }
+
+#[tokio::test]
+async fn shift_tab_in_detail_bar_returns_focus_to_dashboard() {
+    let mut app = make_app_with_workspace_selected();
+    app.focus = crate::ui::PaneFocus::DetailBarReply;
+    app.dashboard.reply_draft = "keep me".to_string();
+    handle_key_dashboard(
+        &mut app,
+        KeyEvent::new(KeyCode::BackTab, KeyModifiers::SHIFT),
+    )
+    .await
+    .unwrap();
+    assert!(matches!(app.focus, crate::ui::PaneFocus::Dashboard));
+    assert_eq!(app.dashboard.reply_draft, "keep me");
+}
+
+#[tokio::test]
+async fn shift_tab_on_workspace_focuses_the_reply_without_pm() {
+    let mut app = make_app_with_workspace_selected();
+    handle_key_dashboard(
+        &mut app,
+        KeyEvent::new(KeyCode::BackTab, KeyModifiers::SHIFT),
+    )
+    .await
+    .unwrap();
+    assert!(matches!(app.focus, crate::ui::PaneFocus::DetailBarReply));
+}

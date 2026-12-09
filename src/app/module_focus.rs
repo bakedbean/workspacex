@@ -12,6 +12,14 @@ use crate::ui::detail_modules::lua::ActionKey;
 use crate::ui::detail_modules::{BarTarget, cursor_index};
 use crossterm::event::{KeyCode, KeyEvent, KeyModifiers};
 
+#[derive(Clone, PartialEq)]
+enum FocusStop {
+    Dashboard,
+    Module(String),
+    Reply,
+    Pm,
+}
+
 /// How long a module notice stays in the footer.
 const NOTICE_MS: u64 = 5_000;
 
@@ -67,25 +75,55 @@ impl App {
         ids
     }
 
-    /// Focus the first interactive module after `after` (or the first
-    /// one when `after` is `None`). Returns whether one took focus.
-    pub(crate) fn focus_module_after(&mut self, after: Option<&str>) -> bool {
-        let ids = self.interactive_modules();
-        let next = match after {
-            None => ids.first(),
-            Some(cur) => ids
-                .iter()
-                .position(|id| id == cur)
-                .and_then(|i| ids.get(i + 1)),
-        };
-        match next.cloned() {
-            Some(id) => {
-                self.detail_module_focus = Some(id);
-                self.focus = PaneFocus::DetailModule;
-                true
-            }
-            None => false,
+    /// The dashboard's Tab stops in order: the list, the bar's
+    /// interactive modules, the reply input (workspace bar only), then
+    /// the PM pane when shown. Shift+Tab walks the same ring backwards.
+    fn focus_stops(&self) -> Vec<FocusStop> {
+        let mut stops = vec![FocusStop::Dashboard];
+        stops.extend(
+            self.interactive_modules()
+                .into_iter()
+                .map(FocusStop::Module),
+        );
+        let is_workspace = matches!(self.selected_target(), Some(SelectionTarget::Workspace(_)));
+        if is_workspace && crate::app::render::resolve_dashboard_detail_cfg(self).visible {
+            stops.push(FocusStop::Reply);
         }
+        if self.pm_visible {
+            stops.push(FocusStop::Pm);
+        }
+        stops
+    }
+
+    /// Move focus one Tab stop forward or back. A focus that's no longer
+    /// a stop (its module left the bar) counts as the list.
+    pub(crate) fn cycle_focus(&mut self, forward: bool) {
+        let stops = self.focus_stops();
+        let cur = match self.focus {
+            PaneFocus::Dashboard => None,
+            PaneFocus::DetailModule => self.detail_module_focus.clone().map(FocusStop::Module),
+            PaneFocus::DetailBarReply => Some(FocusStop::Reply),
+            PaneFocus::ProjectManager => Some(FocusStop::Pm),
+        };
+        let i = cur
+            .and_then(|c| stops.iter().position(|s| *s == c))
+            .unwrap_or(0);
+        let n = stops.len();
+        let next = if forward {
+            (i + 1) % n
+        } else {
+            (i + n - 1) % n
+        };
+        self.detail_module_focus = None;
+        self.focus = match stops[next].clone() {
+            FocusStop::Dashboard => PaneFocus::Dashboard,
+            FocusStop::Module(id) => {
+                self.detail_module_focus = Some(id);
+                PaneFocus::DetailModule
+            }
+            FocusStop::Reply => PaneFocus::DetailBarReply,
+            FocusStop::Pm => PaneFocus::ProjectManager,
+        };
     }
 
     /// Send focus back to the workspace list when the focused module
@@ -143,19 +181,8 @@ pub(crate) fn handle_key(app: &mut App, shared: &SharedApp, k: KeyEvent) -> bool
             app.detail_module_focus = None;
             return true;
         }
-        KeyCode::Tab => {
-            if !app.focus_module_after(Some(&id)) {
-                app.detail_module_focus = None;
-                // Past the last module: the reply input, which only the
-                // workspace bar has; from a repo header's bar, on to the PM
-                // pane as Tab on the header goes without a bar, else back
-                // to the list.
-                app.focus = match target {
-                    BarTarget::Workspace(_) => PaneFocus::DetailBarReply,
-                    BarTarget::Repo(_) if app.pm_visible => PaneFocus::ProjectManager,
-                    BarTarget::Repo(_) => PaneFocus::Dashboard,
-                };
-            }
+        KeyCode::Tab | KeyCode::BackTab => {
+            app.cycle_focus(k.code == KeyCode::Tab);
             return true;
         }
         _ => {}

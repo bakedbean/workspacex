@@ -29,7 +29,7 @@ Every key in the wsx TUI, grouped by where you press it. Capital letters mean `S
 | `1`–`7`                 | Side panel: Prompt / Goal / Next / Commits / Files / Chat / Agents |
 | `<` / `>`               | Side panel: previous / next tab (saved in the focus view) |
 | `→`                     | Side panel: take the keyboard to scroll it, or [browse changed files](side-panel.md#browsing-changed-files) and open their diffs |
-| `Tab`                   | Focus each [interactive module](custom-modules.md#interactive-modules), then the detail-bar reply, then the digest |
+| `Tab` / `shift-Tab`     | Focus each [interactive module](custom-modules.md#interactive-modules), then the detail-bar reply, then the digest (`shift-Tab` goes the other way) |
 | `q`                     | Quit; stops direct sessions (shared ones keep running)  |
 
 `q` asks first if a workspace is still being created or archived.
@@ -71,7 +71,7 @@ Every key in the wsx TUI, grouped by where you press it. Capital letters mean `S
 
 | Key        | Action                                             |
 | ---------- | -------------------------------------------------- |
-| `Tab`      | Focus the reply input                              |
+| `Tab` / `shift-Tab` | Focus the digest (when shown) or the list / the previous stop |
 | `enter`    | Send to the agent (starts it if needed)            |
 | `esc`      | Discard and return to the list                     |
 
@@ -84,7 +84,7 @@ While a [custom module with actions](custom-modules.md#interactive-modules) has 
 | `j` / `k` (or arrows) | Move between the module's selectable lines     |
 | `g` / `G`             | First / last selectable line                   |
 | `enter`, or a letter  | Run the module's action on the selected line (the module's title lists them) |
-| `Tab`                 | Next interactive module, then the reply input  |
+| `Tab` / `shift-Tab`   | Next / previous interactive module, reply input, digest or list |
 | `esc`                 | Return to the list                             |
 
 ## Switching panels
@@ -152,7 +152,7 @@ Shows the [setup script](../configuration/setup-scripts.md)'s output: live while
 | `/`                    | Filter by name                      |
 | `r`                    | Refresh git and PR data             |
 | `esc`                  | Clear the filter, or return focus   |
-| `Tab`                  | Return focus to the list            |
+| `Tab` / `shift-Tab`    | Return focus to the list / the previous stop |
 | `p` / `q`              | Close the digest                    |
 
 ## Attached view

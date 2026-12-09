@@ -420,6 +420,11 @@ async fn a_repo_header_bar_takes_focus_and_runs_actions_with_the_repo_ctx() {
     assert!(matches!(fx.app.focus, PaneFocus::DetailModule));
     fx.key(KeyCode::Tab).await;
     assert!(matches!(fx.app.focus, PaneFocus::ProjectManager));
+    // Shift+Tab from PM skips the reply input a repo bar doesn't have.
+    fx.key(KeyCode::BackTab).await;
+    assert_eq!(fx.app.detail_module_focus.as_deref(), Some("repo_tickets"));
+    fx.key(KeyCode::BackTab).await;
+    assert!(matches!(fx.app.focus, PaneFocus::Dashboard));
 }
 
 const BOTH: &str = r#"
@@ -499,4 +504,21 @@ async fn a_both_scoped_module_follows_the_bar_it_is_in() {
         |fx| screen(&fx.term).contains("ran workspace workspace"),
         |app| app.handle_module_events(&shared),
     );
+}
+
+#[tokio::test(flavor = "multi_thread", worker_threads = 2)]
+async fn shift_tab_walks_the_tab_stops_backwards() {
+    let mut fx = Fixture::new();
+    fx.app.pm_visible = true;
+    // List → PM, wrapping backwards.
+    fx.key(KeyCode::BackTab).await;
+    assert!(matches!(fx.app.focus, PaneFocus::ProjectManager));
+    fx.key(KeyCode::BackTab).await;
+    assert!(matches!(fx.app.focus, PaneFocus::DetailBarReply));
+    fx.key(KeyCode::BackTab).await;
+    assert!(matches!(fx.app.focus, PaneFocus::DetailModule));
+    assert_eq!(fx.app.detail_module_focus.as_deref(), Some("tickets"));
+    fx.key(KeyCode::BackTab).await;
+    assert!(matches!(fx.app.focus, PaneFocus::Dashboard));
+    assert_eq!(fx.app.detail_module_focus, None);
 }

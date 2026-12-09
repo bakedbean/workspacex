@@ -501,7 +501,10 @@ pub(in crate::app::input) async fn handle_key_dashboard(
         let digest = app.build_pm_digest();
         let count = crate::ui::pm_pane::card_count(&digest);
         match k.code {
-            KeyCode::Tab | KeyCode::Esc => {
+            KeyCode::Tab | KeyCode::BackTab => {
+                app.cycle_focus(k.code == KeyCode::Tab);
+            }
+            KeyCode::Esc => {
                 app.focus = crate::ui::PaneFocus::Dashboard;
             }
             KeyCode::Char('q') | KeyCode::Char('p') => {
@@ -549,26 +552,16 @@ pub(in crate::app::input) async fn handle_key_dashboard(
         // the key (e.g. arrow nav). `handle_detail_bar_reply_key` has
         // already cleared the draft and reset focus when bailing out.
     }
-    // Tab when focus is on Dashboard: workspace selection → its bar's
-    // first interactive module, else DetailBarReply; a repo header whose
-    // own bar has an interactive module → that module; otherwise, with
-    // PM visible → ProjectManager.
-    if matches!(app.focus, crate::ui::PaneFocus::Dashboard) && k.code == KeyCode::Tab {
+    // Tab / Shift+Tab on the list: step through the focus ring
+    // (`App::cycle_focus`).
+    if matches!(app.focus, crate::ui::PaneFocus::Dashboard)
+        && matches!(k.code, KeyCode::Tab | KeyCode::BackTab)
+    {
         // Treat Tab as a "never mind" for any armed z-leader so it
         // doesn't unexpectedly eat the next dashboard key after the
         // user Tabs back from PM.
         app.z_leader_pending = false;
-        let cfg = crate::app::render::resolve_dashboard_detail_cfg(app);
-        let is_workspace = matches!(app.selected_target(), Some(SelectionTarget::Workspace(_)));
-        if is_workspace && cfg.visible {
-            if !app.focus_module_after(None) {
-                app.focus = crate::ui::PaneFocus::DetailBarReply;
-            }
-        } else if app.bar_repo_header().is_some() && app.focus_module_after(None) {
-            // Focus moved into the repo header's bar.
-        } else if app.pm_visible {
-            app.focus = crate::ui::PaneFocus::ProjectManager;
-        }
+        app.cycle_focus(k.code == KeyCode::Tab);
         return Ok(());
     }
     // Filter input mode: while a filter buffer is active, intercept

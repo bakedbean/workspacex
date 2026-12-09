@@ -10,6 +10,7 @@
 //! (in tmux, say), for direct and tmux-shared workspaces alike.
 
 pub mod data;
+pub mod detail;
 pub mod state;
 pub mod view;
 

@@ -21,6 +21,163 @@ pub mod subagents;
 use crate::pty::session::AgentKind;
 use std::path::{Path, PathBuf};
 
+/// Fold one tail batch from `file`, read from byte `tail_from`, into `evt`:
+/// the bookkeeping the dashboard's transcript tail and `wsx mobile`'s
+/// detail modules share. A replaced or rewound file resets the session
+/// state first.
+pub fn apply_tail_update(
+    evt: &mut events::WorkspaceEvents,
+    file: PathBuf,
+    tail_from: u64,
+    update: events::TailUpdate,
+) {
+    let events::TailUpdate {
+        new_offset,
+        events: batch,
+        tool_use_starts,
+        tool_use_resolves,
+        last_stop_reason,
+        human_replied_after_last_stop,
+        reset_from_zero,
+        last_assistant_text,
+        longest_assistant_text_in_batch,
+        last_user_interrupted,
+        first_user_text,
+        tool_use_counts,
+        edited_file_paths,
+        context_tokens,
+        model_id,
+        model_variant_id,
+        context_window,
+        current_action,
+        pending_question_text,
+    } = update;
+    // If the session file was replaced (different path) or
+    // truncated/rewound (reset_from_zero), discard all
+    // session-derived state before applying the new batch.
+    // Otherwise stale tool_uses or stop_reasons from the
+    // prior session keep the dashboard stuck on "awaiting".
+    let file_changed = evt.file_path.as_deref() != Some(file.as_path());
+    if file_changed || reset_from_zero {
+        evt.reset_session_state();
+    }
+    if new_offset != tail_from {
+        // The log grew this iteration — stamp the activity marker so
+        // is_stalled can compute time-since-last-write.
+        let now_ms = crate::util::time::now_ms();
+        evt.last_log_activity_ms = now_ms;
+    }
+    evt.file_path = Some(file);
+    evt.byte_offset = new_offset;
+    for (tu_id, tu_name, ts) in tool_use_starts {
+        evt.pending_tool_uses.insert(tu_id, (tu_name, ts));
+    }
+    for tu_id in tool_use_resolves {
+        evt.pending_tool_uses.remove(&tu_id);
+    }
+    // Update the "agent is waiting on user" tracking.
+    // - A fresh assistant stop_reason replaces the prior one
+    //   and resets the user-replied latch (the agent just
+    //   produced a new stopping point).
+    // - `human_replied_after_last_stop` from this batch
+    //   already accounts for within-batch ordering: it's set
+    //   only if real user text appears AFTER the last
+    //   stop_reason in the batch (or anywhere in the batch
+    //   if there's no new stop_reason).
+    // Recap pipeline: record this batch's longest assistant text into
+    // the per-turn accumulator BEFORE handling stop_reason, so that if
+    // the same batch contains both the recap text and the end_turn
+    // marker, the snapshot sees the latest accumulator.
+    if let Some(text) = &longest_assistant_text_in_batch {
+        evt.record_batch_longest_text(text);
+    }
+    if let Some(sr) = last_stop_reason {
+        let terminal = sr.is_awaiting_user();
+        evt.last_stop_reason = Some(sr);
+        evt.user_replied_since_stop = false;
+        if terminal {
+            // Snapshot the just-completed turn's recap through
+            // clean_recap; the SESSION SUMMARY column reads this field.
+            evt.snapshot_recap_at_turn_end();
+            // The live action label is turn-scoped: once the agent finishes a
+            // turn (awaiting user), drop it so the next turn's Thinking phase
+            // doesn't surface the previous turn's "now …"/command as if live.
+            evt.current_action = None;
+        }
+    }
+    if human_replied_after_last_stop {
+        evt.user_replied_since_stop = true;
+    }
+    if let Some(text) = last_assistant_text {
+        evt.last_assistant_text = Some(text);
+    }
+    if evt.first_user_text.is_none() {
+        // Every agent's opening prompt lands here, so normalise it once.
+        if let Some(t) = first_user_text {
+            evt.first_user_text = Some(prompt_text::strip_pasted_content(&t));
+        }
+    }
+    evt.tool_use_counts.read = evt
+        .tool_use_counts
+        .read
+        .saturating_add(tool_use_counts.read);
+    evt.tool_use_counts.edit = evt
+        .tool_use_counts
+        .edit
+        .saturating_add(tool_use_counts.edit);
+    evt.tool_use_counts.write = evt
+        .tool_use_counts
+        .write
+        .saturating_add(tool_use_counts.write);
+    evt.tool_use_counts.bash = evt
+        .tool_use_counts
+        .bash
+        .saturating_add(tool_use_counts.bash);
+    evt.tool_use_counts.other = evt
+        .tool_use_counts
+        .other
+        .saturating_add(tool_use_counts.other);
+    for path in edited_file_paths {
+        evt.push_recent_edited_file(path);
+    }
+    if let Some(t) = context_tokens {
+        evt.context_tokens = Some(t);
+    }
+    if let Some(m) = model_id {
+        evt.model_id = Some(m);
+    }
+    if let Some(m) = model_variant_id {
+        evt.model_variant_id = Some(m);
+    }
+    if let Some(w) = context_window {
+        evt.context_window = Some(w);
+    }
+    if let Some(a) = current_action {
+        evt.current_action = Some(a);
+    }
+    // Question topic: adopt a freshly-seen one, then clear it once the
+    // question is no longer pending. `pending_tool_uses` was already
+    // maintained above (tool_use_starts/resolves), so
+    // `pending_question_tool()` reflects this batch.
+    if let Some(q) = pending_question_text {
+        evt.pending_question_text = Some(q);
+    }
+    if evt.pending_question_tool().is_none() {
+        evt.pending_question_text = None;
+    }
+    // Sticky between batches: only overwrite when the batch
+    // had a definitive signal. Some(true) = batch ended on
+    // the interrupt sentinel; Some(false) = batch had a
+    // newer assistant message or real user text overriding
+    // it; None = batch was silent on this axis.
+    if let Some(v) = last_user_interrupted {
+        evt.last_user_interrupted = v;
+    }
+    for e in batch {
+        events::push_event(evt, e);
+    }
+}
+
 /// Find the current session transcript for `worktree`, dispatching on the
 /// agent kind's on-disk layout. `None` when no session has been recorded.
 pub fn locate_session_file_for(kind: AgentKind, worktree: &Path) -> Option<PathBuf> {

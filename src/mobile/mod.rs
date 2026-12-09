@@ -10,6 +10,7 @@
 //! (in tmux, say), for direct and tmux-shared workspaces alike.
 
 pub mod data;
+pub mod detail;
 pub mod state;
 pub mod view;
 
@@ -66,6 +67,49 @@ fn refresh_chat(m: &mut Mobile, store: &Store) {
     if let Some(agent) = m.agent {
         m.queued = data::undelivered_to(store, agent);
         m.screen_text = data::capture_screen(&row, agent);
+    }
+}
+
+/// Gather the selected workspace's detail module data in the background,
+/// unless a gather is already running: its result lands on `tx`, and
+/// [`land_detail`] starts the next one if the selection moved meanwhile.
+fn kick_detail(
+    m: &Mobile,
+    store: &Store,
+    registry: &crate::ui::detail_modules::Registry,
+    busy: &mut bool,
+    tx: &tokio::sync::mpsc::UnboundedSender<Option<detail::DetailData>>,
+) {
+    if *busy {
+        return;
+    }
+    let Some(ws) = m.selected_workspace() else {
+        return;
+    };
+    let Some(facts) = detail::Facts::load(store, ws, registry, crate::util::time::now_ms()) else {
+        return;
+    };
+    let prev = m.detail.clone().filter(|d| d.id() == ws);
+    *busy = true;
+    let tx = tx.clone();
+    spawn_reporting(detail::refresh(facts, prev), tx);
+}
+
+/// Run `work` in a task of its own and send what it returns, or `None`
+/// when it panics, so whoever waits on `tx` always hears back.
+fn spawn_reporting<T: Send + 'static>(
+    work: impl std::future::Future<Output = T> + Send + 'static,
+    tx: tokio::sync::mpsc::UnboundedSender<Option<T>>,
+) {
+    tokio::spawn(async move {
+        let _ = tx.send(tokio::spawn(work).await.ok());
+    });
+}
+
+/// Show a finished gather if it's still for the selected workspace.
+fn land_detail(m: &mut Mobile, d: detail::DetailData) {
+    if m.selected_workspace() == Some(d.id()) {
+        m.detail = Some(d);
     }
 }
 
@@ -212,6 +256,13 @@ pub async fn run(dirs: &Dirs) -> Result<()> {
         &store,
         crate::app::ipc::dashboard_caps(&mut caps),
     )?);
+    let mut registry = crate::ui::detail_modules::Registry::new();
+    crate::ui::detail_modules::register_builtins(&mut registry);
+    let mut user_modules = crate::ui::detail_modules::lua::UserModules::new(dirs.modules_dir());
+    user_modules.sync(&mut registry);
+    let (detail_tx, mut detail_rx) =
+        tokio::sync::mpsc::unbounded_channel::<Option<detail::DetailData>>();
+    let mut detail_busy = false;
 
     crossterm::terminal::enable_raw_mode()?;
     let _guard = TermGuard;
@@ -241,11 +292,28 @@ pub async fn run(dirs: &Dirs) -> Result<()> {
             theme: &theme,
             host: &host,
             now_ms: crate::util::time::now_ms(),
+            registry: &registry,
         };
         terminal.draw(|f| view::draw(&mut m, f, &cx))?;
+        let selected = m.selected_workspace();
 
         tokio::select! {
-            _ = tick.tick() => refresh(&mut m, &store, &mut caps),
+            _ = tick.tick() => {
+                refresh(&mut m, &store, &mut caps);
+                user_modules.poll(&mut registry);
+                user_modules.sync(&mut registry);
+                kick_detail(&m, &store, &registry, &mut detail_busy, &detail_tx);
+            }
+            Some(d) = detail_rx.recv() => {
+                detail_busy = false;
+                if let Some(d) = d {
+                    land_detail(&mut m, d);
+                }
+                // The selection moved while that ran: gather for it now.
+                if m.detail.as_ref().map(|d| d.id()) != m.selected_workspace() {
+                    kick_detail(&m, &store, &registry, &mut detail_busy, &detail_tx);
+                }
+            }
             Some(result) = rx.recv() => {
                 m.creating = false;
                 match result {
@@ -289,6 +357,11 @@ pub async fn run(dirs: &Dirs) -> Result<()> {
                     refresh_chat(&mut m, &store);
                 }
             }
+        }
+        // A new selection gathers at once, or as soon as a gather already
+        // running reports back.
+        if m.selected_workspace() != selected {
+            kick_detail(&m, &store, &registry, &mut detail_busy, &detail_tx);
         }
     }
     terminal.show_cursor()?;
@@ -361,6 +434,15 @@ mod tests {
         apply(&mut m, &store, text, &tx);
         assert_eq!(m.draft, "hello");
         assert!(m.toast.as_deref().unwrap().starts_with("send failed"));
+    }
+
+    #[tokio::test]
+    async fn a_panicking_gather_still_reports_back() {
+        let (tx, mut rx) = tokio::sync::mpsc::unbounded_channel::<Option<u8>>();
+        spawn_reporting(async { 7 }, tx.clone());
+        assert_eq!(rx.recv().await, Some(Some(7)));
+        spawn_reporting(async { panic!("boom") }, tx);
+        assert_eq!(rx.recv().await, Some(None));
     }
 
     #[test]

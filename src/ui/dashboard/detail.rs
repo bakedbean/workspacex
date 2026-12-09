@@ -603,7 +603,7 @@ fn render_body_region(
         for (i, (slot, ids)) in cells.iter().enumerate() {
             let content = h_chunks[i * 2];
             render_container(
-                f,
+                f.buffer_mut(),
                 content,
                 ids,
                 subject,
@@ -623,9 +623,66 @@ fn render_body_region(
     (rects, columns)
 }
 
+/// The most content lines a box in [`render_stacked`] shows: every module
+/// lists a bounded number of lines, but the stack's buffer is drawn whole
+/// on each frame, so a runaway one is cut here.
+const STACKED_BOX_LINES: usize = 500;
+
+/// The tallest a [`render_stacked`] column grows, well inside `u16`.
+const STACKED_LINES: u16 = 8 * (STACKED_BOX_LINES as u16 + 2);
+
+/// The workspace bar's containers for a phone-width column: every
+/// container with a module, in row order, boxed as in the bar and stacked
+/// one under the next, each as tall as its content. Drawn into a buffer
+/// `width` wide and as tall as the stack, so a caller can scroll it with
+/// the rest of its page. Empty when no container has a module.
+pub fn render_stacked(
+    config: &DetailBarConfig,
+    registry: &crate::ui::detail_modules::Registry,
+    ctx: crate::ui::detail_modules::DetailContext<'_>,
+    width: u16,
+    theme: &Theme,
+) -> ratatui::buffer::Buffer {
+    let subject = Subject::Workspace(ctx);
+    let mut boxes: Vec<(&Vec<String>, u16)> = Vec::new();
+    let mut total = 0u16;
+    if width >= 3 {
+        for ids in config.containers().filter(|ids| !ids.is_empty()) {
+            let lines = container_lines(
+                ids,
+                &subject,
+                registry,
+                theme,
+                width - 2,
+                None,
+                theme.dim_style(),
+            )
+            .lines
+            .len();
+            // Border, content (one line at least), border; a box past
+            // the cap scrolls no further than its first lines.
+            let height = (lines.clamp(1, STACKED_BOX_LINES) + 2) as u16;
+            // Boxes past the stack's cap don't draw.
+            if total + height > STACKED_LINES {
+                break;
+            }
+            total += height;
+            boxes.push((ids, height));
+        }
+    }
+    let mut buf = ratatui::buffer::Buffer::empty(Rect::new(0, 0, width, total));
+    let mut y = 0u16;
+    for (ids, height) in boxes {
+        let area = Rect::new(0, y, width, height);
+        render_container(&mut buf, area, ids, &subject, registry, theme, &mut 0, None);
+        y += height;
+    }
+    buf
+}
+
 #[allow(clippy::too_many_arguments)]
 fn render_container(
-    f: &mut Frame,
+    buf: &mut ratatui::buffer::Buffer,
     area: Rect,
     module_ids: &[String],
     subject: &Subject<'_>,
@@ -634,7 +691,7 @@ fn render_container(
     offset: &mut u16,
     focus: Option<ModuleFocus<'_>>,
 ) {
-    use ratatui::widgets::{Block, BorderType, Paragraph};
+    use ratatui::widgets::{Block, BorderType, Paragraph, Widget};
 
     if module_ids.is_empty() || area.height < 3 || area.width < 3 {
         return;
@@ -648,40 +705,114 @@ fn render_container(
     } else {
         theme.dim_style()
     };
-    let heading = |id: &str| -> Vec<Span<'static>> {
-        let mut spans = vec![Span::styled("─ ", border_style)];
-        match reg.get(id) {
-            Some(m) => {
-                let focused = focus.is_some_and(|fc| fc.id == id);
-                let fg = if focused { theme.code } else { theme.header_fg };
-                spans.push(Span::styled(
-                    m.title().to_string(),
-                    Style::default().fg(fg).add_modifier(Modifier::BOLD),
-                ));
-                if focused {
-                    spans.extend(action_hints(m.actions(), theme));
-                }
-            }
-            None => spans.push(Span::styled(format!("[unknown: {id}]"), theme.dim_style())),
-        }
-        spans.push(Span::raw(" "));
-        spans
-    };
+    let heading = |id: &str| module_heading(id, reg, theme, focus, border_style);
     let block = Block::bordered()
         .border_type(BorderType::Rounded)
         .border_style(border_style)
         .title(Line::from(heading(&module_ids[0])));
     let inner = block.inner(area);
-    let content_width = inner.width;
+    let ContainerLines {
+        lines: virtual_lines,
+        dividers,
+        selected,
+    } = container_lines(
+        module_ids,
+        subject,
+        reg,
+        theme,
+        inner.width,
+        focus,
+        border_style,
+    );
 
+    let height = inner.height;
+    let content_height: u16 = virtual_lines.len().min(u16::MAX as usize) as u16;
+    let max_offset = content_height.saturating_sub(height);
+    // Keep the selected line in view.
+    if let Some(row) = selected {
+        let row = row.min(u16::MAX as usize) as u16;
+        if row < *offset {
+            *offset = row;
+        } else if row >= offset.saturating_add(height) {
+            *offset = row + 1 - height;
+        }
+    }
+    if *offset > max_offset {
+        *offset = max_offset;
+    }
+
+    let start = *offset as usize;
+    let end = (start + height as usize).min(virtual_lines.len());
+    block.render(area, buf);
+    Paragraph::new(virtual_lines[start..end].to_vec()).render(inner, buf);
+    // A visible divider meets the side borders as tees.
+    for d in dividers.into_iter().filter(|d| (start..end).contains(d)) {
+        let y = inner.y + (d - start) as u16;
+        for (x, glyph) in [(area.x, "├"), (area.right() - 1, "┤")] {
+            if let Some(cell) = buf.cell_mut((x, y)) {
+                cell.set_symbol(glyph).set_style(border_style);
+            }
+        }
+    }
+}
+
+use ratatui::style::{Modifier, Style};
+use ratatui::text::{Line, Span};
+
+/// `─ TITLE ` for a box's top border or a divider row; a focused module's
+/// title lists its action keys.
+fn module_heading(
+    id: &str,
+    reg: &crate::ui::detail_modules::Registry,
+    theme: &Theme,
+    focus: Option<ModuleFocus<'_>>,
+    border_style: Style,
+) -> Vec<Span<'static>> {
+    let mut spans = vec![Span::styled("─ ", border_style)];
+    match reg.get(id) {
+        Some(m) => {
+            let focused = focus.is_some_and(|fc| fc.id == id);
+            let fg = if focused { theme.code } else { theme.header_fg };
+            spans.push(Span::styled(
+                m.title().to_string(),
+                Style::default().fg(fg).add_modifier(Modifier::BOLD),
+            ));
+            if focused {
+                spans.extend(action_hints(m.actions(), theme));
+            }
+        }
+        None => spans.push(Span::styled(format!("[unknown: {id}]"), theme.dim_style())),
+    }
+    spans.push(Span::raw(" "));
+    spans
+}
+
+/// A container's content: module bodies, a divider row before each
+/// module after the first, and the focused module's selected row.
+struct ContainerLines {
+    lines: Vec<Line<'static>>,
+    /// Indexes into `lines` of the divider rows.
+    dividers: Vec<usize>,
+    /// The focused module's selected line, as an index into `lines`.
+    selected: Option<usize>,
+}
+
+#[allow(clippy::too_many_arguments)]
+fn container_lines(
+    module_ids: &[String],
+    subject: &Subject<'_>,
+    reg: &crate::ui::detail_modules::Registry,
+    theme: &Theme,
+    content_width: u16,
+    focus: Option<ModuleFocus<'_>>,
+    border_style: Style,
+) -> ContainerLines {
     let mut virtual_lines: Vec<Line<'static>> = Vec::new();
-    // Indexes into `virtual_lines` of the divider rows.
     let mut dividers: Vec<usize> = Vec::new();
-    // The focused module's selected line, as an index into `virtual_lines`.
     let mut selected: Option<usize> = None;
     for (i, id) in module_ids.iter().enumerate() {
         if i > 0 {
-            let mut spans = heading(id);
+            let mut spans = module_heading(id, reg, theme, focus, border_style);
             let used: usize = spans.iter().map(Span::width).sum();
             let fill = usize::from(content_width).saturating_sub(used);
             spans.push(Span::styled("─".repeat(fill), border_style));
@@ -709,41 +840,12 @@ fn render_container(
             }
         }
     }
-
-    let height = inner.height;
-    let content_height: u16 = virtual_lines.len().min(u16::MAX as usize) as u16;
-    let max_offset = content_height.saturating_sub(height);
-    // Keep the selected line in view.
-    if let Some(row) = selected {
-        let row = row.min(u16::MAX as usize) as u16;
-        if row < *offset {
-            *offset = row;
-        } else if row >= offset.saturating_add(height) {
-            *offset = row + 1 - height;
-        }
-    }
-    if *offset > max_offset {
-        *offset = max_offset;
-    }
-
-    let start = *offset as usize;
-    let end = (start + height as usize).min(virtual_lines.len());
-    f.render_widget(block, area);
-    f.render_widget(Paragraph::new(virtual_lines[start..end].to_vec()), inner);
-    // A visible divider meets the side borders as tees.
-    let buf = f.buffer_mut();
-    for d in dividers.into_iter().filter(|d| (start..end).contains(d)) {
-        let y = inner.y + (d - start) as u16;
-        for (x, glyph) in [(area.x, "├"), (area.right() - 1, "┤")] {
-            if let Some(cell) = buf.cell_mut((x, y)) {
-                cell.set_symbol(glyph).set_style(border_style);
-            }
-        }
+    ContainerLines {
+        lines: virtual_lines,
+        dividers,
+        selected,
     }
 }
-
-use ratatui::style::{Modifier, Style};
-use ratatui::text::{Line, Span};
 
 /// `  ⏎ start · o open · esc` after a focused module's title.
 fn action_hints(
@@ -2776,7 +2878,7 @@ mod tests {
         terminal
             .draw(|f| {
                 render_container(
-                    f,
+                    f.buffer_mut(),
                     Rect::new(0, 0, w, h),
                     &ids,
                     &Subject::Workspace(ctx),
@@ -2925,7 +3027,7 @@ mod tests {
                     height: 10,
                 };
                 render_container(
-                    f,
+                    f.buffer_mut(),
                     area,
                     &ids,
                     &Subject::Workspace(ctx),
@@ -2991,7 +3093,7 @@ mod tests {
                     height: 4,
                 };
                 render_container(
-                    f,
+                    f.buffer_mut(),
                     area,
                     &ids,
                     &Subject::Workspace(ctx),
@@ -3055,7 +3157,7 @@ mod tests {
                     height: 10,
                 };
                 render_container(
-                    f,
+                    f.buffer_mut(),
                     area,
                     &ids,
                     &Subject::Workspace(ctx),
@@ -3068,5 +3170,102 @@ mod tests {
             .unwrap();
         // One dash line in an 8-row inner area: max_offset = 0.
         assert_eq!(offset, 0);
+    }
+
+    /// A runaway module stops at the box cap, and boxes past the stack's
+    /// cap don't draw.
+    #[test]
+    fn stacked_boxes_are_capped() {
+        let mut reg = make_registry();
+        reg.register(Box::new(ListModule(5_000)));
+        let (_store, repo, workspace) = seed_workspace();
+        let theme = Theme::wsx();
+        let ctx = crate::ui::detail_modules::DetailContext {
+            repo: &repo,
+            workspace: &workspace,
+            events: None,
+            recap: None,
+            procs: &[],
+            subagents: &[],
+            diff: None,
+            diff_per_file: None,
+            git_status: None,
+            ahead_of_base: None,
+            commits: &[],
+            files: None,
+            base: None,
+            lifecycle: None,
+            pr_title: None,
+            pr_number: None,
+            status: crate::ui::dashboard::status::Status::Idle,
+            ago_secs: None,
+            events_scanned: true,
+            repo_workspaces: &[],
+            theme: &theme,
+        };
+        let cfg = DetailBarConfig {
+            rows: (0..20).map(|_| vec![vec!["list".to_string()]]).collect(),
+            ..DetailBarConfig::default()
+        };
+        let buf = render_stacked(&cfg, &reg, ctx, 30, &theme);
+        let per_box = STACKED_BOX_LINES as u16 + 2;
+        assert_eq!(buf.area.height, 8 * per_box);
+        assert_eq!(buf.area.height, STACKED_LINES);
+    }
+
+    /// Every container stacks in row order at its content's height, side
+    /// by side ones included, and empty containers take no room.
+    #[test]
+    fn stacked_boxes_follow_one_another_at_their_own_height() {
+        let mut reg = make_registry();
+        reg.register(Box::new(ListModule(5)));
+        let (_store, repo, workspace) = seed_workspace();
+        let theme = Theme::wsx();
+        let ctx = crate::ui::detail_modules::DetailContext {
+            repo: &repo,
+            workspace: &workspace,
+            events: None,
+            recap: None,
+            procs: &[],
+            subagents: &[],
+            diff: None,
+            diff_per_file: None,
+            git_status: None,
+            ahead_of_base: None,
+            commits: &[],
+            files: None,
+            base: None,
+            lifecycle: None,
+            pr_title: None,
+            pr_number: None,
+            status: crate::ui::dashboard::status::Status::Idle,
+            ago_secs: None,
+            events_scanned: true,
+            repo_workspaces: &[],
+            theme: &theme,
+        };
+        let ids = |v: &[&str]| v.iter().map(|s| s.to_string()).collect::<Vec<_>>();
+        let cfg = DetailBarConfig {
+            rows: vec![
+                vec![ids(&["list"]), ids(&[]), ids(&["processes"])],
+                vec![ids(&["processes", "list"])],
+            ],
+            ..DetailBarConfig::default()
+        };
+        let buf = render_stacked(&cfg, &reg, ctx, 30, &theme);
+        let row = |y: u16| -> String {
+            (0..30)
+                .map(|x| buf.cell((x, y)).map_or(" ", |c| c.symbol()).to_string())
+                .collect()
+        };
+        // LIST: 5 lines + borders; PROCESSES: its one placeholder line;
+        // then PROCESSES over a divider and LIST.
+        assert_eq!(buf.area.height, 7 + 3 + 9);
+        assert!(row(0).starts_with("╭─ LIST"), "{:?}", row(0));
+        assert!(row(6).starts_with("╰"), "{:?}", row(6));
+        assert!(row(7).starts_with("╭─ PROCESSES"), "{:?}", row(7));
+        assert!(row(10).starts_with("╭─ PROCESSES"), "{:?}", row(10));
+        assert!(row(12).starts_with("├─ LIST"), "{:?}", row(12));
+        assert!(row(18).starts_with("╰"), "{:?}", row(18));
     }
 }

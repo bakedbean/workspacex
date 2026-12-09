@@ -84,7 +84,7 @@ While a [custom module with actions](custom-modules.md#interactive-modules) has 
 | `j` / `k` (or arrows) | Move between the module's selectable lines     |
 | `g` / `G`             | First / last selectable line                   |
 | `enter`, or a letter  | Run the module's action on the selected line (the module's title lists them) |
-| `Tab` / `shift-Tab`   | Next / previous interactive module, reply input or list |
+| `Tab` / `shift-Tab`   | Next / previous interactive module, reply input, digest or list |
 | `esc`                 | Return to the list                             |
 
 ## Switching panels

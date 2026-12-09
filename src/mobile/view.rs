@@ -452,8 +452,13 @@ fn blit(src: &Buffer, from: u16, dst: &mut Buffer, to: u16, rows: u16) {
     let width = src.area.width.min(dst.area.width);
     for dy in 0..rows {
         for dx in 0..width {
-            let (sx, sy) = (src.area.x + dx, src.area.y + from + dy);
-            let (tx, ty) = (dst.area.x + dx, to + dy);
+            let (Some(sy), Some(ty)) = (
+                src.area.y.checked_add(from).and_then(|y| y.checked_add(dy)),
+                to.checked_add(dy),
+            ) else {
+                return;
+            };
+            let (sx, tx) = (src.area.x + dx, dst.area.x + dx);
             if let (Some(cell), Some(out)) = (src.cell((sx, sy)), dst.cell_mut((tx, ty))) {
                 *out = cell.clone();
             }

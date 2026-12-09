@@ -623,6 +623,14 @@ fn render_body_region(
     (rects, columns)
 }
 
+/// The most content lines a box in [`render_stacked`] shows: every module
+/// lists a bounded number of lines, but the stack's buffer is drawn whole
+/// on each frame, so a runaway one is cut here.
+const STACKED_BOX_LINES: usize = 500;
+
+/// The tallest a [`render_stacked`] column grows, well inside `u16`.
+const STACKED_LINES: u16 = 8 * (STACKED_BOX_LINES as u16 + 2);
+
 /// The workspace bar's containers for a phone-width column: every
 /// container with a module, in row order, boxed as in the bar and stacked
 /// one under the next, each as tall as its content. Drawn into a buffer
@@ -637,6 +645,7 @@ pub fn render_stacked(
 ) -> ratatui::buffer::Buffer {
     let subject = Subject::Workspace(ctx);
     let mut boxes: Vec<(&Vec<String>, u16)> = Vec::new();
+    let mut total = 0u16;
     if width >= 3 {
         for ids in config.containers().filter(|ids| !ids.is_empty()) {
             let lines = container_lines(
@@ -650,20 +659,23 @@ pub fn render_stacked(
             )
             .lines
             .len();
-            // Border, content (one line at least), border.
-            let height = (lines.max(1) + 2).min(usize::from(u16::MAX / 4)) as u16;
+            // Border, content (one line at least), border; a box past
+            // the cap scrolls no further than its first lines.
+            let height = (lines.clamp(1, STACKED_BOX_LINES) + 2) as u16;
+            // Boxes past the stack's cap don't draw.
+            if total + height > STACKED_LINES {
+                break;
+            }
+            total += height;
             boxes.push((ids, height));
         }
     }
-    let total = boxes
-        .iter()
-        .fold(0u16, |acc, (_, h)| acc.saturating_add(*h));
     let mut buf = ratatui::buffer::Buffer::empty(Rect::new(0, 0, width, total));
     let mut y = 0u16;
     for (ids, height) in boxes {
         let area = Rect::new(0, y, width, height);
         render_container(&mut buf, area, ids, &subject, registry, theme, &mut 0, None);
-        y = y.saturating_add(height);
+        y += height;
     }
     buf
 }
@@ -3158,6 +3170,47 @@ mod tests {
             .unwrap();
         // One dash line in an 8-row inner area: max_offset = 0.
         assert_eq!(offset, 0);
+    }
+
+    /// A runaway module stops at the box cap, and boxes past the stack's
+    /// cap don't draw.
+    #[test]
+    fn stacked_boxes_are_capped() {
+        let mut reg = make_registry();
+        reg.register(Box::new(ListModule(5_000)));
+        let (_store, repo, workspace) = seed_workspace();
+        let theme = Theme::wsx();
+        let ctx = crate::ui::detail_modules::DetailContext {
+            repo: &repo,
+            workspace: &workspace,
+            events: None,
+            recap: None,
+            procs: &[],
+            subagents: &[],
+            diff: None,
+            diff_per_file: None,
+            git_status: None,
+            ahead_of_base: None,
+            commits: &[],
+            files: None,
+            base: None,
+            lifecycle: None,
+            pr_title: None,
+            pr_number: None,
+            status: crate::ui::dashboard::status::Status::Idle,
+            ago_secs: None,
+            events_scanned: true,
+            repo_workspaces: &[],
+            theme: &theme,
+        };
+        let cfg = DetailBarConfig {
+            rows: (0..20).map(|_| vec![vec!["list".to_string()]]).collect(),
+            ..DetailBarConfig::default()
+        };
+        let buf = render_stacked(&cfg, &reg, ctx, 30, &theme);
+        let per_box = STACKED_BOX_LINES as u16 + 2;
+        assert_eq!(buf.area.height, 8 * per_box);
+        assert_eq!(buf.area.height, STACKED_LINES);
     }
 
     /// Every container stacks in row order at its content's height, side

@@ -78,7 +78,7 @@ fn kick_detail(
     store: &Store,
     registry: &crate::ui::detail_modules::Registry,
     busy: &mut bool,
-    tx: &tokio::sync::mpsc::UnboundedSender<detail::DetailData>,
+    tx: &tokio::sync::mpsc::UnboundedSender<Option<detail::DetailData>>,
 ) {
     if *busy {
         return;
@@ -92,8 +92,17 @@ fn kick_detail(
     let prev = m.detail.clone().filter(|d| d.id() == ws);
     *busy = true;
     let tx = tx.clone();
+    spawn_reporting(detail::refresh(facts, prev), tx);
+}
+
+/// Run `work` in a task of its own and send what it returns, or `None`
+/// when it panics, so whoever waits on `tx` always hears back.
+fn spawn_reporting<T: Send + 'static>(
+    work: impl std::future::Future<Output = T> + Send + 'static,
+    tx: tokio::sync::mpsc::UnboundedSender<Option<T>>,
+) {
     tokio::spawn(async move {
-        let _ = tx.send(detail::refresh(facts, prev).await);
+        let _ = tx.send(tokio::spawn(work).await.ok());
     });
 }
 
@@ -251,7 +260,8 @@ pub async fn run(dirs: &Dirs) -> Result<()> {
     crate::ui::detail_modules::register_builtins(&mut registry);
     let mut user_modules = crate::ui::detail_modules::lua::UserModules::new(dirs.modules_dir());
     user_modules.sync(&mut registry);
-    let (detail_tx, mut detail_rx) = tokio::sync::mpsc::unbounded_channel::<detail::DetailData>();
+    let (detail_tx, mut detail_rx) =
+        tokio::sync::mpsc::unbounded_channel::<Option<detail::DetailData>>();
     let mut detail_busy = false;
 
     crossterm::terminal::enable_raw_mode()?;
@@ -296,7 +306,13 @@ pub async fn run(dirs: &Dirs) -> Result<()> {
             }
             Some(d) = detail_rx.recv() => {
                 detail_busy = false;
-                land_detail(&mut m, d);
+                if let Some(d) = d {
+                    land_detail(&mut m, d);
+                }
+                // The selection moved while that ran: gather for it now.
+                if m.detail.as_ref().map(|d| d.id()) != m.selected_workspace() {
+                    kick_detail(&m, &store, &registry, &mut detail_busy, &detail_tx);
+                }
             }
             Some(result) = rx.recv() => {
                 m.creating = false;
@@ -342,7 +358,8 @@ pub async fn run(dirs: &Dirs) -> Result<()> {
                 }
             }
         }
-        // A new selection gathers at once rather than on the next tick.
+        // A new selection gathers at once, or as soon as a gather already
+        // running reports back.
         if m.selected_workspace() != selected {
             kick_detail(&m, &store, &registry, &mut detail_busy, &detail_tx);
         }
@@ -417,6 +434,15 @@ mod tests {
         apply(&mut m, &store, text, &tx);
         assert_eq!(m.draft, "hello");
         assert!(m.toast.as_deref().unwrap().starts_with("send failed"));
+    }
+
+    #[tokio::test]
+    async fn a_panicking_gather_still_reports_back() {
+        let (tx, mut rx) = tokio::sync::mpsc::unbounded_channel::<Option<u8>>();
+        spawn_reporting(async { 7 }, tx.clone());
+        assert_eq!(rx.recv().await, Some(Some(7)));
+        spawn_reporting(async { panic!("boom") }, tx);
+        assert_eq!(rx.recv().await, Some(None));
     }
 
     #[test]

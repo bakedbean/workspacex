@@ -333,7 +333,11 @@ async fn tail_events(d: &mut DetailData) {
 
 /// What one transcript read found.
 enum Tail {
-    Read(std::path::PathBuf, u64, Box<crate::activity::events::TailUpdate>),
+    Read(
+        std::path::PathBuf,
+        u64,
+        Box<crate::activity::events::TailUpdate>,
+    ),
     NoSession,
     /// The transcript is there but couldn't be read.
     Failed(std::path::PathBuf),

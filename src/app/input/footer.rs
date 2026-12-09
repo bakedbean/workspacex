@@ -35,14 +35,8 @@ pub(in crate::app::input) async fn handle_detail_bar_reply_key(
     }
 
     match (k.code, k.modifiers) {
-        (KeyCode::Tab, _) => {
-            // Spec: Dashboard → DetailBarReply → ProjectManager (when visible)
-            // → Dashboard. If PM is not visible, skip straight back to Dashboard.
-            if app.pm_visible {
-                app.focus = crate::ui::PaneFocus::ProjectManager;
-            } else {
-                app.focus = crate::ui::PaneFocus::Dashboard;
-            }
+        (KeyCode::Tab | KeyCode::BackTab, _) => {
+            app.cycle_focus(k.code == KeyCode::Tab);
             true
         }
         (KeyCode::Esc, _) => {

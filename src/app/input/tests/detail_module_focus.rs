@@ -500,3 +500,20 @@ async fn a_both_scoped_module_follows_the_bar_it_is_in() {
         |app| app.handle_module_events(&shared),
     );
 }
+
+#[tokio::test(flavor = "multi_thread", worker_threads = 2)]
+async fn shift_tab_walks_the_tab_stops_backwards() {
+    let mut fx = Fixture::new();
+    fx.app.pm_visible = true;
+    // List → PM, wrapping backwards.
+    fx.key(KeyCode::BackTab).await;
+    assert!(matches!(fx.app.focus, PaneFocus::ProjectManager));
+    fx.key(KeyCode::BackTab).await;
+    assert!(matches!(fx.app.focus, PaneFocus::DetailBarReply));
+    fx.key(KeyCode::BackTab).await;
+    assert!(matches!(fx.app.focus, PaneFocus::DetailModule));
+    assert_eq!(fx.app.detail_module_focus.as_deref(), Some("tickets"));
+    fx.key(KeyCode::BackTab).await;
+    assert!(matches!(fx.app.focus, PaneFocus::Dashboard));
+    assert_eq!(fx.app.detail_module_focus, None);
+}

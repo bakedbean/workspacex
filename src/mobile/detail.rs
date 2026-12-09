@@ -221,8 +221,10 @@ pub async fn refresh(facts: Facts, data: Option<DetailData>) -> DetailData {
     };
     let path = d.facts.workspace.worktree_path.clone();
     if !path.exists() {
-        d.events_scanned = true;
-        return d;
+        // Nothing left to poll: drop what the worktree used to show.
+        let mut gone = DetailData::new(d.facts);
+        gone.events_scanned = true;
+        return gone;
     }
     tail_events(&mut d).await;
     let now_ms = crate::util::time::now_ms();
@@ -277,7 +279,7 @@ pub async fn refresh(facts: Facts, data: Option<DetailData>) -> DetailData {
 /// workspace.
 async fn tail_events(d: &mut DetailData) {
     let Some(primary) = d.facts.roster.iter().find(|a| a.is_primary).cloned() else {
-        d.events_scanned = true;
+        clear_session(d);
         return;
     };
     let same_kind = d
@@ -292,28 +294,56 @@ async fn tail_events(d: &mut DetailData) {
         .as_ref()
         .map_or((None, 0), |e| (e.file_path.clone(), e.byte_offset));
     let read = tokio::task::spawn_blocking(move || {
-        let file = crate::activity::locate_instance_session_file(&primary, &worktree, same_kind)?;
+        let Some(file) =
+            crate::activity::locate_instance_session_file(&primary, &worktree, same_kind)
+        else {
+            return Tail::NoSession;
+        };
         let from = if prev_file.as_ref() == Some(&file) {
             prev_offset
         } else {
             0
         };
-        let update = crate::activity::tail_session_for(primary.agent, &file, from).ok()?;
-        Some((file, from, update))
+        match crate::activity::tail_session_for(primary.agent, &file, from) {
+            Ok(update) => Tail::Read(file, from, Box::new(update)),
+            Err(_) => Tail::Failed(file),
+        }
     })
     .await;
     match read {
-        Ok(Some((file, from, update))) => {
+        Ok(Tail::Read(file, from, update)) => {
             let evt = d.events.get_or_insert_with(WorkspaceEvents::default);
-            crate::activity::apply_tail_update(evt, file, from, update);
+            crate::activity::apply_tail_update(evt, file, from, *update);
             d.events_scanned = true;
         }
-        // No transcript (yet): nothing is loading, so say so rather than
-        // `loading…`.
-        Ok(None) => d.events_scanned = true,
+        // No transcript: nothing is loading, and nothing from an earlier
+        // session still applies.
+        Ok(Tail::NoSession) => clear_session(d),
+        // A failed read keeps an unchanged session, as the dashboard does,
+        // but never shows another session's data.
+        Ok(Tail::Failed(file)) => {
+            if d.events.as_ref().and_then(|e| e.file_path.as_ref()) != Some(&file) {
+                clear_session(d);
+            }
+        }
         // A panicked read keeps what we had; the next tick retries.
         Err(_) => {}
     }
+}
+
+/// What one transcript read found.
+enum Tail {
+    Read(std::path::PathBuf, u64, Box<crate::activity::events::TailUpdate>),
+    NoSession,
+    /// The transcript is there but couldn't be read.
+    Failed(std::path::PathBuf),
+}
+
+/// Forget the session's events and subagents: there's no session to show.
+fn clear_session(d: &mut DetailData) {
+    d.events = None;
+    d.subagents.clear();
+    d.events_scanned = true;
 }
 
 #[cfg(test)]
@@ -363,5 +393,41 @@ mod tests {
         assert_eq!(d.id(), ws);
         let buf = d.render(&reg, 30, 0, &Theme::default());
         assert!(buf.area.height > 0, "the default layout places modules");
+    }
+
+    /// A session that's gone takes its events and subagents with it.
+    #[tokio::test]
+    async fn a_vanished_session_clears_what_it_showed() {
+        use crate::data::store::NewWorkspace;
+        let dir = tempfile::tempdir().unwrap();
+        let store = Store::open_in_memory().unwrap();
+        let repo = store.add_repo(dir.path(), "r", "x").unwrap();
+        let ws = store
+            .insert_workspace(&NewWorkspace {
+                repo_id: repo,
+                name: "w",
+                branch: "w",
+                worktree_path: dir.path(),
+                yolo: false,
+                agent: crate::pty::session::AgentKind::Claude,
+                shared: false,
+            })
+            .unwrap();
+        let reg = Registry::new();
+        let facts = Facts::load(&store, ws, &reg, 0).unwrap();
+        let mut stale = DetailData::new(facts.clone());
+        stale.events = Some(WorkspaceEvents {
+            file_path: Some("/nonexistent/old.jsonl".into()),
+            ..Default::default()
+        });
+        let d = refresh(facts.clone(), Some(stale.clone())).await;
+        assert!(d.events.is_none(), "no primary agent, no session");
+        assert!(d.events_scanned);
+        // The same once the worktree is gone.
+        let mut gone = facts;
+        gone.workspace.worktree_path = "/nonexistent/wsx-mobile-gone".into();
+        stale.ahead_of_base = Some(3);
+        let d = refresh(gone, Some(stale)).await;
+        assert!(d.events.is_none() && d.ahead_of_base.is_none());
     }
 }

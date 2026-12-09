@@ -22,6 +22,8 @@ You can also write your own modules in Lua: see [Custom modules](custom-modules.
 
 `session_summary` falls back to the session's first prompt when the agent hasn't written a recap. Scroll a container with the mouse wheel.
 
+[`wsx mobile`](../integrations/remote-access.md#wsx-mobile) shows the same modules under a repo's workspace list for the selected workspace. A phone has no room for columns, so every container takes the full width, one under the next in row order, each as tall as its content. Its status comes from the agent's reported status, not the terminal.
+
 `changed_files` isn't in the default layout either. It lists the same files as the [side panel](side-panel.md)'s Files tab. Press `Tab` to focus it, `j` / `k` to move through the files, `enter` to open the cursor's file in the [diff viewer](side-panel.md#the-diff-viewer), and `o` to open it in the editor. In the viewer, `[` / `]` step through the files and move the module's cursor with them.
 
 `agents` isn't in the default layout; add it to a container to show it. It counts the subagents (from Claude's Agent tool) running across the workspace's Claude sessions, the primary's and any peers', and lists each with its task, how long it has run, its type and its latest tool call, named the way Claude Code's footer names it:

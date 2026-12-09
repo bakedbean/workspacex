@@ -45,10 +45,10 @@ It runs next to the dashboard and doesn't replace it. Keep a dashboard running o
 | Screen | What it shows |
 | --- | --- |
 | Repos | Repos with workspaces first, with counts of blocked (`!`) and working (`●`) workspaces. |
-| Workspaces | The dashboard's groups: sections by PR state (No PR, Draft, Open, Done) unless `G` turned them off in the [repo focus view](../dashboard/repo-focus.md#sections), then a folded summary per hide rule (`▸ #parked · 4 hidden`). Within each, blocked workspaces come first, then working ones. Each row shows the reported status, its message or recap, and the PR. |
+| Workspaces | The dashboard's groups: sections by PR state (No PR, Draft, Open, Done) unless `G` turned them off in the [repo focus view](../dashboard/repo-focus.md#sections), then a folded summary per hide rule (`▸ #parked · 4 hidden`). Within each, blocked workspaces come first, then working ones. Each row shows the reported status, its message or recap, and the PR. Below the rows, the selected workspace's [detail bar](../dashboard/detail-bar.md) modules follow in one column, each box as tall as its content. |
 | Chat | The agent's recent turns, with its last reply in full. It flags a question the agent asked or a tool call that seems stuck at a permission prompt, and lists messages that haven't reached the agent yet. |
 
-Open a row by tapping it, or with `↑`/`↓` and `Enter`, or by typing its number (headers aren't counted). Tapping a section or hidden-group header, or `Enter` on it, folds or unfolds it, until `wsx mobile` quits. Groups use the PR states and status the host last recorded. `Esc` goes back. Rows and buttons respond to taps when the terminal sends mouse clicks.
+Tap a workspace to select it and show its modules below the list, and tap it again to open its chat. `↑`/`↓` and `Enter`, or typing a row's number (headers aren't counted), open it too. Swipe to scroll the page down to the modules. Tapping a section or hidden-group header, or `Enter` on it, folds or unfolds it, until `wsx mobile` quits. Groups use the PR states and status the host last recorded. `Esc` goes back. Rows and buttons respond to taps when the terminal sends mouse clicks.
 
 In a chat:
 

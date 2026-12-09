@@ -221,6 +221,7 @@ pub async fn refresh(facts: Facts, data: Option<DetailData>) -> DetailData {
     };
     let path = d.facts.workspace.worktree_path.clone();
     if !path.exists() {
+        d.events_scanned = true;
         return d;
     }
     tail_events(&mut d).await;
@@ -276,6 +277,7 @@ pub async fn refresh(facts: Facts, data: Option<DetailData>) -> DetailData {
 /// workspace.
 async fn tail_events(d: &mut DetailData) {
     let Some(primary) = d.facts.roster.iter().find(|a| a.is_primary).cloned() else {
+        d.events_scanned = true;
         return;
     };
     let same_kind = d
@@ -306,7 +308,9 @@ async fn tail_events(d: &mut DetailData) {
             crate::activity::apply_tail_update(evt, file, from, update);
             d.events_scanned = true;
         }
-        Ok(None) => {}
+        // No transcript (yet): nothing is loading, so say so rather than
+        // `loading…`.
+        Ok(None) => d.events_scanned = true,
         // A panicked read keeps what we had; the next tick retries.
         Err(_) => {}
     }
@@ -357,7 +361,6 @@ mod tests {
         assert_eq!(facts.workspace.name, "w");
         let d = refresh(facts, None).await;
         assert_eq!(d.id(), ws);
-        assert!(!d.events_scanned);
         let buf = d.render(&reg, 30, 0, &Theme::default());
         assert!(buf.area.height > 0, "the default layout places modules");
     }

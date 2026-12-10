@@ -227,7 +227,8 @@ impl App {
     /// process saw — so a cold start opens populated instead of blank until
     /// the network poll gets round to each workspace. Only the values are
     /// seeded, never the throttle stamps, so every workspace is still
-    /// re-polled on the first PR pass.
+    /// re-polled on the first PR pass, except a dormant one (see
+    /// `App::poll_dormant`), which keeps the seeded value until it wakes.
     ///
     /// The cached diff counts are deliberately not seeded: the desktop
     /// writer diffs against `origin/HEAD`, the dashboard against the repo's
@@ -778,8 +779,8 @@ pub struct App {
     pub procs_link_rect: Option<(crate::data::store::WorkspaceId, ratatui::layout::Rect)>,
     /// Last epoch-ms we attempted a PR fetch per workspace (throttle key).
     pub pr_last_poll_ms: std::collections::HashMap<crate::data::store::WorkspaceId, i64>,
-    /// Dormant workspaces whose session was live on the last local pass, so
-    /// the pass after it exits still tails the final transcript lines.
+    /// Workspaces whose session was live on the last local pass, so a dormant
+    /// one still tails the final transcript lines on the pass after it exits.
     pub dormant_tail_live: std::collections::HashSet<crate::data::store::WorkspaceId>,
     /// Last epoch-ms we attempted a `git diff --shortstat` per workspace
     /// (throttle key). 10s minimum interval keeps the dashboard

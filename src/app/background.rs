@@ -934,11 +934,14 @@ struct PollTarget {
     prefix: String,
     base_branch: Option<String>,
     agent: crate::pty::session::AgentKind,
+    /// See `App::poll_dormant`.
+    dormant: bool,
     /// Local loop only: skip the git work and refresh just the agent tail.
     agent_only: bool,
 }
 
 fn poll_targets(g: &crate::app::App) -> Vec<PollTarget> {
+    let view = g.poll_view();
     g.workspaces
         .iter()
         .filter_map(|(_, w)| {
@@ -952,29 +955,32 @@ fn poll_targets(g: &crate::app::App) -> Vec<PollTarget> {
                 prefix,
                 base_branch: repo.base_branch.clone(),
                 agent: w.agent,
+                dormant: g.poll_dormant(&view, w, repo),
                 agent_only: false,
             })
         })
         .collect()
 }
 
-/// The local loop's targets. A dormant workspace (see `App::poll_dormant`)
-/// that already has a git snapshot skips the git work, and keeps its agent
-/// tail only while a session runs there, plus one pass after it exits.
+/// The local loop's targets. A dormant workspace that already has a git
+/// snapshot skips the git work, and keeps its agent tail only while a session
+/// runs there, plus one pass after it exits.
 fn local_targets(g: &mut crate::app::App) -> Vec<PollTarget> {
     let mut live_now = std::collections::HashSet::new();
     let targets = poll_targets(g)
         .into_iter()
         .filter_map(|mut t| {
-            if !g.workspace_status.contains_key(&t.id) || !g.poll_dormant(t.id) {
+            // Recorded for every target, so a session that exits on the pass
+            // its workspace turns dormant still gets the trailing tail.
+            let live = g.session_live(t.id);
+            if live {
+                live_now.insert(t.id);
+            }
+            if !t.dormant || !g.workspace_status.contains_key(&t.id) {
                 return Some(t);
             }
             t.agent_only = true;
-            if g.session_live(t.id) {
-                live_now.insert(t.id);
-                return Some(t);
-            }
-            g.dormant_tail_live.contains(&t.id).then_some(t)
+            (live || g.dormant_tail_live.contains(&t.id)).then_some(t)
         })
         .collect();
     g.dormant_tail_live = live_now;
@@ -1039,6 +1045,7 @@ async fn refresh_local(app: SharedApp, t: PollTarget) {
         prefix,
         base_branch,
         agent: ws_agent,
+        dormant: _,
         agent_only,
     } = t;
     if !path.exists() {
@@ -1311,7 +1318,7 @@ fn pr_targets(g: &crate::app::App, now_ms: i64) -> Vec<PollTarget> {
     let mut due: Vec<PollTarget> = poll_targets(g)
         .into_iter()
         .filter(|t| pr_poll_due(g, t.id, now_ms))
-        .filter(|t| !(g.pr_lifecycle.contains_key(&t.id) && g.poll_dormant(t.id)))
+        .filter(|t| !(t.dormant && g.pr_lifecycle.contains_key(&t.id)))
         .collect();
     due.sort_by_key(|t| selected != Some(crate::app::SelectionTarget::Workspace(t.id)));
     due
@@ -1746,6 +1753,17 @@ mod dormancy_tests {
         );
         app.dashboard.filter = None;
 
+        app.modal = Some(crate::ui::modal::Modal::UpdatesPanel {
+            selected: 0,
+            filter: Some("park".into()),
+        });
+        assert_eq!(
+            ids(&pr_targets(&app, 0)),
+            vec![ws],
+            "so does the updates panel's"
+        );
+        app.modal = None;
+
         app.dashboard.expanded_hidden.insert((repo, rule));
         assert_eq!(ids(&local_targets(&mut app)), vec![ws]);
         assert_eq!(ids(&pr_targets(&app, 0)), vec![ws]);
@@ -1775,6 +1793,50 @@ mod dormancy_tests {
             vec![ws],
             "trailing pass after exit"
         );
+        assert!(local_targets(&mut app).is_empty());
+    }
+
+    #[tokio::test]
+    async fn any_attached_pane_wakes_its_workspace() {
+        let mut app = app();
+        let ws = merged(&mut app, "split");
+        let inst = app
+            .store
+            .add_workspace_agent(ws, crate::pty::session::AgentKind::Claude)
+            .unwrap();
+        app.view = crate::ui::View::Attached(crate::ui::AttachedState::single(
+            crate::ui::split::AttachTarget {
+                workspace_id: ws,
+                instance: inst.id,
+            },
+        ));
+        assert_eq!(ids(&pr_targets(&app, 0)), vec![ws]);
+    }
+
+    /// A session that exits on the pass its workspace turns dormant still
+    /// gets the trailing tail.
+    #[tokio::test]
+    async fn exit_while_losing_focus_still_gets_the_trailing_tail() {
+        let mut app = app();
+        let ws = merged(&mut app, "leaving");
+        let inst = app
+            .store
+            .add_workspace_agent(ws, crate::pty::session::AgentKind::Claude)
+            .unwrap();
+        app.refresh().unwrap();
+        app.workspace_status.insert(ws, Default::default());
+        app.pr_lifecycle.insert(ws, BranchLifecycle::PrMerged);
+        app.test_spawn_session(inst.id, SessionStatus::Running { pid: 2 });
+        app.dashboard.selection = Some(SelectionTarget::Workspace(ws));
+        let targets = local_targets(&mut app);
+        assert!(!targets[0].agent_only, "focused: full refresh");
+
+        app.dashboard.selection = None;
+        *app.sessions.get(inst.id).unwrap().status.write().unwrap() =
+            SessionStatus::Exited { code: 0 };
+        let targets = local_targets(&mut app);
+        assert_eq!(ids(&targets), vec![ws]);
+        assert!(targets[0].agent_only);
         assert!(local_targets(&mut app).is_empty());
     }
 }

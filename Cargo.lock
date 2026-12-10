@@ -2717,7 +2717,7 @@ dependencies = [
 
 [[package]]
 name = "wsx"
-version = "0.1.7"
+version = "0.2.0"
 dependencies = [
  "crossterm",
  "dirs 7.0.0",

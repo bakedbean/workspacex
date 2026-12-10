@@ -58,7 +58,7 @@ The first line counts the commits the base branch lacks, then where the branch s
 
 Below the bars, the commits the base branch lacks are listed newest first, each short hash followed by the commit's subject, as in the [side panel](side-panel.md)'s Commits tab. A long subject wraps under itself. In a column too narrow for that, each hash gets a line of its own above its subject. The list stops at 200 commits and then says how many older ones it left out. Scroll the container with the mouse wheel to see a long list.
 
-The counts against the base branch, the bars and the commit list need the repo's `base_branch` set, and they refresh every 10 seconds. The upstream and uncommitted counts refresh with the dashboard's 2-second poll.
+The counts against the base branch, the bars and the commit list need the repo's `base_branch` set, and they refresh every 10 seconds. The upstream and uncommitted counts refresh every 5 seconds, or every 2 seconds for the selected workspace and any you're attached to.
 
 ## Arranging modules
 

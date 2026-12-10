@@ -1101,6 +1101,7 @@ async fn refresh_local(app: SharedApp, t: PollTarget) {
             g.pr_unresolved.remove(&id);
             g.pr_comments.remove(&id);
             g.pr_last_poll_ms.remove(&id);
+            g.pr_no_pr_streak.remove(&id);
             // The persisted row too, not just these in-memory maps:
             // `wsx waybar menu-entries` and `wsx menubar plugin` are
             // separate short-lived processes that render from
@@ -1128,8 +1129,7 @@ async fn refresh_local(app: SharedApp, t: PollTarget) {
 
     // 2) Workspace status — refresh the cache for this workspace.
     if let Ok(status) = crate::git::workspace_status(&path).await {
-        let mut g = app.lock().await;
-        g.workspace_status.insert(id, status);
+        record_workspace_status(&mut *app.lock().await, id, status);
     }
 
     // 2b) Diff stats vs. base branch (for dashboard +N/-M column).
@@ -1287,7 +1287,8 @@ async fn refresh_subagents(
 }
 
 /// PR lifecycle for every workspace, throttled to once per 30s each — `gh`
-/// is a network call, so it doesn't run every tick. The selected workspace
+/// is a network call, so it doesn't run every tick. A branch with no PR
+/// backs off further; see [`pr_poll_interval_ms`]. The selected workspace
 /// goes first so the row you're looking at fills in soonest.
 async fn pr_poll<F, Fut>(app: SharedApp, fetch_pr: F)
 where
@@ -1311,7 +1312,8 @@ where
                     // a row that waited its turn behind slow fetches is
                     // stamped with when it actually went out, so it isn't
                     // due again the moment the pass ends.
-                    let Some(started_ms) = claim_pr_poll(&mut *app.lock().await, t.id, &t.branch)
+                    let Some(started_ms) =
+                        claim_pr_poll(&mut *app.lock().await, t.id, &t.branch, t.focused)
                     else {
                         return;
                     };
@@ -1338,7 +1340,7 @@ fn pr_targets(g: &crate::app::App, now_ms: i64) -> Vec<PollTarget> {
     let selected = g.selected_target();
     let mut due: Vec<PollTarget> = poll_targets(g)
         .into_iter()
-        .filter(|t| pr_poll_due(g, t.id, now_ms))
+        .filter(|t| pr_poll_due(g, t.id, t.focused, now_ms))
         .filter(|t| !(t.dormant && g.pr_lifecycle.contains_key(&t.id)))
         .collect();
     due.sort_by_key(|t| selected != Some(crate::app::SelectionTarget::Workspace(t.id)));
@@ -1387,10 +1389,47 @@ where
 /// How long a workspace's PR state is trusted before it is fetched again.
 const PR_POLL_INTERVAL_MS: i64 = 30_000;
 
-fn pr_poll_due(g: &crate::app::App, id: WorkspaceId, now_ms: i64) -> bool {
+/// Ceiling for the doubling interval of a branch that keeps finding no PR.
+/// Also the worst-case pickup delay for a PR no push signal announced.
+const NO_PR_POLL_MAX_MS: i64 = 300_000;
+
+/// The PR poll interval for `id`: doubles per consecutive no-PR result up to
+/// [`NO_PR_POLL_MAX_MS`], except while focused.
+fn pr_poll_interval_ms(g: &crate::app::App, id: WorkspaceId, focused: bool) -> i64 {
+    let streak = g.pr_no_pr_streak.get(&id).copied().unwrap_or(0);
+    if focused || streak == 0 {
+        return PR_POLL_INTERVAL_MS;
+    }
+    PR_POLL_INTERVAL_MS
+        .saturating_mul(1 << streak.min(16))
+        .min(NO_PR_POLL_MAX_MS)
+}
+
+fn pr_poll_due(g: &crate::app::App, id: WorkspaceId, focused: bool, now_ms: i64) -> bool {
+    let interval = pr_poll_interval_ms(g, id, focused);
     g.pr_last_poll_ms
         .get(&id)
-        .is_none_or(|last| now_ms.saturating_sub(*last) >= PR_POLL_INTERVAL_MS)
+        .is_none_or(|last| now_ms.saturating_sub(*last) >= interval)
+}
+
+/// Cache `id`'s git status, dropping its no-PR backoff when the change
+/// [`looks_pushed`].
+fn record_workspace_status(
+    g: &mut crate::app::App,
+    id: WorkspaceId,
+    status: crate::git::WorkspaceStatus,
+) {
+    let prev = g.workspace_status.insert(id, status);
+    if prev.is_some_and(|prev| looks_pushed(&prev, &status)) {
+        g.pr_no_pr_streak.remove(&id);
+    }
+}
+
+/// Whether a git status change looks like a push: an upstream appeared or
+/// the ahead count dropped. Resets the no-PR backoff, since a push usually
+/// precedes `gh pr create`.
+fn looks_pushed(prev: &crate::git::WorkspaceStatus, now: &crate::git::WorkspaceStatus) -> bool {
+    (!prev.upstream && now.upstream) || now.ahead < prev.ahead
 }
 
 /// Stamp `id`'s PR fetch as starting now, if it is still due and still on
@@ -1400,7 +1439,12 @@ fn pr_poll_due(g: &crate::app::App, id: WorkspaceId, now_ms: i64) -> bool {
 /// drift cleared the throttle so the next tick fetches the new branch at
 /// once, and a stamp here would push that back a full interval for a fetch
 /// `commit_pr_status` would only discard.
-fn claim_pr_poll(g: &mut crate::app::App, id: WorkspaceId, branch: &str) -> Option<i64> {
+fn claim_pr_poll(
+    g: &mut crate::app::App,
+    id: WorkspaceId,
+    branch: &str,
+    focused: bool,
+) -> Option<i64> {
     let current = g
         .workspaces
         .iter()
@@ -1410,7 +1454,7 @@ fn claim_pr_poll(g: &mut crate::app::App, id: WorkspaceId, branch: &str) -> Opti
         return None;
     }
     let now_ms = crate::util::time::now_ms();
-    if !pr_poll_due(g, id, now_ms) {
+    if !pr_poll_due(g, id, focused, now_ms) {
         return None;
     }
     g.pr_last_poll_ms.insert(id, now_ms);
@@ -1438,6 +1482,11 @@ async fn commit_pr_status(
         return;
     }
     g.pr_lifecycle.insert(id, status.lifecycle);
+    if status.lifecycle == crate::git::forge::BranchLifecycle::NoPr {
+        *g.pr_no_pr_streak.entry(id).or_insert(0) += 1;
+    } else {
+        g.pr_no_pr_streak.remove(&id);
+    }
     match status.number {
         Some(n) => {
             g.pr_number.insert(id, n);
@@ -1507,11 +1556,16 @@ mod pr_commit_tests {
         let ws = app.test_workspace("claimed");
 
         let started =
-            claim_pr_poll(&mut app, ws, "wsx/claimed").expect("a never-polled row is due");
+            claim_pr_poll(&mut app, ws, "wsx/claimed", false).expect("a never-polled row is due");
         assert_eq!(app.pr_last_poll_ms.get(&ws), Some(&started));
-        assert!(claim_pr_poll(&mut app, ws, "wsx/claimed").is_none());
-        assert!(!pr_poll_due(&app, ws, started + PR_POLL_INTERVAL_MS - 1));
-        assert!(pr_poll_due(&app, ws, started + PR_POLL_INTERVAL_MS));
+        assert!(claim_pr_poll(&mut app, ws, "wsx/claimed", false).is_none());
+        assert!(!pr_poll_due(
+            &app,
+            ws,
+            false,
+            started + PR_POLL_INTERVAL_MS - 1
+        ));
+        assert!(pr_poll_due(&app, ws, false, started + PR_POLL_INTERVAL_MS));
     }
 
     /// A row that drifted while it queued is not claimed for its old
@@ -1522,9 +1576,9 @@ mod pr_commit_tests {
         let mut app = crate::app::App::new(store, "/tmp/wsx-test".into()).unwrap();
         let ws = app.test_workspace("drifted");
 
-        assert!(claim_pr_poll(&mut app, ws, "wsx/old-name").is_none());
+        assert!(claim_pr_poll(&mut app, ws, "wsx/old-name", false).is_none());
         assert!(!app.pr_last_poll_ms.contains_key(&ws));
-        assert!(claim_pr_poll(&mut app, ws, "wsx/drifted").is_some());
+        assert!(claim_pr_poll(&mut app, ws, "wsx/drifted", false).is_some());
     }
 
     /// The PR loop runs beside the local loop, so a fetch can still be in
@@ -1940,5 +1994,137 @@ mod git_cadence_tests {
 
         crate::app::session::schedule_detach_refresh(&mut app, [ws]);
         assert!(git_due(&mut app, ws, 4_000));
+    }
+}
+
+#[cfg(test)]
+mod no_pr_backoff_tests {
+    use super::*;
+    use crate::app::SelectionTarget;
+    use crate::git::WorkspaceStatus;
+    use crate::git::forge::{BranchLifecycle, PrStatus};
+    use std::sync::Arc;
+    use tokio::sync::Mutex;
+
+    fn status(lifecycle: BranchLifecycle) -> PrStatus {
+        PrStatus {
+            lifecycle,
+            number: (lifecycle != BranchLifecycle::NoPr).then_some(7),
+            url: None,
+            review: None,
+            unresolved: None,
+            comments: None,
+        }
+    }
+
+    fn shared(name: &str) -> (SharedApp, WorkspaceId) {
+        let store = crate::data::store::Store::open_in_memory().unwrap();
+        let mut app = crate::app::App::new(store, "/tmp/wsx-test".into()).unwrap();
+        let ws = app.test_workspace(name);
+        (Arc::new(Mutex::new(app)), ws)
+    }
+
+    /// Commit a poll result stamped at `at`, as `pr_poll` would.
+    async fn poll_at(app: &SharedApp, ws: WorkspaceId, branch: &str, lc: BranchLifecycle, at: i64) {
+        app.lock().await.pr_last_poll_ms.insert(ws, at);
+        commit_pr_status(app, ws, branch, status(lc), at).await;
+    }
+
+    /// The gap until the row is next due, scanning in 1s steps from `from`.
+    fn next_due_gap(g: &crate::app::App, from: i64) -> i64 {
+        (0..=NO_PR_POLL_MAX_MS / 1000)
+            .map(|s| s * 1000)
+            .find(|gap| !pr_targets(g, from + gap).is_empty())
+            .expect("due within the cap")
+    }
+
+    #[tokio::test]
+    async fn no_pr_branch_backs_off_doubling_up_to_the_cap() {
+        let (app, ws) = shared("nopr");
+        let mut gaps = Vec::new();
+        let mut at = 1_000_000;
+        for _ in 0..6 {
+            poll_at(&app, ws, "wsx/nopr", BranchLifecycle::NoPr, at).await;
+            let gap = next_due_gap(&*app.lock().await, at);
+            gaps.push(gap);
+            at += gap;
+        }
+        assert_eq!(
+            gaps,
+            vec![60_000, 120_000, 240_000, 300_000, 300_000, 300_000]
+        );
+    }
+
+    #[tokio::test]
+    async fn finding_a_pr_restores_the_base_interval() {
+        let (app, ws) = shared("opened");
+        for i in 0..4 {
+            poll_at(&app, ws, "wsx/opened", BranchLifecycle::NoPr, i * 1_000_000).await;
+        }
+        poll_at(&app, ws, "wsx/opened", BranchLifecycle::PrOpen, 5_000_000).await;
+        let g = app.lock().await;
+        assert!(!g.pr_no_pr_streak.contains_key(&ws));
+        assert_eq!(next_due_gap(&g, 5_000_000), PR_POLL_INTERVAL_MS);
+    }
+
+    #[tokio::test]
+    async fn cursor_polls_a_no_pr_workspace_at_the_base_interval() {
+        let (app, ws) = shared("looked");
+        for i in 0..5 {
+            poll_at(&app, ws, "wsx/looked", BranchLifecycle::NoPr, i * 1_000_000).await;
+        }
+        let mut g = app.lock().await;
+        let at = 4_000_000 + PR_POLL_INTERVAL_MS;
+        assert!(pr_targets(&g, at).is_empty());
+        g.dashboard.selection = Some(SelectionTarget::Workspace(ws));
+        assert_eq!(pr_targets(&g, at).len(), 1);
+        assert!(claim_pr_poll(&mut g, ws, "wsx/looked", true).is_some());
+    }
+
+    #[tokio::test]
+    async fn a_push_restores_the_base_interval() {
+        let (app, ws) = shared("pushed");
+        let mut g = app.lock().await;
+        let unpushed = WorkspaceStatus {
+            ahead: 3,
+            upstream: true,
+            ..Default::default()
+        };
+        record_workspace_status(&mut g, ws, unpushed);
+        g.pr_no_pr_streak.insert(ws, 4);
+
+        // A new commit is not a push.
+        record_workspace_status(
+            &mut g,
+            ws,
+            WorkspaceStatus {
+                ahead: 4,
+                ..unpushed
+            },
+        );
+        assert_eq!(g.pr_no_pr_streak.get(&ws), Some(&4));
+
+        // `git push -u`: now tracks its own remote branch, nothing ahead.
+        record_workspace_status(
+            &mut g,
+            ws,
+            WorkspaceStatus {
+                ahead: 0,
+                ..unpushed
+            },
+        );
+        assert!(!g.pr_no_pr_streak.contains_key(&ws));
+    }
+
+    #[test]
+    fn an_upstream_appearing_looks_pushed() {
+        let none = WorkspaceStatus::default();
+        let tracked = WorkspaceStatus {
+            upstream: true,
+            ..none
+        };
+        assert!(looks_pushed(&none, &tracked));
+        assert!(!looks_pushed(&tracked, &none));
+        assert!(!looks_pushed(&tracked, &tracked));
     }
 }

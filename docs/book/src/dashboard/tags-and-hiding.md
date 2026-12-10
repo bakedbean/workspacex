@@ -88,7 +88,7 @@ Each still loads once so its row isn't blank, and a running agent's activity kee
 - Expand its group.
 - Search with `/`, a status filter, or the updates panel's search.
 
-A workspace whose branch has no PR yet keeps refreshing, but checks GitHub less often each time it finds none: every 30 seconds at first, slowing to every 5 minutes. It goes back to every 30 seconds when you push (an upstream appears or the commits-ahead count drops), when a PR turns up, and whenever the cursor is on it or it's attached.
+A workspace whose branch has no PR yet keeps refreshing, but checks GitHub less often each time it finds none: 1 minute after the first miss, then 2, 4, and at most every 5 minutes. It returns to every 30 seconds when a PR turns up, while the cursor is on it or it's attached, and when wsx sees the branch pushed from this machine (its remote-tracking ref moved). A PR pushed from somewhere else shows up within 5 minutes, or as soon as you move the cursor onto the workspace.
 
 ## Searching
 

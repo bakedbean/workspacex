@@ -127,6 +127,39 @@ impl App {
         }) || self.shared_detached.contains(&ws)
     }
 
+    /// Whether the user is looking at `ws`: the dashboard cursor is on it, or
+    /// an attached pane shows it.
+    pub(crate) fn workspace_in_focus(&self, ws: crate::data::store::WorkspaceId) -> bool {
+        if self.selected_target() == Some(SelectionTarget::Workspace(ws)) {
+            return true;
+        }
+        matches!(&self.view, crate::ui::View::Attached(s)
+            if s.leaves().iter().any(|t| t.workspace_id == ws))
+    }
+
+    /// Whether `ws` sits in a hidden group the dashboard shows collapsed. An
+    /// active filter lists hidden rows flat, so nothing is collapsed then.
+    pub(crate) fn in_collapsed_hidden_group(&self, ws: crate::data::store::WorkspaceId) -> bool {
+        let filtering = self
+            .dashboard
+            .filter
+            .as_deref()
+            .is_some_and(|f| !f.is_empty())
+            || self.dashboard.status_filter.is_some();
+        !filtering
+            && self
+                .hidden_group_of(ws)
+                .is_some_and(|key| !self.dashboard.expanded_hidden.contains(&key))
+    }
+
+    /// Whether the poll loops leave `ws` alone: a merged PR or a collapsed
+    /// hidden group, and not in focus.
+    pub(crate) fn poll_dormant(&self, ws: crate::data::store::WorkspaceId) -> bool {
+        !self.workspace_in_focus(ws)
+            && (self.pr_lifecycle.get(&ws) == Some(&crate::git::forge::BranchLifecycle::PrMerged)
+                || self.in_collapsed_hidden_group(ws))
+    }
+
     /// The group whose rule hides `ws`, ignoring any active `/` filter.
     pub(crate) fn hidden_group_of(
         &self,

@@ -934,6 +934,8 @@ struct PollTarget {
     prefix: String,
     base_branch: Option<String>,
     agent: crate::pty::session::AgentKind,
+    /// Local loop only: skip the git work and refresh just the agent tail.
+    agent_only: bool,
 }
 
 fn poll_targets(g: &crate::app::App) -> Vec<PollTarget> {
@@ -950,9 +952,33 @@ fn poll_targets(g: &crate::app::App) -> Vec<PollTarget> {
                 prefix,
                 base_branch: repo.base_branch.clone(),
                 agent: w.agent,
+                agent_only: false,
             })
         })
         .collect()
+}
+
+/// The local loop's targets. A dormant workspace (see `App::poll_dormant`)
+/// that already has a git snapshot skips the git work, and keeps its agent
+/// tail only while a session runs there, plus one pass after it exits.
+fn local_targets(g: &mut crate::app::App) -> Vec<PollTarget> {
+    let mut live_now = std::collections::HashSet::new();
+    let targets = poll_targets(g)
+        .into_iter()
+        .filter_map(|mut t| {
+            if !g.workspace_status.contains_key(&t.id) || !g.poll_dormant(t.id) {
+                return Some(t);
+            }
+            t.agent_only = true;
+            if g.session_live(t.id) {
+                live_now.insert(t.id);
+                return Some(t);
+            }
+            g.dormant_tail_live.contains(&t.id).then_some(t)
+        })
+        .collect();
+    g.dormant_tail_live = live_now;
+    targets
 }
 
 /// A 2s ticker that never fires missed ticks back to back: after a slow
@@ -969,7 +995,7 @@ async fn local_poll(app: SharedApp) {
     let mut interval = poll_interval();
     loop {
         interval.tick().await;
-        let targets = poll_targets(&*app.lock().await);
+        let targets = local_targets(&mut *app.lock().await);
         futures::stream::iter(targets)
             .for_each_concurrent(LOCAL_POLL_CONCURRENCY, |t| refresh_local(app.clone(), t))
             .await;
@@ -1013,8 +1039,14 @@ async fn refresh_local(app: SharedApp, t: PollTarget) {
         prefix,
         base_branch,
         agent: ws_agent,
+        agent_only,
     } = t;
     if !path.exists() {
+        return;
+    }
+    if agent_only {
+        tail_workspace_events(app.clone(), id, path, ws_agent).await;
+        refresh_subagents(&app, id, ws_agent).await;
         return;
     }
 
@@ -1239,16 +1271,7 @@ where
     loop {
         interval.tick().await;
         let now_ms = crate::util::time::now_ms();
-        let mut due: Vec<PollTarget> = {
-            let g = app.lock().await;
-            let selected = g.selected_target();
-            let mut due: Vec<PollTarget> = poll_targets(&g)
-                .into_iter()
-                .filter(|t| pr_poll_due(&g, t.id, now_ms))
-                .collect();
-            due.sort_by_key(|t| selected != Some(crate::app::SelectionTarget::Workspace(t.id)));
-            due
-        };
+        let mut due = pr_targets(&*app.lock().await, now_ms);
         // Filesystem checks stay outside the lock the render loop needs.
         due.retain(|t| t.path.exists());
         futures::stream::iter(due)
@@ -1279,6 +1302,19 @@ where
         };
         settle_archived_parts(&app, &basic, now_ms).await;
     }
+}
+
+/// The workspaces due a PR fetch, selected one first. A dormant workspace
+/// keeps its known PR state; one with none yet is fetched once.
+fn pr_targets(g: &crate::app::App, now_ms: i64) -> Vec<PollTarget> {
+    let selected = g.selected_target();
+    let mut due: Vec<PollTarget> = poll_targets(g)
+        .into_iter()
+        .filter(|t| pr_poll_due(g, t.id, now_ms))
+        .filter(|t| !(g.pr_lifecycle.contains_key(&t.id) && g.poll_dormant(t.id)))
+        .collect();
+    due.sort_by_key(|t| selected != Some(crate::app::SelectionTarget::Workspace(t.id)));
+    due
 }
 
 /// Fetch archived series parts' PRs by number until they're merged or
@@ -1639,5 +1675,106 @@ mod series_settle_tests {
         let g = app.lock().await;
         assert_eq!(part1(&g), Some(BranchLifecycle::PrOpen));
         assert_eq!(g.store.unsettled_archived_parts().unwrap().len(), 1);
+    }
+}
+
+#[cfg(test)]
+mod dormancy_tests {
+    use super::*;
+    use crate::app::SelectionTarget;
+    use crate::data::hide_rules::{HideRule, HideRules};
+    use crate::git::forge::BranchLifecycle;
+    use crate::pty::session::SessionStatus;
+
+    fn app() -> crate::app::App {
+        let store = crate::data::store::Store::open_in_memory().unwrap();
+        crate::app::App::new(store, "/tmp/wsx-test".into()).unwrap()
+    }
+
+    fn ids(targets: &[PollTarget]) -> Vec<WorkspaceId> {
+        targets.iter().map(|t| t.id).collect()
+    }
+
+    /// `ws` with a git snapshot and a merged PR, cursor elsewhere.
+    fn merged(app: &mut crate::app::App, name: &str) -> WorkspaceId {
+        let ws = app.test_workspace(name);
+        app.workspace_status.insert(ws, Default::default());
+        app.pr_lifecycle.insert(ws, BranchLifecycle::PrMerged);
+        ws
+    }
+
+    #[tokio::test]
+    async fn merged_workspace_sleeps_until_the_cursor_lands_on_it() {
+        let mut app = app();
+        let ws = merged(&mut app, "done");
+        assert!(local_targets(&mut app).is_empty());
+        assert!(pr_targets(&app, 0).is_empty());
+
+        app.dashboard.selection = Some(SelectionTarget::Workspace(ws));
+        assert_eq!(ids(&local_targets(&mut app)), vec![ws]);
+        assert_eq!(ids(&pr_targets(&app, 0)), vec![ws]);
+    }
+
+    #[tokio::test]
+    async fn dormant_workspace_still_gets_a_first_snapshot() {
+        let mut app = app();
+        let ws = merged(&mut app, "fresh");
+        app.workspace_status.remove(&ws);
+        let targets = local_targets(&mut app);
+        assert_eq!(ids(&targets), vec![ws]);
+        assert!(!targets[0].agent_only);
+    }
+
+    #[tokio::test]
+    async fn collapsed_hidden_group_sleeps_until_expanded() {
+        let mut app = app();
+        let ws = app.test_workspace("parked");
+        app.workspace_status.insert(ws, Default::default());
+        app.pr_lifecycle.insert(ws, BranchLifecycle::PrOpen);
+        let rule = HideRule::tag("parked");
+        let repo = app.workspaces[0].0;
+        app.repos[0].hide_rules = HideRules::parse(Some("tag:parked"));
+        app.workspaces[0].1.tags = vec!["parked".into()];
+        assert!(local_targets(&mut app).is_empty());
+        assert!(pr_targets(&app, 0).is_empty());
+
+        app.dashboard.filter = Some("park".into());
+        assert_eq!(
+            ids(&pr_targets(&app, 0)),
+            vec![ws],
+            "a filter shows hidden rows"
+        );
+        app.dashboard.filter = None;
+
+        app.dashboard.expanded_hidden.insert((repo, rule));
+        assert_eq!(ids(&local_targets(&mut app)), vec![ws]);
+        assert_eq!(ids(&pr_targets(&app, 0)), vec![ws]);
+    }
+
+    #[tokio::test]
+    async fn dormant_workspace_tails_its_agent_while_live_and_once_after() {
+        let mut app = app();
+        let ws = merged(&mut app, "agent");
+        let inst = app
+            .store
+            .add_workspace_agent(ws, crate::pty::session::AgentKind::Claude)
+            .unwrap();
+        app.refresh().unwrap();
+        app.workspace_status.insert(ws, Default::default());
+        app.pr_lifecycle.insert(ws, BranchLifecycle::PrMerged);
+        app.test_spawn_session(inst.id, SessionStatus::Running { pid: 2 });
+
+        let targets = local_targets(&mut app);
+        assert_eq!(ids(&targets), vec![ws]);
+        assert!(targets[0].agent_only);
+
+        *app.sessions.get(inst.id).unwrap().status.write().unwrap() =
+            SessionStatus::Exited { code: 0 };
+        assert_eq!(
+            ids(&local_targets(&mut app)),
+            vec![ws],
+            "trailing pass after exit"
+        );
+        assert!(local_targets(&mut app).is_empty());
     }
 }

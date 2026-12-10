@@ -99,6 +99,7 @@ impl App {
             dashboard_unfocus_rect: None,
             procs_link_rect: None,
             pr_last_poll_ms: std::collections::HashMap::new(),
+            dormant_tail_live: std::collections::HashSet::new(),
             diff_last_poll_ms: std::collections::HashMap::new(),
             workspace_events: std::collections::HashMap::new(),
             agent_events: std::collections::HashMap::new(),
@@ -777,6 +778,9 @@ pub struct App {
     pub procs_link_rect: Option<(crate::data::store::WorkspaceId, ratatui::layout::Rect)>,
     /// Last epoch-ms we attempted a PR fetch per workspace (throttle key).
     pub pr_last_poll_ms: std::collections::HashMap<crate::data::store::WorkspaceId, i64>,
+    /// Dormant workspaces whose session was live on the last local pass, so
+    /// the pass after it exits still tails the final transcript lines.
+    pub dormant_tail_live: std::collections::HashSet<crate::data::store::WorkspaceId>,
     /// Last epoch-ms we attempted a `git diff --shortstat` per workspace
     /// (throttle key). 10s minimum interval keeps the dashboard
     /// `+N −N` cell fresh without re-running diff on every 2s tick.

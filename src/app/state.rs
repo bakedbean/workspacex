@@ -100,6 +100,7 @@ impl App {
             procs_link_rect: None,
             pr_last_poll_ms: std::collections::HashMap::new(),
             pr_no_pr_streak: std::collections::HashMap::new(),
+            pr_no_pr_refs: std::collections::HashMap::new(),
             dormant_tail_live: std::collections::HashSet::new(),
             git_last_poll_ms: std::collections::HashMap::new(),
             diff_last_poll_ms: std::collections::HashMap::new(),
@@ -784,6 +785,10 @@ pub struct App {
     /// Consecutive polls that found no PR for the branch; stretches its PR
     /// poll interval. Absent = the last poll found a PR, or none ran yet.
     pub pr_no_pr_streak: std::collections::HashMap<crate::data::store::WorkspaceId, u32>,
+    /// Remote-tracking refs of a no-PR branch, read before its last fetch;
+    /// a re-read that differs means a push and ends the backoff.
+    pub pr_no_pr_refs:
+        std::collections::HashMap<crate::data::store::WorkspaceId, crate::app::NoPrRefs>,
     /// Workspaces whose session was live on the last local pass, so a dormant
     /// one still tails the final transcript lines on the pass after it exits.
     pub dormant_tail_live: std::collections::HashSet<crate::data::store::WorkspaceId>,

@@ -101,3 +101,11 @@ impl DetailBarDrag {
 /// to the largest selectable usage-graph window (30 days), so the setting is
 /// purely a view over already-collected data rather than affecting retention.
 pub(crate) const MAX_ACTIVITY_HOURS: u64 = 720;
+
+/// A no-PR branch's remote-tracking refs (`App::pr_no_pr_refs`) and when
+/// they were last re-read.
+#[derive(Debug, Clone, PartialEq, Eq)]
+pub struct NoPrRefs {
+    pub refs: String,
+    pub probed_ms: i64,
+}

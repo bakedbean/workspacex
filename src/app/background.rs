@@ -1102,6 +1102,7 @@ async fn refresh_local(app: SharedApp, t: PollTarget) {
             g.pr_comments.remove(&id);
             g.pr_last_poll_ms.remove(&id);
             g.pr_no_pr_streak.remove(&id);
+            g.pr_no_pr_refs.remove(&id);
             // The persisted row too, not just these in-memory maps:
             // `wsx waybar menu-entries` and `wsx menubar plugin` are
             // separate short-lived processes that render from
@@ -1129,7 +1130,8 @@ async fn refresh_local(app: SharedApp, t: PollTarget) {
 
     // 2) Workspace status — refresh the cache for this workspace.
     if let Ok(status) = crate::git::workspace_status(&path).await {
-        record_workspace_status(&mut *app.lock().await, id, status);
+        let mut g = app.lock().await;
+        g.workspace_status.insert(id, status);
     }
 
     // 2b) Diff stats vs. base branch (for dashboard +N/-M column).
@@ -1300,6 +1302,16 @@ where
     loop {
         interval.tick().await;
         let now_ms = crate::util::time::now_ms();
+        let probes = ref_probe_targets(&*app.lock().await, now_ms);
+        futures::stream::iter(probes)
+            .for_each_concurrent(PR_POLL_CONCURRENCY, |t| {
+                let app = app.clone();
+                async move {
+                    let refs = crate::git::remote_branch_refs(&t.path, &t.branch).await;
+                    record_ref_probe(&mut *app.lock().await, t.id, &t.branch, refs, now_ms);
+                }
+            })
+            .await;
         let mut due = pr_targets(&*app.lock().await, now_ms);
         // Filesystem checks stay outside the lock the render loop needs.
         due.retain(|t| t.path.exists());
@@ -1312,16 +1324,40 @@ where
                     // a row that waited its turn behind slow fetches is
                     // stamped with when it actually went out, so it isn't
                     // due again the moment the pass ends.
-                    let Some(started_ms) =
-                        claim_pr_poll(&mut *app.lock().await, t.id, &t.branch, t.focused)
-                    else {
-                        return;
+                    let (started_ms, maybe_no_pr) = {
+                        let mut g = app.lock().await;
+                        let Some(started) = claim_pr_poll(&mut g, t.id, &t.branch, t.focused)
+                        else {
+                            return;
+                        };
+                        let lc = g.pr_lifecycle.get(&t.id);
+                        (
+                            started,
+                            lc.is_none_or(|lc| *lc == crate::git::forge::BranchLifecycle::NoPr),
+                        )
+                    };
+                    // Read before the fetch, so a push racing it moves the
+                    // refs past this baseline rather than into it.
+                    let refs = if maybe_no_pr {
+                        crate::git::remote_branch_refs(&t.path, &t.branch).await
+                    } else {
+                        None
                     };
                     // Ok(None) → leave any existing cached value alone;
                     // better than clobbering a previously-known state on a
                     // transient network error.
                     if let Ok(Some(status)) = fetch_pr(t.path.clone(), t.branch.clone()).await {
+                        let no_pr = status.lifecycle == crate::git::forge::BranchLifecycle::NoPr;
                         commit_pr_status(&app, t.id, &t.branch, status, started_ms).await;
+                        if let (true, Some(refs)) = (no_pr, refs) {
+                            record_no_pr_refs(
+                                &mut *app.lock().await,
+                                t.id,
+                                &t.branch,
+                                refs,
+                                started_ms,
+                            );
+                        }
                     }
                 }
             })
@@ -1331,6 +1367,27 @@ where
             crate::git::forge::fetch_pr_status_basic(&path, &n).await
         };
         settle_archived_parts(&app, &basic, now_ms).await;
+    }
+}
+
+/// Baseline for [`record_ref_probe`]: `id`'s remote-tracking refs as read
+/// just before a fetch that found no PR.
+fn record_no_pr_refs(
+    g: &mut crate::app::App,
+    id: WorkspaceId,
+    branch: &str,
+    refs: String,
+    now_ms: i64,
+) {
+    let current = g.workspaces.iter().find(|(_, w)| w.id == id);
+    if current.map(|(_, w)| w.branch.as_str()) == Some(branch) {
+        g.pr_no_pr_refs.insert(
+            id,
+            crate::app::NoPrRefs {
+                refs,
+                probed_ms: now_ms,
+            },
+        );
     }
 }
 
@@ -1390,7 +1447,8 @@ where
 const PR_POLL_INTERVAL_MS: i64 = 30_000;
 
 /// Ceiling for the doubling interval of a branch that keeps finding no PR.
-/// Also the worst-case pickup delay for a PR no push signal announced.
+/// Also the worst-case pickup delay for a PR whose push moved no
+/// remote-tracking ref here (pushed from another clone).
 const NO_PR_POLL_MAX_MS: i64 = 300_000;
 
 /// The PR poll interval for `id`: doubles per consecutive no-PR result up to
@@ -1412,24 +1470,45 @@ fn pr_poll_due(g: &crate::app::App, id: WorkspaceId, focused: bool, now_ms: i64)
         .is_none_or(|last| now_ms.saturating_sub(*last) >= interval)
 }
 
-/// Cache `id`'s git status, dropping its no-PR backoff when the change
-/// [`looks_pushed`].
-fn record_workspace_status(
-    g: &mut crate::app::App,
-    id: WorkspaceId,
-    status: crate::git::WorkspaceStatus,
-) {
-    let prev = g.workspace_status.insert(id, status);
-    if prev.is_some_and(|prev| looks_pushed(&prev, &status)) {
-        g.pr_no_pr_streak.remove(&id);
-    }
+/// The backed-off no-PR workspaces whose remote-tracking refs are due a
+/// local re-read: unfocused, not yet due a fetch, and unprobed for a base
+/// interval. See [`record_ref_probe`].
+fn ref_probe_targets(g: &crate::app::App, now_ms: i64) -> Vec<PollTarget> {
+    poll_targets(g)
+        .into_iter()
+        .filter(|t| !t.dormant && !t.focused)
+        .filter(|t| g.pr_no_pr_streak.contains_key(&t.id))
+        .filter(|t| !pr_poll_due(g, t.id, false, now_ms))
+        .filter(|t| {
+            g.pr_no_pr_refs
+                .get(&t.id)
+                .is_some_and(|p| now_ms.saturating_sub(p.probed_ms) >= PR_POLL_INTERVAL_MS)
+        })
+        .collect()
 }
 
-/// Whether a git status change looks like a push: an upstream appeared or
-/// the ahead count dropped. Resets the no-PR backoff, since a push usually
-/// precedes `gh pr create`.
-fn looks_pushed(prev: &crate::git::WorkspaceStatus, now: &crate::git::WorkspaceStatus) -> bool {
-    (!prev.upstream && now.upstream) || now.ahead < prev.ahead
+/// Record a re-read of `id`'s remote-tracking refs. Refs that moved since
+/// the last no-PR fetch mean a push, so the backoff is dropped and the
+/// workspace is due a fetch at the base interval.
+fn record_ref_probe(
+    g: &mut crate::app::App,
+    id: WorkspaceId,
+    branch: &str,
+    refs: Option<String>,
+    now_ms: i64,
+) {
+    let current = g.workspaces.iter().find(|(_, w)| w.id == id);
+    if current.map(|(_, w)| w.branch.as_str()) != Some(branch) {
+        return;
+    }
+    let Some(probe) = g.pr_no_pr_refs.get_mut(&id) else {
+        return;
+    };
+    probe.probed_ms = now_ms;
+    if refs.is_some_and(|r| r != probe.refs) {
+        g.pr_no_pr_refs.remove(&id);
+        g.pr_no_pr_streak.remove(&id);
+    }
 }
 
 /// Stamp `id`'s PR fetch as starting now, if it is still due and still on
@@ -1486,6 +1565,7 @@ async fn commit_pr_status(
         *g.pr_no_pr_streak.entry(id).or_insert(0) += 1;
     } else {
         g.pr_no_pr_streak.remove(&id);
+        g.pr_no_pr_refs.remove(&id);
     }
     match status.number {
         Some(n) => {
@@ -2001,7 +2081,6 @@ mod git_cadence_tests {
 mod no_pr_backoff_tests {
     use super::*;
     use crate::app::SelectionTarget;
-    use crate::git::WorkspaceStatus;
     use crate::git::forge::{BranchLifecycle, PrStatus};
     use std::sync::Arc;
     use tokio::sync::Mutex;
@@ -2081,50 +2160,83 @@ mod no_pr_backoff_tests {
         assert!(claim_pr_poll(&mut g, ws, "wsx/looked", true).is_some());
     }
 
-    #[tokio::test]
-    async fn a_push_restores_the_base_interval() {
-        let (app, ws) = shared("pushed");
-        let mut g = app.lock().await;
-        let unpushed = WorkspaceStatus {
-            ahead: 3,
-            upstream: true,
-            ..Default::default()
-        };
-        record_workspace_status(&mut g, ws, unpushed);
-        g.pr_no_pr_streak.insert(ws, 4);
-
-        // A new commit is not a push.
-        record_workspace_status(
-            &mut g,
-            ws,
-            WorkspaceStatus {
-                ahead: 4,
-                ..unpushed
-            },
-        );
-        assert_eq!(g.pr_no_pr_streak.get(&ws), Some(&4));
-
-        // `git push -u`: now tracks its own remote branch, nothing ahead.
-        record_workspace_status(
-            &mut g,
-            ws,
-            WorkspaceStatus {
-                ahead: 0,
-                ..unpushed
-            },
-        );
-        assert!(!g.pr_no_pr_streak.contains_key(&ws));
+    /// `ws` backed off after `streak` no-PR fetches, the last at `at`,
+    /// with `refs` as its remote-tracking baseline.
+    fn backed_off(g: &mut crate::app::App, ws: WorkspaceId, streak: u32, at: i64, refs: &str) {
+        g.pr_last_poll_ms.insert(ws, at);
+        g.pr_lifecycle.insert(ws, BranchLifecycle::NoPr);
+        g.pr_no_pr_streak.insert(ws, streak);
+        record_no_pr_refs(g, ws, &branch_of(g, ws), refs.into(), at);
     }
 
-    #[test]
-    fn an_upstream_appearing_looks_pushed() {
-        let none = WorkspaceStatus::default();
-        let tracked = WorkspaceStatus {
-            upstream: true,
-            ..none
-        };
-        assert!(looks_pushed(&none, &tracked));
-        assert!(!looks_pushed(&tracked, &none));
-        assert!(!looks_pushed(&tracked, &tracked));
+    fn branch_of(g: &crate::app::App, ws: WorkspaceId) -> String {
+        g.workspaces
+            .iter()
+            .find(|(_, w)| w.id == ws)
+            .unwrap()
+            .1
+            .branch
+            .clone()
+    }
+
+    #[tokio::test]
+    async fn moved_remote_refs_end_the_backoff() {
+        let (app, ws) = shared("pushed");
+        let mut g = app.lock().await;
+        backed_off(&mut g, ws, 4, 0, "");
+        let at = PR_POLL_INTERVAL_MS;
+        assert!(ref_probe_targets(&g, at - 1).is_empty());
+        assert_eq!(ref_probe_targets(&g, at).len(), 1);
+
+        // Unchanged refs keep the backoff, and the next re-read waits a base interval.
+        record_ref_probe(&mut g, ws, "wsx/pushed", Some(String::new()), at);
+        assert!(pr_targets(&g, at).is_empty());
+        assert!(ref_probe_targets(&g, at + PR_POLL_INTERVAL_MS - 1).is_empty());
+
+        // A push created the remote-tracking ref: fetch now.
+        let at = at + PR_POLL_INTERVAL_MS;
+        record_ref_probe(
+            &mut g,
+            ws,
+            "wsx/pushed",
+            Some("abc refs/remotes/origin/wsx/pushed".into()),
+            at,
+        );
+        assert!(!g.pr_no_pr_streak.contains_key(&ws));
+        assert_eq!(pr_targets(&g, at).len(), 1);
+    }
+
+    #[tokio::test]
+    async fn a_failed_or_drifted_re_read_keeps_the_backoff() {
+        let (app, ws) = shared("kept");
+        let mut g = app.lock().await;
+        backed_off(&mut g, ws, 4, 0, "");
+        record_ref_probe(&mut g, ws, "wsx/kept", None, PR_POLL_INTERVAL_MS);
+        record_ref_probe(
+            &mut g,
+            ws,
+            "wsx/old",
+            Some("moved".into()),
+            PR_POLL_INTERVAL_MS,
+        );
+        assert_eq!(g.pr_no_pr_streak.get(&ws), Some(&4));
+    }
+
+    #[tokio::test]
+    async fn focused_or_unbacked_workspaces_are_not_re_read() {
+        let (app, ws) = shared("plain");
+        let mut g = app.lock().await;
+        assert!(ref_probe_targets(&g, 10 * PR_POLL_INTERVAL_MS).is_empty());
+        backed_off(&mut g, ws, 4, 0, "");
+        g.dashboard.selection = Some(SelectionTarget::Workspace(ws));
+        assert!(ref_probe_targets(&g, PR_POLL_INTERVAL_MS).is_empty());
+    }
+
+    #[tokio::test]
+    async fn finding_a_pr_drops_the_refs_baseline() {
+        let (app, ws) = shared("found");
+        backed_off(&mut *app.lock().await, ws, 2, 0, "");
+        poll_at(&app, ws, "wsx/found", BranchLifecycle::PrDraft, 1_000).await;
+        assert!(!app.lock().await.pr_no_pr_refs.contains_key(&ws));
     }
 }

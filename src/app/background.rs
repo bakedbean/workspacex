@@ -1347,9 +1347,11 @@ where
                     // better than clobbering a previously-known state on a
                     // transient network error.
                     if let Ok(Some(status)) = fetch_pr(t.path.clone(), t.branch.clone()).await {
-                        let no_pr = status.lifecycle == crate::git::forge::BranchLifecycle::NoPr;
-                        commit_pr_status(&app, t.id, &t.branch, status, started_ms).await;
-                        if let (true, Some(refs)) = (no_pr, refs) {
+                        // Before the commit, so a push just ahead of this
+                        // fetch resets the streak instead of extending it.
+                        if status.lifecycle == crate::git::forge::BranchLifecycle::NoPr
+                            && let Some(refs) = refs
+                        {
                             record_no_pr_refs(
                                 &mut *app.lock().await,
                                 t.id,
@@ -1358,6 +1360,7 @@ where
                                 started_ms,
                             );
                         }
+                        commit_pr_status(&app, t.id, &t.branch, status, started_ms).await;
                     }
                 }
             })
@@ -1371,7 +1374,8 @@ where
 }
 
 /// Baseline for [`record_ref_probe`]: `id`'s remote-tracking refs as read
-/// just before a fetch that found no PR.
+/// just before a fetch that found no PR. Refs that moved since the previous
+/// baseline drop the streak, so this miss counts as the first.
 fn record_no_pr_refs(
     g: &mut crate::app::App,
     id: WorkspaceId,
@@ -1381,6 +1385,9 @@ fn record_no_pr_refs(
 ) {
     let current = g.workspaces.iter().find(|(_, w)| w.id == id);
     if current.map(|(_, w)| w.branch.as_str()) == Some(branch) {
+        if g.pr_no_pr_refs.get(&id).is_some_and(|p| p.refs != refs) {
+            g.pr_no_pr_streak.remove(&id);
+        }
         g.pr_no_pr_refs.insert(
             id,
             crate::app::NoPrRefs {
@@ -2204,6 +2211,28 @@ mod no_pr_backoff_tests {
         );
         assert!(!g.pr_no_pr_streak.contains_key(&ws));
         assert_eq!(pr_targets(&g, at).len(), 1);
+    }
+
+    /// A push just before an already-due fetch that still finds no PR
+    /// restarts the backoff rather than extending it at the cap.
+    #[tokio::test]
+    async fn a_push_absorbed_by_a_due_fetch_restarts_the_backoff() {
+        let (app, ws) = shared("racing");
+        backed_off(&mut *app.lock().await, ws, 6, 0, "");
+        let at = NO_PR_POLL_MAX_MS;
+        assert!(
+            ref_probe_targets(&*app.lock().await, at).is_empty(),
+            "due, so not re-read"
+        );
+        record_no_pr_refs(
+            &mut *app.lock().await,
+            ws,
+            "wsx/racing",
+            "b refs/remotes/origin/wsx/racing".into(),
+            at,
+        );
+        poll_at(&app, ws, "wsx/racing", BranchLifecycle::NoPr, at).await;
+        assert_eq!(next_due_gap(&*app.lock().await, at), 60_000);
     }
 
     #[tokio::test]

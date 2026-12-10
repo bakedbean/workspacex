@@ -99,6 +99,23 @@ impl WorkspaceStatus {
     }
 }
 
+/// `<branch>`'s remote-tracking refs on every remote, one `<oid> <ref>` per
+/// line; empty when it was never pushed. `None` when git fails. A push from
+/// this clone moves it whether or not the branch tracks what it pushed to.
+pub async fn remote_branch_refs(worktree: &Path, branch: &str) -> Option<String> {
+    let pattern = format!("refs/remotes/*/{branch}");
+    run(
+        worktree,
+        &[
+            "for-each-ref",
+            "--format=%(objectname) %(refname)",
+            &pattern,
+        ],
+    )
+    .await
+    .ok()
+}
+
 pub async fn workspace_status(worktree: &Path) -> Result<WorkspaceStatus> {
     let out = run(worktree, &["status", "-b", "--porcelain=v1"]).await?;
     Ok(parse_porcelain(&out))
@@ -184,6 +201,44 @@ pub(super) mod tests {
         run(&["config", "user.name", "Test"]);
         run(&["commit", "--allow-empty", "-q", "-m", "init"]);
         dir
+    }
+
+    /// A push moves the remote-tracking ref even without `-u`, when the
+    /// branch tracks origin/main and its status line doesn't change.
+    #[tokio::test]
+    async fn remote_branch_refs_moves_on_a_push_without_upstream_change() {
+        let remote = TempDir::new().unwrap();
+        let repo = init_repo();
+        let git = |args: &[&str]| {
+            let st = StdCmd::new("git")
+                .current_dir(repo.path())
+                .args(args)
+                .status()
+                .unwrap();
+            assert!(st.success(), "git {args:?}");
+        };
+        let bare = remote.path().to_str().unwrap();
+        assert!(
+            StdCmd::new("git")
+                .args(["init", "-q", "--bare", bare])
+                .status()
+                .unwrap()
+                .success()
+        );
+        git(&["remote", "add", "origin", bare]);
+        git(&["push", "-q", "-u", "origin", "main"]);
+        git(&["checkout", "-q", "-b", "wsx/feat", "--track", "origin/main"]);
+        git(&["commit", "--allow-empty", "-q", "-m", "work"]);
+
+        let before = remote_branch_refs(repo.path(), "wsx/feat").await.unwrap();
+        let status_before = workspace_status(repo.path()).await.unwrap();
+        git(&["push", "-q", "origin", "HEAD"]);
+        let after = remote_branch_refs(repo.path(), "wsx/feat").await.unwrap();
+
+        assert_eq!(workspace_status(repo.path()).await.unwrap(), status_before);
+        assert_eq!(before, "");
+        assert!(after.contains("refs/remotes/origin/wsx/feat"), "{after}");
+        assert_eq!(remote_branch_refs(repo.path(), "feat").await.unwrap(), "");
     }
 
     #[tokio::test]

@@ -88,6 +88,8 @@ Each still loads once so its row isn't blank, and a running agent's activity kee
 - Expand its group.
 - Search with `/`, a status filter, or the updates panel's search.
 
+A workspace whose branch has no PR yet keeps refreshing, but checks GitHub less often each time it finds none: 1 minute after the first miss, then 2, 4, and at most every 5 minutes. It returns to every 30 seconds when a PR turns up, while the cursor is on it or it's attached, and when wsx sees the branch pushed from this machine (its remote-tracking ref moved). A PR pushed from somewhere else shows up within 5 minutes, or as soon as you move the cursor onto the workspace.
+
 ## Searching
 
 Press `/` and type. The filter matches branch names, repo names, tags, status words, and recaps, ignoring case. Prefix a tag with `#` to match only that exact tag:

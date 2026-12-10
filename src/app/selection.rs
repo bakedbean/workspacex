@@ -79,16 +79,7 @@ impl App {
             .workspace_ahead_of_base
             .get(&ws)
             .is_some_and(|n| *n > 0);
-        let session_live = self.agent_roster.get(&ws).is_some_and(|instances| {
-            instances.iter().any(|inst| {
-                self.sessions.get(inst.id).is_some_and(|s| {
-                    matches!(
-                        *s.status.read().unwrap(),
-                        crate::pty::session::SessionStatus::Running { .. }
-                    )
-                })
-            })
-        }) || self.shared_detached.contains(&ws);
+        let session_live = self.session_live(ws);
         let reported_live = matches!(
             self.fresh_reported_status(ws).map(|r| r.state),
             Some(
@@ -120,6 +111,20 @@ impl App {
             idle_secs,
             tags,
         }
+    }
+
+    /// A running agent session in `ws`, local or shared-detached.
+    pub(crate) fn session_live(&self, ws: crate::data::store::WorkspaceId) -> bool {
+        self.agent_roster.get(&ws).is_some_and(|instances| {
+            instances.iter().any(|inst| {
+                self.sessions.get(inst.id).is_some_and(|s| {
+                    matches!(
+                        *s.status.read().unwrap(),
+                        crate::pty::session::SessionStatus::Running { .. }
+                    )
+                })
+            })
+        }) || self.shared_detached.contains(&ws)
     }
 
     /// The group whose rule hides `ws`, ignoring any active `/` filter.

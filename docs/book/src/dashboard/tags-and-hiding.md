@@ -75,6 +75,19 @@ The `F` picker lists every tag in use above the PR states. A tag rule hides ever
 
 If the selected workspace becomes hidden, for example when its PR merges, the selection moves to its group's row.
 
+### Paused refreshes
+
+To save work on a large dashboard, wsx stops refreshing git status and PR state for:
+
+- Workspaces in a collapsed hidden group.
+- Workspaces whose PR has merged, hidden or not.
+
+Each still loads once so its row isn't blank, and a running agent's activity keeps updating. Everything else stays as it was until the workspace wakes, which happens within a couple of seconds when you:
+
+- Move the cursor onto it, or attach to it.
+- Expand its group.
+- Search with `/`, a status filter, or the updates panel's search.
+
 ## Searching
 
 Press `/` and type. The filter matches branch names, repo names, tags, status words, and recaps, ignoring case. Prefix a tag with `#` to match only that exact tag:

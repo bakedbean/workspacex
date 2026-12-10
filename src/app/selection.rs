@@ -2,6 +2,12 @@
 
 use super::*;
 
+/// See [`App::poll_view`].
+pub(crate) struct PollView {
+    focused: std::collections::HashSet<crate::data::store::WorkspaceId>,
+    filtering: bool,
+}
+
 impl App {
     /// The durable, authoritative selection target. Returns
     /// `dashboard.selection` rather than indexing `selectable`, so the
@@ -70,6 +76,21 @@ impl App {
         ws: crate::data::store::WorkspaceId,
         idle_secs: Option<u64>,
     ) -> crate::data::hide_rules::HideSubject {
+        let workspace = self
+            .workspaces
+            .iter()
+            .find(|(_, w)| w.id == ws)
+            .map(|(_, w)| w);
+        self.hide_subject_of(ws, workspace, idle_secs)
+    }
+
+    /// `hide_subject_with_age` with the workspace row already in hand.
+    fn hide_subject_of(
+        &self,
+        ws: crate::data::store::WorkspaceId,
+        workspace: Option<&crate::data::store::Workspace>,
+        idle_secs: Option<u64>,
+    ) -> crate::data::hide_rules::HideSubject {
         use crate::data::store::ReportedState;
         let dirty = self
             .workspace_status
@@ -79,16 +100,7 @@ impl App {
             .workspace_ahead_of_base
             .get(&ws)
             .is_some_and(|n| *n > 0);
-        let session_live = self.agent_roster.get(&ws).is_some_and(|instances| {
-            instances.iter().any(|inst| {
-                self.sessions.get(inst.id).is_some_and(|s| {
-                    matches!(
-                        *s.status.read().unwrap(),
-                        crate::pty::session::SessionStatus::Running { .. }
-                    )
-                })
-            })
-        }) || self.shared_detached.contains(&ws);
+        let session_live = self.session_live(ws);
         let reported_live = matches!(
             self.fresh_reported_status(ws).map(|r| r.state),
             Some(
@@ -98,11 +110,6 @@ impl App {
                     | ReportedState::Busy
             )
         );
-        let workspace = self
-            .workspaces
-            .iter()
-            .find(|(_, w)| w.id == ws)
-            .map(|(_, w)| w);
         let tags = workspace.map(|w| w.tags.clone()).unwrap_or_default();
         // Creation counts as activity, so a fresh workspace isn't hidden
         // before anyone has touched it.
@@ -120,6 +127,65 @@ impl App {
             idle_secs,
             tags,
         }
+    }
+
+    /// A running agent session in `ws`, local or shared-detached.
+    pub(crate) fn session_live(&self, ws: crate::data::store::WorkspaceId) -> bool {
+        self.agent_roster.get(&ws).is_some_and(|instances| {
+            instances.iter().any(|inst| {
+                self.sessions.get(inst.id).is_some_and(|s| {
+                    matches!(
+                        *s.status.read().unwrap(),
+                        crate::pty::session::SessionStatus::Running { .. }
+                    )
+                })
+            })
+        }) || self.shared_detached.contains(&ws)
+    }
+
+    /// Facts `poll_dormant` needs that don't vary by workspace, gathered once
+    /// per poll pass.
+    pub(crate) fn poll_view(&self) -> PollView {
+        let mut focused = std::collections::HashSet::new();
+        if let Some(SelectionTarget::Workspace(ws)) = self.selected_target() {
+            focused.insert(ws);
+        }
+        if let crate::ui::View::Attached(s) = &self.view {
+            focused.extend(s.leaves().into_iter().map(|t| t.workspace_id));
+        }
+        // Any active search lists hidden rows flat, the updates panel's too.
+        let nonempty = |f: &Option<String>| f.as_deref().is_some_and(|f| !f.is_empty());
+        let filtering = nonempty(&self.dashboard.filter)
+            || self.dashboard.status_filter.is_some()
+            || matches!(&self.modal, Some(crate::ui::modal::Modal::UpdatesPanel { filter, .. }) if nonempty(filter));
+        PollView { focused, filtering }
+    }
+
+    /// Whether the poll loops leave `w` alone: a merged PR or a collapsed
+    /// hidden group, and not in focus.
+    pub(crate) fn poll_dormant(
+        &self,
+        view: &PollView,
+        w: &crate::data::store::Workspace,
+        repo: &crate::data::store::Repo,
+    ) -> bool {
+        if view.focused.contains(&w.id) {
+            return false;
+        }
+        if self.pr_lifecycle.get(&w.id) == Some(&crate::git::forge::BranchLifecycle::PrMerged) {
+            return true;
+        }
+        if view.filtering || repo.hide_rules.is_empty() {
+            return false;
+        }
+        let age = crate::app::render::dashboard::workspace_age_secs(
+            self,
+            w.id,
+            crate::util::time::now_ms(),
+        );
+        repo.hide_rules
+            .classify(&self.hide_subject_of(w.id, Some(w), age))
+            .is_some_and(|rule| !self.dashboard.expanded_hidden.contains(&(repo.id, rule)))
     }
 
     /// The group whose rule hides `ws`, ignoring any active `/` filter.

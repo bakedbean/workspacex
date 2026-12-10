@@ -76,6 +76,7 @@ pub(in crate::app::input) fn report_external_open<E: std::fmt::Display>(
 /// next tick — the digest's manual refresh.
 pub(in crate::app::input) fn nudge_status_refresh(app: &mut App) {
     app.pr_last_poll_ms.clear();
+    app.git_last_poll_ms.clear();
     app.diff_last_poll_ms.clear();
 }
 

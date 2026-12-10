@@ -4,7 +4,7 @@ use super::*;
 
 /// See [`App::poll_view`].
 pub(crate) struct PollView {
-    focused: std::collections::HashSet<crate::data::store::WorkspaceId>,
+    pub(crate) focused: std::collections::HashSet<crate::data::store::WorkspaceId>,
     filtering: bool,
 }
 

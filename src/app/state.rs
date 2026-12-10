@@ -100,6 +100,7 @@ impl App {
             procs_link_rect: None,
             pr_last_poll_ms: std::collections::HashMap::new(),
             dormant_tail_live: std::collections::HashSet::new(),
+            git_last_poll_ms: std::collections::HashMap::new(),
             diff_last_poll_ms: std::collections::HashMap::new(),
             workspace_events: std::collections::HashMap::new(),
             agent_events: std::collections::HashMap::new(),
@@ -782,6 +783,9 @@ pub struct App {
     /// Workspaces whose session was live on the last local pass, so a dormant
     /// one still tails the final transcript lines on the pass after it exits.
     pub dormant_tail_live: std::collections::HashSet<crate::data::store::WorkspaceId>,
+    /// Last epoch-ms the local loop ran a workspace's git half (throttle key,
+    /// see `LOCAL_GIT_POLL_MS`). Remove an entry to refresh it next tick.
+    pub git_last_poll_ms: std::collections::HashMap<crate::data::store::WorkspaceId, i64>,
     /// Last epoch-ms we attempted a `git diff --shortstat` per workspace
     /// (throttle key). 10s minimum interval keeps the dashboard
     /// `+N −N` cell fresh without re-running diff on every 2s tick.

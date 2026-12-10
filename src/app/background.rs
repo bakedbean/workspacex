@@ -903,6 +903,11 @@ const LOCAL_POLL_CONCURRENCY: usize = 8;
 /// trips; more than a few in flight risks GitHub's secondary rate limit.
 const PR_POLL_CONCURRENCY: usize = 4;
 
+/// How often the local loop runs a workspace's git half (branch drift,
+/// status, diff). Ticks in between only tail the agent transcript. Focused
+/// workspaces skip the throttle and refresh every tick.
+const LOCAL_GIT_POLL_MS: i64 = 5_000;
+
 /// [`branch_drift_poll`] with the PR fetch injected, so tests can drive the
 /// loop without a remote and without `gh`. Modelled on the liveness
 /// injection in `commands::shared::shared_list_records`: production passes
@@ -936,6 +941,8 @@ struct PollTarget {
     agent: crate::pty::session::AgentKind,
     /// See `App::poll_dormant`.
     dormant: bool,
+    /// Selected on the dashboard or in an attached pane.
+    focused: bool,
     /// Local loop only: skip the git work and refresh just the agent tail.
     agent_only: bool,
 }
@@ -949,6 +956,7 @@ fn poll_targets(g: &crate::app::App) -> Vec<PollTarget> {
             let prefix =
                 crate::data::repo::resolve_branch_prefix(repo, &g.store).unwrap_or_default();
             Some(PollTarget {
+                focused: view.focused.contains(&w.id),
                 id: w.id,
                 path: w.worktree_path.clone(),
                 branch: w.branch.clone(),
@@ -964,10 +972,11 @@ fn poll_targets(g: &crate::app::App) -> Vec<PollTarget> {
 
 /// The local loop's targets. A dormant workspace that already has a git
 /// snapshot skips the git work, and keeps its agent tail only while a session
-/// runs there, plus one pass after it exits.
-fn local_targets(g: &mut crate::app::App) -> Vec<PollTarget> {
+/// runs there, plus one pass after it exits. Others get the git work once per
+/// `LOCAL_GIT_POLL_MS` (every tick while focused) and the agent tail always.
+fn local_targets(g: &mut crate::app::App, now_ms: i64) -> Vec<PollTarget> {
     let mut live_now = std::collections::HashSet::new();
-    let targets = poll_targets(g)
+    let targets: Vec<PollTarget> = poll_targets(g)
         .into_iter()
         .filter_map(|mut t| {
             // Recorded for every target, so a session that exits on the pass
@@ -976,13 +985,23 @@ fn local_targets(g: &mut crate::app::App) -> Vec<PollTarget> {
             if live {
                 live_now.insert(t.id);
             }
-            if !t.dormant || !g.workspace_status.contains_key(&t.id) {
-                return Some(t);
+            let snapshot = g.workspace_status.contains_key(&t.id);
+            if t.dormant && snapshot {
+                t.agent_only = true;
+                return (live || g.dormant_tail_live.contains(&t.id)).then_some(t);
             }
-            t.agent_only = true;
-            (live || g.dormant_tail_live.contains(&t.id)).then_some(t)
+            let git_due = t.focused
+                || !snapshot
+                || g.git_last_poll_ms
+                    .get(&t.id)
+                    .is_none_or(|last| now_ms.saturating_sub(*last) >= LOCAL_GIT_POLL_MS);
+            t.agent_only = !git_due;
+            Some(t)
         })
         .collect();
+    for t in targets.iter().filter(|t| !t.agent_only) {
+        g.git_last_poll_ms.insert(t.id, now_ms);
+    }
     g.dormant_tail_live = live_now;
     targets
 }
@@ -1001,7 +1020,7 @@ async fn local_poll(app: SharedApp) {
     let mut interval = poll_interval();
     loop {
         interval.tick().await;
-        let targets = local_targets(&mut *app.lock().await);
+        let targets = local_targets(&mut *app.lock().await, crate::util::time::now_ms());
         futures::stream::iter(targets)
             .for_each_concurrent(LOCAL_POLL_CONCURRENCY, |t| refresh_local(app.clone(), t))
             .await;
@@ -1046,6 +1065,7 @@ async fn refresh_local(app: SharedApp, t: PollTarget) {
         base_branch,
         agent: ws_agent,
         dormant: _,
+        focused: _,
         agent_only,
     } = t;
     if !path.exists() {
@@ -1097,6 +1117,7 @@ async fn refresh_local(app: SharedApp, t: PollTarget) {
             g.workspace_ahead_of_base.remove(&id);
             g.workspace_branch_lists.remove(&id);
             g.diff_last_poll_ms.remove(&id);
+            g.git_last_poll_ms.remove(&id);
             // Everything below works from the snapshot taken before the
             // rename. Skip the rest; the throttle stamps were cleared
             // above, so the next tick (2s) re-snapshots and refreshes
@@ -1714,11 +1735,11 @@ mod dormancy_tests {
     async fn merged_workspace_sleeps_until_the_cursor_lands_on_it() {
         let mut app = app();
         let ws = merged(&mut app, "done");
-        assert!(local_targets(&mut app).is_empty());
+        assert!(local_targets(&mut app, 0).is_empty());
         assert!(pr_targets(&app, 0).is_empty());
 
         app.dashboard.selection = Some(SelectionTarget::Workspace(ws));
-        assert_eq!(ids(&local_targets(&mut app)), vec![ws]);
+        assert_eq!(ids(&local_targets(&mut app, 0)), vec![ws]);
         assert_eq!(ids(&pr_targets(&app, 0)), vec![ws]);
     }
 
@@ -1727,7 +1748,7 @@ mod dormancy_tests {
         let mut app = app();
         let ws = merged(&mut app, "fresh");
         app.workspace_status.remove(&ws);
-        let targets = local_targets(&mut app);
+        let targets = local_targets(&mut app, 0);
         assert_eq!(ids(&targets), vec![ws]);
         assert!(!targets[0].agent_only);
     }
@@ -1742,7 +1763,7 @@ mod dormancy_tests {
         let repo = app.workspaces[0].0;
         app.repos[0].hide_rules = HideRules::parse(Some("tag:parked"));
         app.workspaces[0].1.tags = vec!["parked".into()];
-        assert!(local_targets(&mut app).is_empty());
+        assert!(local_targets(&mut app, 0).is_empty());
         assert!(pr_targets(&app, 0).is_empty());
 
         app.dashboard.filter = Some("park".into());
@@ -1765,7 +1786,7 @@ mod dormancy_tests {
         app.modal = None;
 
         app.dashboard.expanded_hidden.insert((repo, rule));
-        assert_eq!(ids(&local_targets(&mut app)), vec![ws]);
+        assert_eq!(ids(&local_targets(&mut app, 0)), vec![ws]);
         assert_eq!(ids(&pr_targets(&app, 0)), vec![ws]);
     }
 
@@ -1782,18 +1803,18 @@ mod dormancy_tests {
         app.pr_lifecycle.insert(ws, BranchLifecycle::PrMerged);
         app.test_spawn_session(inst.id, SessionStatus::Running { pid: 2 });
 
-        let targets = local_targets(&mut app);
+        let targets = local_targets(&mut app, 0);
         assert_eq!(ids(&targets), vec![ws]);
         assert!(targets[0].agent_only);
 
         *app.sessions.get(inst.id).unwrap().status.write().unwrap() =
             SessionStatus::Exited { code: 0 };
         assert_eq!(
-            ids(&local_targets(&mut app)),
+            ids(&local_targets(&mut app, 0)),
             vec![ws],
             "trailing pass after exit"
         );
-        assert!(local_targets(&mut app).is_empty());
+        assert!(local_targets(&mut app, 0).is_empty());
     }
 
     #[tokio::test]
@@ -1828,15 +1849,96 @@ mod dormancy_tests {
         app.pr_lifecycle.insert(ws, BranchLifecycle::PrMerged);
         app.test_spawn_session(inst.id, SessionStatus::Running { pid: 2 });
         app.dashboard.selection = Some(SelectionTarget::Workspace(ws));
-        let targets = local_targets(&mut app);
+        let targets = local_targets(&mut app, 0);
         assert!(!targets[0].agent_only, "focused: full refresh");
 
         app.dashboard.selection = None;
         *app.sessions.get(inst.id).unwrap().status.write().unwrap() =
             SessionStatus::Exited { code: 0 };
-        let targets = local_targets(&mut app);
+        let targets = local_targets(&mut app, 0);
         assert_eq!(ids(&targets), vec![ws]);
         assert!(targets[0].agent_only);
-        assert!(local_targets(&mut app).is_empty());
+        assert!(local_targets(&mut app, 0).is_empty());
+    }
+}
+
+#[cfg(test)]
+mod git_cadence_tests {
+    use super::*;
+    use crate::app::SelectionTarget;
+
+    fn app() -> crate::app::App {
+        let store = crate::data::store::Store::open_in_memory().unwrap();
+        crate::app::App::new(store, "/tmp/wsx-test".into()).unwrap()
+    }
+
+    /// Whether the pass at `now_ms` runs `ws`'s git half; panics if `ws`
+    /// isn't polled at all.
+    fn git_due(app: &mut crate::app::App, ws: WorkspaceId, now_ms: i64) -> bool {
+        let targets = local_targets(app, now_ms);
+        let t = targets.iter().find(|t| t.id == ws).expect("polled");
+        !t.agent_only
+    }
+
+    #[tokio::test]
+    async fn unfocused_workspace_runs_git_every_five_seconds_and_tails_every_tick() {
+        let mut app = app();
+        let ws = app.test_workspace("bg");
+        app.workspace_status.insert(ws, Default::default());
+        let due: Vec<bool> = [0, 2_000, 4_000, 6_000, 8_000, 10_000, 12_000]
+            .into_iter()
+            .map(|t| git_due(&mut app, ws, t))
+            .collect();
+        assert_eq!(due, [true, false, false, true, false, false, true]);
+    }
+
+    #[tokio::test]
+    async fn focused_workspace_runs_git_every_tick() {
+        let mut app = app();
+        let ws = app.test_workspace("here");
+        app.workspace_status.insert(ws, Default::default());
+        app.dashboard.selection = Some(SelectionTarget::Workspace(ws));
+        assert!(
+            [0, 2_000, 4_000]
+                .into_iter()
+                .all(|t| git_due(&mut app, ws, t))
+        );
+
+        // Leaving it starts the 5s clock from its last git pass.
+        app.dashboard.selection = None;
+        assert!(!git_due(&mut app, ws, 6_000));
+        assert!(git_due(&mut app, ws, 9_000));
+    }
+
+    #[tokio::test]
+    async fn cursor_landing_refreshes_on_the_next_tick() {
+        let mut app = app();
+        let ws = app.test_workspace("land");
+        app.workspace_status.insert(ws, Default::default());
+        assert!(git_due(&mut app, ws, 0));
+        app.dashboard.selection = Some(SelectionTarget::Workspace(ws));
+        assert!(git_due(&mut app, ws, 2_000));
+    }
+
+    #[tokio::test]
+    async fn workspace_without_a_snapshot_runs_git_every_tick() {
+        let mut app = app();
+        let ws = app.test_workspace("new");
+        assert!(git_due(&mut app, ws, 0));
+        assert!(git_due(&mut app, ws, 2_000));
+    }
+
+    /// Branch drift, detach and the digest's manual refresh clear the stamp.
+    #[tokio::test]
+    async fn cleared_stamp_refreshes_on_the_next_tick() {
+        let mut app = app();
+        let ws = app.test_workspace("drift");
+        app.workspace_status.insert(ws, Default::default());
+        assert!(git_due(&mut app, ws, 0));
+        app.git_last_poll_ms.remove(&ws);
+        assert!(git_due(&mut app, ws, 2_000));
+
+        crate::app::session::schedule_detach_refresh(&mut app, [ws]);
+        assert!(git_due(&mut app, ws, 4_000));
     }
 }

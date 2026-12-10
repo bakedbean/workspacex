@@ -140,10 +140,13 @@ async fn digest_r_clears_poll_throttles() {
         .insert(crate::data::store::WorkspaceId(1), 123);
     app.diff_last_poll_ms
         .insert(crate::data::store::WorkspaceId(1), 123);
+    app.git_last_poll_ms
+        .insert(crate::data::store::WorkspaceId(1), 123);
     press_key(&mut app, KeyCode::Char('p')).await;
     press_key(&mut app, KeyCode::Char('r')).await;
     assert!(app.pr_last_poll_ms.is_empty());
     assert!(app.diff_last_poll_ms.is_empty());
+    assert!(app.git_last_poll_ms.is_empty());
 }
 
 #[tokio::test(flavor = "multi_thread", worker_threads = 2)]

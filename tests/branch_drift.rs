@@ -9,7 +9,7 @@ use tokio::sync::Mutex;
 #[tokio::test(flavor = "multi_thread", worker_threads = 2)]
 async fn branch_rename_propagates_to_store() {
     // Set up a real git repo + worktree, manually run `git branch -m`,
-    // then assert the poller picks it up within ~5s — and that it drops the
+    // then assert the poller picks it up within ~10s — and that it drops the
     // PR state the old branch left in scm_cache.
     let repo_dir = TempDir::new().unwrap();
     let r = |args: &[&str]| {
@@ -90,9 +90,10 @@ async fn branch_rename_propagates_to_store() {
         .unwrap();
     assert!(s.success());
 
-    // Wait up to 5s for the poller to notice.
+    // Wait up to 10s for the poller to notice: an unfocused workspace's
+    // git half runs every 5s, on the 2s tick.
     let mut renamed = false;
-    for _ in 0..25 {
+    for _ in 0..50 {
         tokio::time::sleep(Duration::from_millis(200)).await;
         let g = app.lock().await;
         if let Some((_, w)) = g
@@ -118,7 +119,7 @@ async fn branch_rename_propagates_to_store() {
             .cloned()
     };
     poll.abort();
-    assert!(renamed, "poller did not pick up the rename within 5s");
+    assert!(renamed, "poller did not pick up the rename within 10s");
 
     // The verdict is the assertion that matters and the one that can't drift
     // back: this temp repo has no remote, so the PR poll later in the same
@@ -250,8 +251,9 @@ async fn drift_does_not_repoll_pr_for_the_superseded_branch() {
     // Within a few ticks the poller must have noticed the drift AND
     // settled on the new branch's PR state. `pr_last_poll_ms` is cleared
     // by the drift path, so there is no 30s throttle standing in the way.
+    // Drift itself takes up to ~6s to notice on an unfocused workspace.
     let mut settled = false;
-    for _ in 0..50 {
+    for _ in 0..75 {
         tokio::time::sleep(Duration::from_millis(200)).await;
         let g = app.lock().await;
         if g.pr_lifecycle.get(&id) == Some(&BranchLifecycle::NoPr) {

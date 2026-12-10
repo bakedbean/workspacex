@@ -675,6 +675,7 @@ pub(crate) fn maybe_mirror_mcp(
 pub(crate) fn schedule_detach_refresh(app: &mut App, ids: impl IntoIterator<Item = WorkspaceId>) {
     app.last_proc_scan_ms = 0;
     for id in ids {
+        app.git_last_poll_ms.remove(&id);
         app.diff_last_poll_ms.remove(&id);
         app.pr_last_poll_ms.remove(&id);
         app.pending_workspace_refresh.insert(id);

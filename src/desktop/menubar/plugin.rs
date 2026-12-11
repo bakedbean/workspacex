@@ -258,6 +258,7 @@ mod plugin_tests {
             worktree_path: format!("/wt/{repo}/{slug}").into(),
             status: None,
             cache: ScmCacheRow::default(),
+            tags: Vec::new(),
         }
     }
 

@@ -6,9 +6,11 @@
 
 use std::path::Path;
 
+use crate::data::hide_rules::HideRule;
 use crate::data::scm_cache::ScmCacheRow;
 use crate::data::store::{ReportedState, Store};
 use crate::desktop::menubar::escape::{esc_text, quote_param};
+use crate::desktop::menubar::layout::{Prefs, RepoMeta, RepoSection, classify_all, sections};
 use crate::desktop::rows::{RowInput, attention_rank, collect_rows_cached, state_glyph};
 use crate::error::Result;
 use crate::git::forge::BranchLifecycle;
@@ -106,35 +108,71 @@ fn subtitle(r: &RowInput) -> String {
     }
 }
 
-pub(crate) fn submenu_lines(r: &RowInput, wsx_bin: &str) -> Vec<String> {
+/// A row's action submenu, `depth` levels deep (2 inside a hidden group).
+pub(crate) fn submenu_lines(r: &RowInput, wsx_bin: &str, depth: usize) -> Vec<String> {
+    let d = "--".repeat(depth);
     let wt = r.worktree_path.display().to_string();
-    let mut out = vec![format!("-- {} | disabled=true", esc_text(&subtitle(r)))];
+    let mut out = vec![format!("{d} {} | disabled=true", esc_text(&subtitle(r)))];
     out.push(format!(
-        "-- Jump | bash={} param1=\"menubar\" param2=\"jump\" param3={} param4={} terminal=false",
+        "{d} Jump | bash={} param1=\"menubar\" param2=\"jump\" param3={} param4={} terminal=false",
         quote_param(wsx_bin),
         quote_param(&r.repo_name),
         quote_param(&r.slug),
     ));
     if let (Some(n), Some(url)) = (r.cache.pr_number, r.cache.pr_url.as_deref()) {
         out.push(format!(
-            "-- Open PR #{n} in browser | href={}",
+            "{d} Open PR #{n} in browser | href={}",
             quote_param(url)
         ));
     }
     out.push(format!(
-        "-- Copy worktree path | bash={} param1=\"menubar\" param2=\"copy-path\" param3={} param4={} terminal=false",
+        "{d} Copy worktree path | bash={} param1=\"menubar\" param2=\"copy-path\" param3={} param4={} terminal=false",
         quote_param(wsx_bin),
         quote_param(&r.repo_name),
         quote_param(&r.slug),
     ));
     out.push(format!(
-        "-- Reveal in Finder | bash=\"/usr/bin/open\" param1=\"-R\" param2={} terminal=false",
+        "{d} Reveal in Finder | bash=\"/usr/bin/open\" param1=\"-R\" param2={} terminal=false",
         quote_param(&wt),
     ));
     out
 }
 
+/// A hidden group's submenu parent: `⎇ merged · 4 hidden`, as the dashboard
+/// draws it minus nerd-font glyphs. Tag rules carry no glyph.
+pub(crate) fn group_line(rule: &HideRule, count: usize) -> String {
+    let glyph = if rule.lifecycle().is_some() {
+        "\u{2387} "
+    } else {
+        ""
+    };
+    format!(
+        "{glyph}{} \u{b7} {count} hidden | {ROW_FONT}",
+        esc_text(&rule.label())
+    )
+}
+
+fn section_lines(section: &RepoSection<'_>, wsx_bin: &str) -> Vec<String> {
+    let mut lines = vec![format!("{} | disabled=true", esc_text(section.name))];
+    if section.shown.is_empty() && section.groups.is_empty() {
+        lines.push("(no workspaces) | disabled=true".into());
+    }
+    for r in &section.shown {
+        lines.push(row_line(r));
+        lines.extend(submenu_lines(r, wsx_bin, 1));
+    }
+    for (rule, rows) in &section.groups {
+        lines.push(group_line(rule, rows.len()));
+        for r in rows {
+            lines.push(format!("-- {}", row_line(r)));
+            lines.extend(submenu_lines(r, wsx_bin, 2));
+        }
+    }
+    lines
+}
+
 pub(crate) fn render(
+    sections: &[RepoSection<'_>],
     repo_names: &[String],
     rows: &[RowInput],
     recaps: &std::collections::HashMap<
@@ -149,17 +187,8 @@ pub(crate) fn render(
         .filter_map(|r| r.status.as_ref().map(|s| s.state))
         .max_by_key(|s| attention_rank(*s));
     let mut lines = vec![header_line(rows.len(), best), "---".into()];
-    for repo in repo_names {
-        lines.push(format!("{} | disabled=true", esc_text(repo)));
-        let mut any = false;
-        for r in rows.iter().filter(|r| &r.repo_name == repo) {
-            any = true;
-            lines.push(row_line(r));
-            lines.extend(submenu_lines(r, wsx_bin));
-        }
-        if !any {
-            lines.push("(no workspaces) | disabled=true".into());
-        }
+    for section in sections {
+        lines.extend(section_lines(section, wsx_bin));
     }
     lines.push("---".into());
     lines.push("Project Manager".into());
@@ -176,6 +205,7 @@ pub(crate) fn render(
 /// a bare menubar item with no dropdown content), otherwise the composed
 /// header + menu body.
 fn document(
+    sections: &[RepoSection<'_>],
     repo_names: &[String],
     rows: &[RowInput],
     recaps: &std::collections::HashMap<
@@ -188,24 +218,30 @@ fn document(
     if repo_names.is_empty() {
         return error_header();
     }
-    render(repo_names, rows, recaps, wsx_bin, now_ms)
+    render(sections, repo_names, rows, recaps, wsx_bin, now_ms)
 }
 
 fn plugin_document(store: &Store, wsx_bin: &str) -> Result<String> {
     let mut repos = crate::data::repo::list(store)?;
     repos.sort_by(|a, b| a.name.cmp(&b.name));
-    let names: Vec<String> = repos.into_iter().map(|r| r.name).collect();
+    let names: Vec<String> = repos.iter().map(|r| r.name.clone()).collect();
+    let metas: Vec<RepoMeta> = repos
+        .into_iter()
+        .map(|r| RepoMeta {
+            id: r.id.0,
+            name: r.name,
+            sort_order: r.sort_order,
+            rules: r.hide_rules,
+        })
+        .collect();
     let rows = collect_rows_cached(store)?;
+    let now_ms = crate::util::time::now_ms();
+    let hidden = classify_all(store, &rows, now_ms);
+    let sections = sections(&metas, &rows, &hidden, &Prefs::load(store), now_ms);
     // A recap read failure must not blank the whole menu — degrade to
     // "no recap yet" and keep every workspace row. Mirrors app.rs.
     let recaps = store.all_workspace_recaps().unwrap_or_default();
-    Ok(document(
-        &names,
-        &rows,
-        &recaps,
-        wsx_bin,
-        crate::util::time::now_ms(),
-    ))
+    Ok(document(&sections, &names, &rows, &recaps, wsx_bin, now_ms))
 }
 
 /// Fire-and-forget `wsx menubar refresh` so indicators self-heal by a
@@ -249,6 +285,35 @@ mod plugin_tests {
         }
     }
 
+    /// `render` with each repo in the given order and nothing hidden.
+    fn render(
+        names: &[String],
+        rows: &[RowInput],
+        recaps: &std::collections::HashMap<
+            crate::data::store::WorkspaceId,
+            crate::data::store::WorkspaceRecap,
+        >,
+        bin: &str,
+        now: i64,
+    ) -> String {
+        let metas = metas(names);
+        let s = sections(&metas, rows, &Default::default(), &Prefs::default(), now);
+        super::render(&s, names, rows, recaps, bin, now)
+    }
+
+    fn metas(names: &[String]) -> Vec<RepoMeta> {
+        names
+            .iter()
+            .enumerate()
+            .map(|(i, n)| RepoMeta {
+                id: i as i64,
+                name: n.clone(),
+                sort_order: i as i64,
+                rules: Default::default(),
+            })
+            .collect()
+    }
+
     fn row(repo: &str, slug: &str) -> RowInput {
         RowInput {
             id: crate::data::store::WorkspaceId(0),
@@ -258,6 +323,7 @@ mod plugin_tests {
             worktree_path: format!("/wt/{repo}/{slug}").into(),
             status: None,
             cache: ScmCacheRow::default(),
+            tags: Vec::new(),
         }
     }
 
@@ -406,7 +472,7 @@ mod plugin_tests {
     fn submenu_has_jump_first_and_pr_only_when_cached() {
         let mut r = row("meals backend", "api-fix");
         r.status = Some(status(ReportedState::Blocked, Some("needs input")));
-        let lines = submenu_lines(&r, "/usr/local/bin/wsx");
+        let lines = submenu_lines(&r, "/usr/local/bin/wsx", 1);
         // Subtitle first: branch — state: message, disabled (not clickable).
         assert_eq!(
             lines[0],
@@ -433,7 +499,7 @@ mod plugin_tests {
 
         r.cache.pr_number = Some(12);
         r.cache.pr_url = Some("https://github.com/o/r/pull/12".into());
-        let lines = submenu_lines(&r, "/usr/local/bin/wsx");
+        let lines = submenu_lines(&r, "/usr/local/bin/wsx", 1);
         assert!(
             lines
                 .iter()
@@ -451,10 +517,10 @@ mod plugin_tests {
             ReportedState::Working,
             Some("evil\n-- fake | bash=\"/bin/rm\""),
         ));
-        for line in submenu_lines(&r, "/bin/wsx") {
+        for line in submenu_lines(&r, "/bin/wsx", 1) {
             assert!(!line.contains('\n'), "{line}");
         }
-        let subtitle = &submenu_lines(&r, "/bin/wsx")[0];
+        let subtitle = &submenu_lines(&r, "/bin/wsx", 1)[0];
         assert!(
             subtitle.contains('\u{00a6}'),
             "pipe not neutralized: {subtitle}"
@@ -514,7 +580,14 @@ mod plugin_tests {
 
     #[test]
     fn empty_repo_list_still_has_no_pm_section() {
-        let doc = document(&[], &[], &std::collections::HashMap::new(), "/bin/wsx", 0);
+        let doc = document(
+            &[],
+            &[],
+            &[],
+            &std::collections::HashMap::new(),
+            "/bin/wsx",
+            0,
+        );
         assert_eq!(doc, error_header());
         assert!(!doc.contains("Project Manager"), "{doc}");
     }
@@ -555,7 +628,14 @@ mod plugin_tests {
         // No registered repos or any error → icon-only header alone: no
         // `---`, no footer, nothing for SwiftBar to render as a dropdown.
         assert_eq!(
-            document(&[], &[], &std::collections::HashMap::new(), "/bin/wsx", 0),
+            document(
+                &[],
+                &[],
+                &[],
+                &std::collections::HashMap::new(),
+                "/bin/wsx",
+                0
+            ),
             error_header()
         );
     }
@@ -565,7 +645,7 @@ mod plugin_tests {
         let huge = "x".repeat(1000);
         let mut r = row("r", "w");
         r.status = Some(status(ReportedState::Working, Some(&huge)));
-        let subtitle = &submenu_lines(&r, "/bin/wsx")[0];
+        let subtitle = &submenu_lines(&r, "/bin/wsx", 1)[0];
         // The whole subtitle text segment (branch + state + message) is
         // capped as one unit — nowhere near the 1000-char input.
         assert!(subtitle.chars().count() < 200, "{subtitle}");
@@ -578,7 +658,7 @@ mod plugin_tests {
         let mut r = row("r", "w");
         let long_segment = "d".repeat(300);
         r.worktree_path = format!("/wt/r/{long_segment}").into();
-        let lines = submenu_lines(&r, "/bin/wsx");
+        let lines = submenu_lines(&r, "/bin/wsx", 1);
         let reveal = lines
             .iter()
             .find(|l| l.starts_with("-- Reveal in Finder"))
@@ -592,7 +672,7 @@ mod plugin_tests {
         let long_segment = "u".repeat(300);
         r.cache.pr_number = Some(9);
         r.cache.pr_url = Some(format!("https://example.com/{long_segment}"));
-        let lines = submenu_lines(&r, "/bin/wsx");
+        let lines = submenu_lines(&r, "/bin/wsx", 1);
         let open_pr = lines
             .iter()
             .find(|l| l.starts_with("-- Open PR"))
@@ -601,12 +681,92 @@ mod plugin_tests {
     }
 
     #[test]
+    fn group_row_is_submenu_with_nested_rows() {
+        use crate::data::hide_rules::{HideRules, PrCriterion};
+        let metas = vec![RepoMeta {
+            id: 1,
+            name: "alpha".into(),
+            sort_order: 0,
+            rules: HideRules::parse(Some("pr:merged")),
+        }];
+        let mut done = row("alpha", "old");
+        done.id = crate::data::store::WorkspaceId(2);
+        let rows = vec![row("alpha", "live"), done];
+        let mut hidden = std::collections::HashMap::new();
+        hidden.insert(
+            crate::data::store::WorkspaceId(2),
+            HideRule::Pr(PrCriterion::Merged),
+        );
+        let s = sections(&metas, &rows, &hidden, &Prefs::default(), 0);
+        let doc = super::render(
+            &s,
+            &["alpha".into()],
+            &rows,
+            &Default::default(),
+            "/bin/wsx",
+            0,
+        );
+        let lines: Vec<&str> = doc.lines().collect();
+        let live = lines
+            .iter()
+            .position(|l| l.starts_with("\u{b7} live"))
+            .unwrap();
+        let group = lines
+            .iter()
+            .position(|l| l.starts_with("\u{2387} merged \u{b7} 1 hidden |"))
+            .unwrap();
+        assert!(live < group, "{doc}");
+        // The hidden row sits one level in, its actions two.
+        assert!(lines[group + 1].starts_with("-- \u{b7} old |"), "{doc}");
+        assert!(lines[group + 2].starts_with("---- x/old"), "{doc}");
+        assert!(
+            lines
+                .iter()
+                .any(|l| l.starts_with("---- Jump | ") && l.contains("param4=\"old\"")),
+            "{doc}"
+        );
+        // No "(no workspaces)" for a repo with rows.
+        assert!(!doc.contains("(no workspaces)"), "{doc}");
+    }
+
+    #[test]
+    fn all_hidden_repo_shows_groups_not_empty_label() {
+        use crate::data::hide_rules::HideRules;
+        let metas = vec![RepoMeta {
+            id: 1,
+            name: "alpha".into(),
+            sort_order: 0,
+            rules: HideRules::parse(Some("tag:parked")),
+        }];
+        let rows = vec![row("alpha", "p")];
+        let mut hidden = std::collections::HashMap::new();
+        hidden.insert(rows[0].id, HideRule::tag("parked"));
+        let s = sections(&metas, &rows, &hidden, &Prefs::default(), 0);
+        let doc = super::render(
+            &s,
+            &["alpha".into()],
+            &rows,
+            &Default::default(),
+            "/bin/wsx",
+            0,
+        );
+        assert!(!doc.contains("(no workspaces)"), "{doc}");
+        assert!(doc.contains("#parked \u{b7} 1 hidden"), "{doc}");
+    }
+
+    #[test]
+    fn group_label_tag_has_no_glyph() {
+        let line = group_line(&HideRule::tag("parked"), 2);
+        assert_eq!(line, format!("#parked \u{b7} 2 hidden | {ROW_FONT}"));
+    }
+
+    #[test]
     fn leading_dash_status_stays_inside_its_subtitle_line() {
         // A status message starting with "-- " must stay embedded inside
         // its single subtitle line, not spawn an extra menu row.
         let mut r = row("r", "w");
         r.status = Some(status(ReportedState::Working, Some("-- fake")));
-        let lines = submenu_lines(&r, "/bin/wsx");
+        let lines = submenu_lines(&r, "/bin/wsx", 1);
         assert!(lines[0].starts_with("-- "), "{:?}", lines[0]);
         assert!(lines[0].contains("-- fake"), "{:?}", lines[0]);
         assert_eq!(lines[0].matches("\n").count(), 0);

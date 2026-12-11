@@ -80,6 +80,8 @@ pub struct RowInput {
     pub worktree_path: PathBuf,
     pub status: Option<ReportedStatus>,
     pub cache: ScmCacheRow,
+    /// Sorted; the menubar tests tag hide rules against these.
+    pub tags: Vec<std::sync::Arc<str>>,
 }
 
 /// Git facts for one worktree, or None if git fails (missing worktree, not a
@@ -103,6 +105,7 @@ struct WsMeta {
     slug: String,
     branch: String,
     worktree_path: PathBuf,
+    tags: Vec<std::sync::Arc<str>>,
 }
 
 /// Workspace metadata sorted by repo name then workspace name.
@@ -120,6 +123,7 @@ fn workspace_metas(store: &Store) -> Result<Vec<WsMeta>> {
                 slug: ws.name,
                 branch: ws.branch,
                 worktree_path: ws.worktree_path,
+                tags: ws.tags,
             });
         }
     }
@@ -141,6 +145,7 @@ pub fn collect_rows_cached(store: &Store) -> Result<Vec<RowInput>> {
             slug: m.slug,
             branch: m.branch,
             worktree_path: m.worktree_path,
+            tags: m.tags,
         })
         .collect())
 }
@@ -189,6 +194,7 @@ pub async fn collect_rows_fresh(store: &Store) -> Result<Vec<RowInput>> {
             worktree_path: m.worktree_path,
             status: statuses.get(&m.id).cloned(),
             cache,
+            tags: m.tags,
         });
     }
     Ok(rows)

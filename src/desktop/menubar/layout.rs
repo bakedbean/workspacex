@@ -140,7 +140,10 @@ pub(crate) fn sections<'a>(
             continue;
         }
         let (grouped, shown): (Vec<&RowInput>, Vec<&RowInput>) =
-            mine.into_iter().partition(|r| hidden.contains_key(&r.id));
+            // Only rules this snapshot knows: `hidden` reads rules separately, and a rule
+            // added in between must not drop the row from every list.
+            mine.into_iter()
+                .partition(|r| hidden.get(&r.id).is_some_and(|rule| repo.rules.contains(rule)));
         let groups = repo
             .rules
             .iter()
@@ -294,6 +297,17 @@ mod tests {
         let trimmed = sections(&repos, &rows, &HashMap::new(), &prefs, NOW);
         let names: Vec<&str> = trimmed.iter().map(|s| s.name).collect();
         assert_eq!(names, ["used"]);
+    }
+
+    #[test]
+    fn rule_missing_from_repo_snapshot_keeps_row_shown() {
+        let repos = vec![repo(1, "r", 0, "")];
+        let rows = vec![row(1, "r", "a")];
+        let mut hidden = HashMap::new();
+        hidden.insert(WorkspaceId(1), HideRule::tag("parked"));
+        let s = sections(&repos, &rows, &hidden, &Prefs::default(), NOW);
+        assert_eq!(slugs(&s[0].shown), ["a"]);
+        assert!(s[0].groups.is_empty());
     }
 
     #[test]

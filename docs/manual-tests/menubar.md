@@ -120,3 +120,7 @@ in the dashboard's sort order (`o` toggles recency/status), then one
 opens its workspaces, each with the usual action submenu one level deeper.
 Recency order keys on the last `wsx status` report, so it can differ slightly
 from the dashboard's terminal-activity order.
+
+Also check: reordering repos on the dashboard reorders them in the menu;
+toggling unused repos (`u`) adds/removes empty repos; a repo whose every
+workspace is hidden shows only its group rows, not "(no workspaces)".

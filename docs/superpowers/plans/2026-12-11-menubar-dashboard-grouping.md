@@ -42,9 +42,9 @@
 
 Sorting: wrapper implementing `SortRow`: status mapping per spec, `sort_ago_secs` from `reported_at` ms, name = slug. Groups in `rules.iter()` order, empty groups dropped.
 
-- [ ] Tests: `repos_follow_sort_order_then_id`, `hidden_rows_go_to_groups_in_rule_order`, `status_mode_puts_blocked_first`, `recency_mode_orders_by_reported_at`, `unused_repos_dropped_only_when_pref_on`, `all_hidden_repo_keeps_its_groups`.
-- [ ] Implement; `cargo test menubar::layout` passes.
-- [ ] Commit.
+- [x] Tests: `repos_follow_sort_order_then_id`, `hidden_rows_go_to_groups_in_rule_order`, `status_mode_puts_blocked_first`, `recency_mode_orders_by_reported_at`, `unused_repos_dropped_only_when_pref_on`, `all_hidden_repo_keeps_its_groups`.
+- [x] Implement; `cargo test menubar::layout` passes.
+- [x] Commit.
 
 ### Task 2: Render sections in `plugin.rs`
 
@@ -55,10 +55,10 @@ Sorting: wrapper implementing `SortRow`: status mapping per spec, `sort_ago_secs
 - `render` takes `&[RepoSection]` instead of names; "(no workspaces)" only when a section has no shown and no groups.
 - `plugin_document` builds metas from `repo::list`, calls `classify_all`, `Prefs::load`, `sections`.
 
-- [ ] Tests: `group_row_is_submenu_with_nested_rows`, `group_label_tag_has_no_glyph`, existing tests updated to new signature.
-- [ ] `cargo test menubar` + `cargo clippy --all-targets` clean.
-- [ ] Commit.
+- [x] Tests: `group_row_is_submenu_with_nested_rows`, `group_label_tag_has_no_glyph`, existing tests updated to new signature.
+- [x] `cargo test menubar` + `cargo clippy --all-targets` clean.
+- [x] Commit.
 
 ### Task 3: Docs
 
-- [ ] Update `docs/manual-tests/menubar.md` with a grouping check; commit with spec/plan.
+- [x] Update `docs/manual-tests/menubar.md` with a grouping check; commit with spec/plan.

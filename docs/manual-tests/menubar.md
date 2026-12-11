@@ -32,8 +32,9 @@ dark system appearance.
 
 ## Test 3: menu contents
 
-Click the item. Expected: repos as section headers (empty repos listed with
-"(no workspaces)"), one row per workspace with a status glyph and slug in
+Click the item. Expected: repos as section headers in the dashboard's repo
+order (empty repos listed with "(no workspaces)" unless the dashboard hides
+unused repos), one row per workspace with a status glyph and slug in
 monospace, aligned. A workspace with an open PR shows `#N` after the
 background sweep (≤ ~2 min, or immediately if a TUI is running and has
 polled).
@@ -109,3 +110,13 @@ Two rendering details cannot be unit-tested — check them explicitly:
 2. **Indentation.** The recap and fact lines must sit indented under their
    workspace name. If they are flush left, SwiftBar trimmed the NBSPs —
    change `RECAP_INDENT` in `src/desktop/menubar/pm.rs` to `"\u{2502} "`.
+
+## Test 11: dashboard grouping
+
+Give a repo a hide rule on the dashboard (e.g. `pr:merged` or a tag) with at
+least one matching workspace. Expected: that repo's visible rows come first
+in the dashboard's sort order (`o` toggles recency/status), then one
+`⎇ merged · N hidden` / `#tag · N hidden` row per rule. Hovering a group
+opens its workspaces, each with the usual action submenu one level deeper.
+Recency order keys on the last `wsx status` report, so it can differ slightly
+from the dashboard's terminal-activity order.

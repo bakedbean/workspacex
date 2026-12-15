@@ -115,7 +115,7 @@ Two rendering details cannot be unit-tested — check them explicitly:
 
 Give a repo a hide rule on the dashboard (e.g. `pr:merged` or a tag) with at
 least one matching workspace. Expected: that repo's visible rows come first
-in the dashboard's sort order (`o` toggles recency/status), then one
+in the dashboard's sort order (`O` toggles recency/status), then one
 `⎇ merged · N hidden` / `#tag · N hidden` row per rule. Hovering a group
 opens its workspaces, each with the usual action submenu one level deeper.
 Recency order keys on the last `wsx status` report, so it can differ slightly

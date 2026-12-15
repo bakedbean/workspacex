@@ -1,4 +1,4 @@
-//! `o` on the workspace-actions card: the setup-log viewer.
+//! `l` on the workspace-actions card: the setup-log viewer.
 //!
 //! The key used to be inert unless the workspace had work in flight, which
 //! made the card's "setup log" label wrong for every workspace that had
@@ -65,13 +65,13 @@ fn seed_log(logs: &TempDir, body: &str) {
     crate::data::setup_log::write_footer(&mut w, &crate::data::setup::SetupResult::Ok).unwrap();
 }
 
-/// The regression this change is about: nothing in flight, `o` must still
+/// The regression this change is about: nothing in flight, `l` must still
 /// open the viewer rather than silently doing nothing.
 #[tokio::test]
-async fn o_opens_the_viewer_for_a_workspace_with_nothing_in_flight() {
+async fn l_opens_the_viewer_for_a_workspace_with_nothing_in_flight() {
     let (mut app, ws_id, _logs) = app_with_workspace();
     app.modal = Some(Modal::WorkspaceActions);
-    handle_key_modal(&mut app, &shared_app(), key(KeyCode::Char('o')))
+    handle_key_modal(&mut app, &shared_app(), key(KeyCode::Char('l')))
         .await
         .unwrap();
     match &app.modal {
@@ -95,7 +95,7 @@ async fn o_opens_the_viewer_for_a_workspace_with_nothing_in_flight() {
 /// While a create is running the live ring buffer is the source, so `stored`
 /// stays `None` — the log file is still buffered and would read back empty.
 #[tokio::test]
-async fn o_tails_live_work_rather_than_the_file() {
+async fn l_tails_live_work_rather_than_the_file() {
     let (mut app, ws_id, _logs) = app_with_workspace();
     app.in_flight.insert(
         ws_id,
@@ -105,7 +105,7 @@ async fn o_tails_live_work_rather_than_the_file() {
         ),
     );
     app.modal = Some(Modal::WorkspaceActions);
-    handle_key_modal(&mut app, &shared_app(), key(KeyCode::Char('o')))
+    handle_key_modal(&mut app, &shared_app(), key(KeyCode::Char('l')))
         .await
         .unwrap();
     assert!(

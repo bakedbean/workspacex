@@ -68,7 +68,7 @@ impl SortMode {
         }
     }
 
-    /// Next mode in the `o`-key cycle.
+    /// Next mode in the `O`-key cycle.
     pub fn cycle(self) -> Self {
         match self {
             SortMode::Recency => SortMode::Status,

@@ -112,6 +112,18 @@ pub(in crate::app::input) fn open_pr_for_workspace(
     }
 }
 
+/// The selected workspace, if it has a PR. Unlike a click on a drawn PR
+/// chip, a key can land on a row without one, where `gh` would only fail
+/// unseen.
+pub(in crate::app::input) fn selected_pr_workspace(
+    app: &App,
+) -> Option<crate::data::store::WorkspaceId> {
+    match app.selected_target() {
+        Some(SelectionTarget::Workspace(id)) if app.pr_number.contains_key(&id) => Some(id),
+        _ => None,
+    }
+}
+
 /// The status a click lands on in the header's `$statuses` tally, or `None`
 /// if it missed every item.
 pub(crate) fn status_click_target(
@@ -840,6 +852,11 @@ pub(in crate::app::input) async fn handle_key_dashboard(
             }
             // 'g' on a Repo header is intentionally a no-op.
         }
+        (KeyCode::Char('o'), _) => {
+            if let Some(id) = selected_pr_workspace(app) {
+                open_pr_for_workspace(app, id);
+            }
+        }
         // Shift+K on a repo header moves it up one slot.
         (KeyCode::Char('K'), _) => match app.selected_target() {
             Some(SelectionTarget::Repo(_)) => move_selected_repo(app, true)?,
@@ -914,7 +931,7 @@ pub(in crate::app::input) async fn handle_key_dashboard(
             app.dashboard.toggle_focus_grouping(&app.store);
         }
         (KeyCode::Char('G'), _) => app.dashboard.toggle_group_mode(),
-        (KeyCode::Char('o'), _) => {
+        (KeyCode::Char('O'), _) => {
             app.dashboard.cycle_sort_mode(&app.store);
         }
         (KeyCode::Char('u'), _) => {

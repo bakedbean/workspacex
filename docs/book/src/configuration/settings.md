@@ -72,7 +72,7 @@ Bell values are `off`, `single`, `double` or `triple`. `off` silences the bell b
 
 | Key | Default | Effect |
 |---|---|---|
-| `dashboard_sort_mode` | `recency` | Workspace order within a repo: `recency` or `status`. `o` toggles it. |
+| `dashboard_sort_mode` | `recency` | Workspace order within a repo: `recency` or `status`. `O` toggles it. |
 | `dashboard_focus_group_by_pr` | `on` | Section the [repo focus view](../dashboard/repo-focus.md#sections) by PR state; `off` keeps the list's order. `G` in the focus view toggles it. |
 | `dashboard_hide_unused_repos` | `off` | Leave repos with no workspaces off the dashboard list. The repo you're [focused](../dashboard/repo-focus.md) on always shows. `u` toggles it. |
 | `dashboard_focus_tab` | `next` | The tab the repo focus view's [side panel](../dashboard/repo-focus.md#side-panel) shows: `next`, `goal`, `prompt`, `commits`, `files`, `chat` or `agents`. `1`–`7`, `<` and `>` in the focus view switch it. |

@@ -14,10 +14,10 @@ fn app_with_settings(settings: &[(&str, &str)]) -> App {
     App::new(store, PathBuf::from("/tmp/wsx-test")).unwrap()
 }
 
-async fn press_o(app: &mut App) {
+async fn press_shift_o(app: &mut App) {
     handle_key_dashboard(
         app,
-        KeyEvent::new(crossterm::event::KeyCode::Char('o'), KeyModifiers::NONE),
+        KeyEvent::new(crossterm::event::KeyCode::Char('O'), KeyModifiers::NONE),
     )
     .await
     .unwrap();
@@ -69,18 +69,18 @@ fn a_setting_written_from_a_file_keeps_its_trailing_newline_out_of_the_parse() {
 }
 
 #[tokio::test(flavor = "multi_thread", worker_threads = 2)]
-async fn o_cycles_the_sort_mode() {
+async fn shift_o_cycles_the_sort_mode() {
     let mut app = app_with_settings(&[]);
-    press_o(&mut app).await;
+    press_shift_o(&mut app).await;
     assert_eq!(app.dashboard.sort_mode, SortMode::Status);
-    press_o(&mut app).await;
+    press_shift_o(&mut app).await;
     assert_eq!(app.dashboard.sort_mode, SortMode::Recency);
 }
 
 #[tokio::test(flavor = "multi_thread", worker_threads = 2)]
-async fn o_persists_the_new_sort_mode() {
+async fn shift_o_persists_the_new_sort_mode() {
     let mut app = app_with_settings(&[]);
-    press_o(&mut app).await;
+    press_shift_o(&mut app).await;
     assert_eq!(
         app.store.get_setting("dashboard_sort_mode").unwrap(),
         Some("status".to_string()),

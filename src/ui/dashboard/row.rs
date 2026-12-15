@@ -134,7 +134,7 @@ impl LifecycleBadge {
     }
 
     /// Whether this badge points at a setup log the user can open (`?` then
-    /// `o`). The two setup outcomes obviously do — the log is where the
+    /// `l`). The two setup outcomes obviously do — the log is where the
     /// reason lives — and so do the in-flight spinners, whose viewer tails
     /// the run as it happens. `NoWorktree` does not: a failed fetch or
     /// checkout never reached the setup phase, so no log was ever written.

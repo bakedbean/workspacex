@@ -30,6 +30,6 @@ A failed setup doesn't block the workspace. Its dashboard row shows a `⚙!` bad
 
 Setup output goes to `~/.local/state/wsx/logs/setup-<repo>-<workspace>.log`. Each run overwrites it, and a rename moves it. wsx doesn't keep archive script output.
 
-To read the log in the TUI, or to cancel a setup that's still running, open the workspace card with `?` on the dashboard. `o` opens the log and `x` cancels the setup. See [Keybindings](../dashboard/keybindings.md).
+To read the log in the TUI, or to cancel a setup that's still running, open the workspace card with `?` on the dashboard. `l` opens the log and `x` cancels the setup. See [Keybindings](../dashboard/keybindings.md).
 
 The archive script runs before wsx removes the worktree, and you can't cancel it.

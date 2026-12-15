@@ -424,7 +424,7 @@ pub(super) fn draw_dashboard(f: &mut ratatui::Frame, app: &mut App, area: ratatu
 }
 
 /// Whether the selected workspace's lifecycle badge points at a setup log,
-/// which is what puts the `? o  setup log` hint in the footer. The badge is
+/// which is what puts the `? l  setup log` hint in the footer. The badge is
 /// a two-cell glyph with nowhere to put that, and `[setup-failed]` with no
 /// route to the reason is a dead end.
 fn selected_badge_offers_setup_log(app: &App) -> bool {
@@ -1604,7 +1604,7 @@ pub(super) fn refresh_activity(app: &mut App) {
 }
 
 /// `selected_badge_offers_setup_log` — which selections put the
-/// `? o  setup log` hint in the footer.
+/// `? l  setup log` hint in the footer.
 #[cfg(test)]
 mod setup_log_hint_tests {
     use super::*;

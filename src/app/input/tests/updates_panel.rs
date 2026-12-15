@@ -603,7 +603,7 @@ async fn updates_panel_modal_swallows_other_keys() {
 }
 
 #[tokio::test(flavor = "multi_thread", worker_threads = 2)]
-async fn updates_panel_o_cycles_the_dashboard_sort_mode_and_follows_selection() {
+async fn updates_panel_shift_o_cycles_the_dashboard_sort_mode_and_follows_selection() {
     use crate::ui::dashboard::SORT_MODE_SETTING;
     use crate::ui::dashboard::sort::SortMode;
     let store = Store::open_in_memory().unwrap();
@@ -621,18 +621,20 @@ async fn updates_panel_o_cycles_the_dashboard_sort_mode_and_follows_selection() 
         filter: None,
     });
     let shared = shared_app();
-    let press_o = key(crossterm::event::KeyCode::Char('o'));
+    let press_shift_o = key(crossterm::event::KeyCode::Char('O'));
 
-    handle_key_modal(&mut app, &shared, press_o).await.unwrap();
+    handle_key_modal(&mut app, &shared, press_shift_o)
+        .await
+        .unwrap();
     assert_eq!(
         app.dashboard.sort_mode,
         SortMode::Status,
-        "o cycles the dashboard's own sort mode"
+        "O cycles the dashboard's own sort mode"
     );
     assert_eq!(
         app.store.get_setting(SORT_MODE_SETTING).unwrap().as_deref(),
         Some("status"),
-        "and persists it, exactly like the dashboard's o"
+        "and persists it, exactly like the dashboard's O"
     );
     assert_eq!(panel_ids(&app, None), vec![zeta, alpha]);
     match app.modal {
@@ -642,7 +644,9 @@ async fn updates_panel_o_cycles_the_dashboard_sort_mode_and_follows_selection() 
         ref other => panic!("unexpected modal state: {other:?}"),
     }
 
-    handle_key_modal(&mut app, &shared, press_o).await.unwrap();
+    handle_key_modal(&mut app, &shared, press_shift_o)
+        .await
+        .unwrap();
     assert_eq!(app.dashboard.sort_mode, SortMode::Recency);
     match app.modal {
         Some(crate::ui::modal::Modal::UpdatesPanel { selected, .. }) => {

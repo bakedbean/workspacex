@@ -197,7 +197,7 @@ pub const SETTINGS: &[SettingDef] = &[
         "dashboard_sort_mode",
         "Dashboard",
         &["recency", "status"],
-        "Workspace order within a repo; `o` toggles it too.",
+        "Workspace order within a repo; `O` toggles it too.",
     ),
     toggle(
         "dashboard_focus_group_by_pr",

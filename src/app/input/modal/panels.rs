@@ -92,13 +92,13 @@ pub(super) async fn updates_panel(
                 filter: filter.clone(),
             });
         }
-        // `o` and `G` drive the dashboard's own sort and group modes — the
+        // `O` and `G` drive the dashboard's own sort and group modes — the
         // panel lists workspaces in the dashboard's order, so the keys that
         // change that order are the dashboard's keys, with the same
         // persistence. The cursor follows the selected workspace to its new
         // row rather than staying on the same index.
-        KeyCode::Char('o') | KeyCode::Char('G') => {
-            if k.code == KeyCode::Char('o') {
+        KeyCode::Char('O') | KeyCode::Char('G') => {
+            if k.code == KeyCode::Char('O') {
                 app.dashboard.cycle_sort_mode(&app.store);
             } else {
                 app.dashboard.toggle_group_mode();

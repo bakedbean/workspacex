@@ -144,7 +144,7 @@ format = "$brand      $group(   $sort)(  $filter)"
 ```
 
 Expected: the `group:` and `sort:` tabs return, the active tab in each pair
-keeps the selection highlight (press `G` and `o` and confirm it follows the
+keeps the selection highlight (press `G` and `O` and confirm it follows the
 mode), and the status tally moves to its own row below the header. The
 `sort:` tabs drop before the counts when narrow (priority 30).
 

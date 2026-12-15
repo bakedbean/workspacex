@@ -521,9 +521,10 @@ pub fn render(f: &mut Frame, area: Rect, modal: &Modal, theme: &Theme) {
                     ("t", "term"),
                     ("v", "diff"),
                     ("g", "lazygit"),
+                    ("o", "open PR"),
                     ("r", "rename"),
                     ("C", "name color"),
-                    ("o", "setup log"),
+                    ("l", "setup log"),
                     ("x", "cancel setup"),
                     ("#", "tags"),
                 ],
@@ -1044,6 +1045,7 @@ mod tests {
         assert!(text.contains("term"), "missing 'term':\n{text}");
         assert!(text.contains("diff"), "missing 'diff':\n{text}");
         assert!(text.contains("lazygit"), "missing 'lazygit':\n{text}");
+        assert!(text.contains("open PR"), "missing 'open PR':\n{text}");
         assert!(!text.contains("chronox"), "unexpected 'chronox':\n{text}");
     }
 }

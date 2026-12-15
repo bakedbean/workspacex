@@ -48,7 +48,7 @@ In a workspace with several agents, a peer's bar in the agent strip turns into a
 | Badge        | Meaning                                                     |
 | ------------ | ----------------------------------------------------------- |
 | spinner      | Being created or archived                                   |
-| `⚙!`         | Setup script failed; the workspace still works. `?` then `o` shows the log |
+| `⚙!`         | Setup script failed; the workspace still works. `?` then `l` shows the log |
 | `⚙?`         | Setup was cancelled                                         |
 | `✗`          | The worktree was never created. Archive it with `d`         |
 | `✉!`         | A message to the agent couldn't be delivered                |

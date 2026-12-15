@@ -105,7 +105,7 @@ pub(super) fn dashboard_footer_segments(
         ("↵", "open"),
         ("n", "new"),
         ("G", "group"),
-        ("o", "order"),
+        ("O", "order"),
         ("/", "filter"),
     ];
     if inputs.workspace_selected {
@@ -115,7 +115,7 @@ pub(super) fn dashboard_footer_segments(
     // glyph, and this is a two-key path. It is what turns the `⚙!` badge
     // from a symptom into something the user can act on.
     if inputs.setup_log_available {
-        keys.push(("? o", "setup log"));
+        keys.push(("? l", "setup log"));
     }
     keys.push(("q", "quit"));
     let items: Vec<(&str, &str, Option<Hit>)> = keys

@@ -197,8 +197,8 @@ fn belongs_to(path: &Path, repo: &str, name: &str) -> bool {
 }
 
 /// Move a workspace's log to its new name. The log path is derived from the
-/// workspace name, so without this a rename would orphan the file and `o` on
-/// the dashboard would report "no setup log" for a workspace that has one.
+/// workspace name, so without this a rename would orphan the file and the
+/// setup-log viewer would report "no setup log" for a workspace that has one.
 ///
 /// Best-effort like the rest of this module: a log that cannot be moved is
 /// left alone rather than failing the rename. Refuses to move a log whose

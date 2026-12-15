@@ -423,6 +423,7 @@ pub(super) async fn workspace_actions(
         | KeyCode::Char('t')
         | KeyCode::Char('v')
         | KeyCode::Char('g')
+        | KeyCode::Char('o')
         | KeyCode::Enter => {
             app.modal = None;
             handle_key_dashboard(app, k).await?;
@@ -449,7 +450,7 @@ pub(super) async fn workspace_actions(
         // that had finished building — the common case. The viewer now tails
         // live work when there is any and falls back to the persisted log
         // otherwise, so the key means one thing in every state.
-        KeyCode::Char('o') => {
+        KeyCode::Char('l') => {
             if let Some(SelectionTarget::Workspace(ws_id)) = app.selected_target() {
                 let live_kind = app.in_flight.get(&ws_id).map(|f| f.kind);
                 let stored = match live_kind {

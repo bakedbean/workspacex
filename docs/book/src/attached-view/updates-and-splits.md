@@ -23,7 +23,7 @@ Press `Ctrl-x u` to open the updates panel, a compact dashboard in the bottom dr
 | `l` / `h`           | Expand / fold a hidden group (`Enter` toggles it)              |
 | `v`                 | Open the selected workspace in a vertical split (side by side) |
 | `s`                 | Open the selected workspace in a horizontal split (stacked)    |
-| `o`                 | Cycle the sort mode (recency ↔ status), same as the dashboard  |
+| `O`                 | Cycle the sort mode (recency ↔ status), same as the dashboard  |
 | `G`                 | Toggle grouping (by repo ↔ by attention)                       |
 | `/`                 | Filter by workspace name, repo, or status text                 |
 | `Esc`               | Clear the filter, or close the panel                           |

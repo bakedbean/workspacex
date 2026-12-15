@@ -1,4 +1,4 @@
-//! The setup-log viewer: `o` from the workspace-actions card.
+//! The setup-log viewer: `l` from the workspace-actions card.
 //!
 //! One panel covers both halves of a workspace's setup story. While a create
 //! or archive is in flight the source is the live `SetupProgress` ring buffer,

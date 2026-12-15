@@ -335,7 +335,7 @@ pub fn ordered_workspaces_for_panel(
 
 /// Footer hint line, sized to fit the widest panel (`PANEL_MAX_WIDTH` − 2
 /// border). The `↑↓` / `↵` glyphs match the dashboard footer's. The sort
-/// and group hints name the dashboard's modes, because that is what `o`
+/// and group hints name the dashboard's modes, because that is what `O`
 /// and `G` cycle here. While filtering, printable keys are filter text
 /// rather than shortcuts, so only the hints that still work are listed.
 fn footer_line(
@@ -364,7 +364,7 @@ fn footer_line(
                 ("↑↓", "move"),
                 ("↵", "switch"),
                 ("v/s", "split"),
-                ("o", &format!("sort:{}", sort.as_str())),
+                ("O", &format!("sort:{}", sort.as_str())),
                 ("G", &format!("group:{}", group_label(group))),
                 ("/", "filter"),
                 ("esc", "close"),
@@ -2128,10 +2128,10 @@ mod ordering_tests {
     #[test]
     fn footer_shows_the_dashboard_sort_and_group_modes() {
         let f = footer_text(SortMode::Recency, GroupMode::Attention, None);
-        assert!(f.contains("o  sort:recency"), "{f}");
+        assert!(f.contains("O  sort:recency"), "{f}");
         assert!(f.contains("G  group:attention"), "{f}");
         let f = footer_text(SortMode::Status, GroupMode::Repo, None);
-        assert!(f.contains("o  sort:status"), "{f}");
+        assert!(f.contains("O  sort:status"), "{f}");
         assert!(f.contains("G  group:repo"), "{f}");
     }
 

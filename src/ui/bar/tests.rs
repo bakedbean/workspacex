@@ -475,7 +475,7 @@ mod footer_tests {
         let with = plain(
             &footer_with_setup_log(true, true, "24h", 120, crate::ui::bar::fleet::empty()).line,
         );
-        assert!(with.contains("? o  setup log"), "{with:?}");
+        assert!(with.contains("? l  setup log"), "{with:?}");
         assert!(
             with.contains("?  actions"),
             "the hint is additional, not a replacement: {with:?}"
@@ -491,7 +491,7 @@ mod footer_tests {
         let text = plain(&out.line);
         assert!(
             text.starts_with(
-                " ↑↓  nav   ↵  open   n  new   G  group   o  order   /  filter   ?  actions   q  quit"
+                " ↑↓  nav   ↵  open   n  new   G  group   O  order   /  filter   ?  actions   q  quit"
             ),
             "{text:?}"
         );
@@ -800,12 +800,12 @@ mod footer_tests {
         let order = out
             .hits
             .iter()
-            .find(|h| matches!(h.hit, Hit::Key(k) if k.code == KeyCode::Char('o')))
+            .find(|h| matches!(h.hit, Hit::Key(k) if k.code == KeyCode::Char('O')))
             .expect("order hint");
         let cells: String = (order.start_col..order.start_col + order.width)
             .map(|x| buf[(x, 0)].symbol().to_string())
             .collect();
-        assert_eq!(cells, " o  order");
+        assert_eq!(cells, " O  order");
     }
 
     // A theme that places `$version(  $funnel)` gets the old layout back,
@@ -892,7 +892,7 @@ mod footer_tests {
         let text = plain(&out.line);
         assert!(
             text.starts_with(
-                " ↑↓  nav   ↵  open   n  new   G  group   o  order   /  filter   q  quit"
+                " ↑↓  nav   ↵  open   n  new   G  group   O  order   /  filter   q  quit"
             ),
             "{text:?}"
         );
@@ -2020,7 +2020,7 @@ format = "[$symbol](fg:brand) [$name](fg:wordmark bold)[ $mark](fg:brand bold)[ 
     }
 
     /// `[sort]`'s priority 30 beats `[counts]`'s 50, so a theme that places
-    /// the sort tabs sheds them first: the order stays reachable via `o`
+    /// the sort tabs sheds them first: the order stays reachable via `O`
     /// and the footer hint, whereas the counts have no other home on this
     /// line. 120 holds everything; 80 holds the counts but not the tabs on
     /// top of them.

@@ -34,6 +34,7 @@ mod leader_view_transition;
 mod module_open;
 mod mouse;
 mod new_workspace_notice;
+mod open_pr;
 mod panel;
 mod pm_pane;
 mod process_command;

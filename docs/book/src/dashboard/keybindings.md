@@ -15,7 +15,7 @@ Every key in the wsx TUI, grouped by where you press it. Capital letters mean `S
 | `z M` (or `z m`)        | Fold every repo                                        |
 | `/`                     | [Filter](tags-and-hiding.md#searching) the rows; `esc` clears |
 | `esc`                   | Clear a [status filter](status-indicators.md#filtering-by-status) set by clicking the header tally |
-| `o`                     | Sort by recency or by status (saved)                   |
+| `O`                     | Sort by recency or by status (saved)                   |
 | `G`                     | Group by repo or by attention                          |
 | `u`                     | Show or hide repos with no workspaces (saved)          |
 | `f`                     | Show only the selected repo, [in detail](repo-focus.md); `f` or `esc` goes back |
@@ -45,6 +45,7 @@ Every key in the wsx TUI, grouped by where you press it. Capital letters mean `S
 | `T`              | Toggle the workspace between shared and direct               |
 | `d`              | Archive                                                      |
 | `e` / `t` / `v` / `g` | Open in [editor, terminal, diff, or lazygit](../integrations/editor-terminal-diff.md) |
+| `o`              | Open the workspace's PR in the browser, if it has one        |
 | `?`              | Workspace actions card                                       |
 | `#`              | Edit [tags](tags-and-hiding.md)                              |
 | `C`              | Pick the row's name color                                    |
@@ -111,14 +112,14 @@ Panels open in a drawer at the bottom of the screen.
 | Key                 | Action                                     |
 | ------------------- | ------------------------------------------ |
 | `r`                 | Rename the workspace and its branch        |
-| `o`                 | Open the setup log                         |
+| `l`                 | Open the setup log                         |
 | `x`                 | Cancel a create in progress                |
 | `C` / `#`           | Name color / tags                          |
 | `j` / `k`           | Move the selection, card stays open        |
-| `e` `t` `v` `g` `enter` | Act on the workspace and close         |
+| `e` `t` `v` `g` `o` `enter` | Act on the workspace and close         |
 | `?` / `esc`         | Close                                      |
 
-## Setup log viewer (`?` then `o`)
+## Setup log viewer (`?` then `l`)
 
 Shows the [setup script](../configuration/setup-scripts.md)'s output: live while the workspace is being created, the saved log afterwards. Stderr lines are marked `!`. Only the last 2000 lines show.
 
@@ -185,7 +186,7 @@ A workspace attached from a remote host takes only `Ctrl-x d`, `Ctrl-x <`, `Ctrl
 
 | Panel                       | Keys                                                                |
 | --------------------------- | ------------------------------------------------------------------- |
-| Updates (`Ctrl-x u`)        | `j`/`k` move; `enter`/`l` attach, or expand a hidden group; `h` fold a hidden group; `v` side-by-side split; `s` stacked split; `o`/`G` sort and group; `/` filter; `esc` close |
+| Updates (`Ctrl-x u`)        | `j`/`k` move; `enter`/`l` attach, or expand a hidden group; `h` fold a hidden group; `v` side-by-side split; `s` stacked split; `O`/`G` sort and group; `/` filter; `esc` close |
 | Agents (`Ctrl-x a`)         | `j`/`k` move; `enter` add the selected kind; `a` add one of each; `x` remove the newest; `esc` close |
 | Prompt tag (`Ctrl-x <`)     | arrows move; `1`–`9` pick; type to filter or name a new tag; `enter` write the body; `Ctrl-d` delete the tag; `esc` close |
 | Prompt tag body             | `Ctrl-s` insert; `esc` back                                         |

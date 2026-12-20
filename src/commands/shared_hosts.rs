@@ -283,12 +283,12 @@ pub async fn create_remote(
         args.push_str(" --yolo");
     }
     args.push_str(" --start --json");
-    let out = run_remote_wsx_output(dest, &args, CREATE_TIMEOUT)
+    let out = run_remote_wsx_output(dest, &args, None, CREATE_TIMEOUT)
         .await
         .map_err(|e| {
             // The host may have got further than we know.
             crate::error::Error::UserInput(format!(
-                "{e}; the workspace may still have been created there ([r] refreshes)"
+                "{e}; the workspace may still have been created there, so check before retrying"
             ))
         })?;
     let parsed =
@@ -310,6 +310,46 @@ pub async fn create_remote(
         too_old(dest)
     } else {
         err
+    })
+}
+
+/// What `agent_send_remote` got back: the host's `queued message …` line,
+/// and any warning it printed (e.g. that no dashboard runs there).
+#[derive(Debug, Clone, PartialEq, Eq)]
+pub struct RemoteSend {
+    pub queued: String,
+    pub warning: String,
+}
+
+/// Run `wsx agent send --workspace <repo>/<workspace> <target> -` on the host
+/// with `body` on stdin.
+pub async fn agent_send_remote(
+    dest: &str,
+    workspace: &str,
+    target: &str,
+    body: &str,
+) -> crate::error::Result<RemoteSend> {
+    // `claude#2` is a label; a `#` inside a word is literal to every shell.
+    let label_safe = !target.starts_with('#') && shell_safe(&target.replacen('#', "", 1));
+    if !shell_safe(workspace) || !label_safe {
+        return Err(crate::error::Error::UserInput(format!(
+            "can't send to {workspace:?} {target:?} remotely: the name has \
+             characters that would need shell quoting"
+        )));
+    }
+    let out = run_remote_wsx_output(
+        dest,
+        &format!("agent send --workspace {workspace} {target} -"),
+        Some(body),
+        REMOTE_TIMEOUT,
+    )
+    .await?;
+    if !out.status.success() {
+        return Err(remote_failure(dest, &out));
+    }
+    Ok(RemoteSend {
+        queued: String::from_utf8_lossy(&out.stdout).trim().to_string(),
+        warning: String::from_utf8_lossy(&out.stderr).trim().to_string(),
     })
 }
 
@@ -354,7 +394,7 @@ async fn run_remote_wsx(
     args: &str,
     timeout: std::time::Duration,
 ) -> crate::error::Result<String> {
-    let out = run_remote_wsx_output(dest, args, timeout).await?;
+    let out = run_remote_wsx_output(dest, args, None, timeout).await?;
     if !out.status.success() {
         return Err(remote_failure(dest, &out));
     }
@@ -369,13 +409,16 @@ fn remote_failure(dest: &str, out: &std::process::Output) -> crate::error::Error
 }
 
 /// `run_remote_wsx` without the exit-status check, for a caller that reads
-/// stdout from a failed command too.
+/// stdout from a failed command too. `stdin` is fed to the remote command,
+/// which is how arbitrary text travels without any shell quoting.
 async fn run_remote_wsx_output(
     dest: &str,
     args: &str,
+    stdin: Option<&str>,
     timeout: std::time::Duration,
 ) -> crate::error::Result<std::process::Output> {
-    let run = tokio::process::Command::new(ssh_bin())
+    let mut cmd = tokio::process::Command::new(ssh_bin());
+    cmd
         // `-o BatchMode=yes` keeps this background call off /dev/tty: a missing
         // key or unknown host fails fast to stderr (→ the error modal) instead
         // of blocking on a password / host-key prompt no one can answer.
@@ -392,7 +435,23 @@ async fn run_remote_wsx_output(
         ])
         // Dropped on timeout: don't leave the ssh client behind.
         .kill_on_drop(true)
-        .output();
+        .stdout(std::process::Stdio::piped())
+        .stderr(std::process::Stdio::piped())
+        // Never the caller's own stdin: ssh would swallow it.
+        .stdin(match stdin {
+            Some(_) => std::process::Stdio::piped(),
+            None => std::process::Stdio::null(),
+        });
+    let run = async {
+        let mut child = cmd.spawn()?;
+        if let (Some(text), Some(mut pipe)) = (stdin, child.stdin.take()) {
+            use tokio::io::AsyncWriteExt;
+            // A failed write means ssh exited early; its stderr says why.
+            let _ = pipe.write_all(text.as_bytes()).await;
+            let _ = pipe.shutdown().await;
+        }
+        child.wait_with_output().await
+    };
     // `ConnectTimeout` only bounds the connect; a host that hangs after it
     // would otherwise hold the loading modal forever.
     let out = tokio::time::timeout(timeout, run)

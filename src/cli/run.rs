@@ -967,6 +967,19 @@ pub async fn run_cli(action: CliAction, dirs: &Dirs) -> Result<()> {
                 crate::commands::inspect::render_agents(&agents, crate::data::store::now_ms())
             );
         }
+        CliAction::HostWorkspaceCreate {
+            host,
+            repo,
+            name,
+            yolo,
+            agent,
+        } => super::host::create(&store, &host, repo, name, yolo, agent.as_deref()).await?,
+        CliAction::HostAgentSend {
+            host,
+            target,
+            body,
+            workspace,
+        } => super::host::send(&store, &host, &target, &body, &workspace).await?,
         CliAction::AgentSend {
             target,
             body,

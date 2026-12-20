@@ -110,7 +110,7 @@ Workspaces that the host's [hide rules](../dashboard/tags-and-hiding.md#hiding-w
 - If its setup script fails, wsx doesn't attach. The list shows the exit code and the setup log path on the host.
 - Creating gives up after 15 minutes. The host may still finish, so press `r` before you retry.
 
-Names that would need shell quoting can't be shared or created from the list. A host running an older wsx shows only its live shared sessions, with no sharing or creating, and a host that predates hide groups shows every workspace.
+Workspaces whose repo name would need shell quoting, such as one with a space, can't be shared or tagged from the list. A host running an older wsx shows only its live shared sessions, with no sharing or creating, and a host that predates hide groups shows every workspace.
 
 ### From the command line
 
@@ -124,7 +124,8 @@ wsx agent send --workspace <repo>/<slug> --host mini primary "<brief>"
 - `<repo>` is the repo's name on the host. If the host doesn't have it, the error lists the ones it does.
 - Run from inside a workspace, `create` inherits that workspace's yolo mode and agent kind, as it does locally.
 - The new workspace is shared, so you can attach to it with `H`.
-- The branch starts from the base branch as the host fetches it. Commits you haven't pushed aren't there.
+- The branch starts from the host's copy of the repo's base branch. wsx fetches it first only when the base is a remote branch such as `origin/main`; a local base branch is used as it is. Commits you haven't pushed aren't there.
+- A failed or timed-out `create` can leave a workspace behind on the host. Check `wsx workspace list` there before retrying.
 - If the agents don't start, for example because no dashboard runs on the host, `create` warns and still succeeds. Messages wait for the host's dashboard.
 
 `/handoff <host>` does both steps. See [Agent skills](../agents/skills.md#bundled-skills).

@@ -28,13 +28,18 @@ machine** and the rest is the request: `/handoff mini`,
 wsx config get shared_hosts      # name=ssh-destination, one per line
 ```
 
+A request can happen to start with a host's name ("mini player needs a seek
+bar"). If reading it as a host leaves a request that makes no sense, or a lone
+word could be either an unlisted host or a request, ask which was meant.
+
 If the user clearly names a host that isn't listed, stop and say so
 (`wsx config edit shared_hosts` adds one); never fall back to a local
 workspace. With a host, follow the steps below with the changes in
 [On another host](#on-another-host).
 
 The `handoff` pinned chip submits `/handoff` with no argument. When the
-argument is empty or only a host, **ask the user** before doing anything else:
+argument is empty or only a host, **ask the user** before starting the
+steps:
 
 > What should the new workspace implement? (Reply `defer` to decide there.)
 
@@ -188,15 +193,24 @@ What differs:
   pushed. Run `git status --short` and `git log --oneline @{u}..` (no upstream:
   the branch was never pushed, or was deleted after its merge). If the request
   depends on uncommitted or unpushed work, tell the user and ask before pushing
-  anything. If it depends on a pushed but unmerged branch, name that branch in
-  the brief: the new workspace starts from the base branch and must `git fetch`
-  it.
+  anything.
+- **Say which code the new agent must start from.** It starts from the host's
+  copy of the base branch, which can be behind. When the request builds on
+  recent work, name the PR and a file or symbol it added, and make the brief's
+  START: run `git fetch`, check that it is there, and if not rebase onto the
+  up-to-date base (merged work) or onto the named branch (unmerged work). If
+  neither has it, stop and tell the user.
 - **No series.** Leave out `--continues` and skip step 5b. Put the earlier
   parts and their PR links in the brief's WHY.
 - **`create` can take minutes.** It returns once the setup script has run and
-  the agents are up, so give the command a long timeout (10 minutes) or run it
-  in the background. If it is cut off, the workspace may still exist: check
-  `ssh <destination> "sh -lc 'wsx workspace list'"` before retrying.
+  the agents are up, and gives up by itself after about 15 minutes. Run it in
+  the background and wait for it to finish.
+- **A failed `create` or `send` may have half worked.** Before retrying a
+  create, run `ssh <destination> "sh -lc 'wsx workspace list'"`. If your slug is
+  there, report it to the user instead of creating a second one; do not brief
+  or archive it without asking. Before resending a brief whose send timed out
+  or was cut off, check `ssh <destination> "sh -lc 'wsx agent list --workspace
+  <repo>/<new-slug>'"` for an agent already working on it.
 - **Repo name.** Repos are registered per machine. If the host has no such
   repo, `create` lists the ones it does have. When one is plainly this repo
   under another name, use that name in both commands; otherwise ask the user.

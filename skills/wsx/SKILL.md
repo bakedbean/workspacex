@@ -219,7 +219,7 @@ dashboard could never start it.
 **On another machine.** When the user asks for the workspace on another host,
 add `--host <name>` to both commands. Valid names are the left-hand sides of
 `wsx config get shared_hosts`, and `<repo>` is the host's name for the repo.
-The new agent can't see commits you haven't pushed, and can't answer with
+The new agent can't see commits you haven't pushed, may start from an older base, and can't answer with
 `wsx agent reply`.
 
 ## Cross-repo orchestration

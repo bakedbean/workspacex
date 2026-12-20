@@ -1,6 +1,6 @@
 ---
 name: handoff
-description: Use in a finished wsx workspace (PR merged, work wrapping up) to continue the same feature or epic in a fresh workspace. Takes an optional implementation request; if omitted, asks the user for one. Creates a same-repo workspace, briefs its agent with a summary of this session's context, and forwards the request as its task.
+description: Use in a finished wsx workspace (PR merged, work wrapping up) to continue the same feature or epic in a fresh workspace. Takes an optional implementation request; if omitted, asks the user for one. A leading host name (`/handoff mini`, `/handoff mini add a flag`) creates it on that machine instead. Creates a same-repo workspace, briefs its agent with a summary of this session's context, and forwards the request as its task.
 ---
 
 # handoff
@@ -20,8 +20,21 @@ Everything after `/handoff` is the user's **implementation request** for the
 new workspace — free text, e.g.
 `/handoff add a --json flag to widgets list and document it`.
 
+If the first word is a configured host, the new workspace goes on **that
+machine** and the rest is the request: `/handoff mini`,
+`/handoff mini add a --json flag`. Configured hosts are the left-hand sides of:
+
+```
+wsx config get shared_hosts      # name=ssh-destination, one per line
+```
+
+If the user clearly names a host that isn't listed, stop and say so
+(`wsx config edit shared_hosts` adds one); never fall back to a local
+workspace. With a host, follow the steps below with the changes in
+[On another host](#on-another-host).
+
 The `handoff` pinned chip submits `/handoff` with no argument. When the
-argument is empty, **ask the user** before doing anything else:
+argument is empty or only a host, **ask the user** before doing anything else:
 
 > What should the new workspace implement? (Reply `defer` to decide there.)
 
@@ -157,6 +170,46 @@ is to await the user's request; otherwise the answer *is* the task.
 
    Mention that this workspace can be archived with
    `wsx workspace archive <repo> <slug>` — but do not archive it yourself.
+
+## On another host
+
+Same steps, with `--host <host>` on both commands:
+
+```
+wsx workspace create <repo> --name <new-slug> --host <host>
+wsx agent send --workspace <repo>/<new-slug> --host <host> primary - <<'EOF'
+<brief>
+EOF
+```
+
+What differs:
+
+- **Check for unpushed work before creating.** The host only has what is
+  pushed. Run `git status --short` and `git log --oneline @{u}..` (no upstream:
+  the branch was never pushed, or was deleted after its merge). If the request
+  depends on uncommitted or unpushed work, tell the user and ask before pushing
+  anything. If it depends on a pushed but unmerged branch, name that branch in
+  the brief: the new workspace starts from the base branch and must `git fetch`
+  it.
+- **No series.** Leave out `--continues` and skip step 5b. Put the earlier
+  parts and their PR links in the brief's WHY.
+- **`create` can take minutes.** It returns once the setup script has run and
+  the agents are up, so give the command a long timeout (10 minutes) or run it
+  in the background. If it is cut off, the workspace may still exist: check
+  `ssh <destination> "sh -lc 'wsx workspace list'"` before retrying.
+- **Repo name.** Repos are registered per machine. If the host has no such
+  repo, `create` lists the ones it does have. When one is plainly this repo
+  under another name, use that name in both commands; otherwise ask the user.
+- **`the workspace exists, but its agents didn't start`** is a warning, not a
+  failed create. Send the brief anyway and relay the reason: it is delivered
+  once a dashboard runs *on the host*.
+- **Nothing on this machine is reachable.** Use repo-relative paths in the
+  brief, and paste in what lives only here (scratch files, logs).
+- **No replies.** The new agent can't use `wsx agent reply` to reach you, and
+  `wsx agent messages --sent` doesn't list this brief.
+- **Closing out.** Name the host in the status: `"handed off to
+  <repo>/<new-slug> on <host>"`. Tell the user they can attach by pressing `H`
+  on the dashboard and picking the host.
 
 ## Example
 

@@ -54,7 +54,7 @@ pub(in crate::cli) fn parse_workspace(it: &mut Args) -> Result<CliAction> {
             let repo = it.next().ok_or_else(|| Error::Usage {
                 group: None,
                 msg:
-                    "workspace create <repo> [--name <slug>] [--yolo] [--shared] [--start [--json]] [--agent claude|pi|hermes|codex|omp|agy] [--prompt <text>] [--continues <slug>] [--stack-on <slug> [--at <rev>]]"
+                    "workspace create <repo> [--name <slug>] [--yolo] [--shared] [--start [--json]] [--agent claude|pi|hermes|codex|omp|agy] [--prompt <text>] [--continues <slug>] [--stack-on <slug> [--at <rev>]] [--host <name>]"
                         .into(),
             })?;
             let mut name: Option<String> = None;
@@ -67,6 +67,7 @@ pub(in crate::cli) fn parse_workspace(it: &mut Args) -> Result<CliAction> {
             let mut continues: Option<String> = None;
             let mut stack_on: Option<String> = None;
             let mut at: Option<String> = None;
+            let mut host: Option<String> = None;
             while let Some(arg) = it.next() {
                 match arg.as_str() {
                     "--continues" => {
@@ -90,6 +91,12 @@ pub(in crate::cli) fn parse_workspace(it: &mut Args) -> Result<CliAction> {
                         at = Some(it.next().ok_or_else(|| Error::Usage {
                             group: None,
                             msg: "--at needs value (a commit on the --stack-on branch)".into(),
+                        })?);
+                    }
+                    "--host" => {
+                        host = Some(it.next().ok_or_else(|| Error::Usage {
+                            group: None,
+                            msg: "--host needs value (a name from the shared_hosts setting)".into(),
                         })?);
                     }
                     "--name" => {
@@ -164,6 +171,43 @@ pub(in crate::cli) fn parse_workspace(it: &mut Args) -> Result<CliAction> {
                 return Err(Error::Usage {
                     group: None,
                     msg: "--at needs --stack-on".into(),
+                });
+            }
+            if let Some(host) = host {
+                // Series and stacks live in this machine's store, and a prompt
+                // is arbitrary text that `agent send --host` carries on stdin.
+                for (given, flag, why) in [
+                    (
+                        continues.is_some(),
+                        "--continues",
+                        "a series can't span machines",
+                    ),
+                    (
+                        stack_on.is_some(),
+                        "--stack-on",
+                        "a stack can't span machines",
+                    ),
+                    (
+                        prompt.is_some(),
+                        "--prompt",
+                        "send it with `wsx agent send --host` afterwards",
+                    ),
+                    (json, "--json", "it prints no record"),
+                ] {
+                    if given {
+                        return Err(Error::Usage {
+                            group: None,
+                            msg: format!("{flag} can't be combined with --host ({why})"),
+                        });
+                    }
+                }
+                // `--shared` and `--start` are implied on a host.
+                return Ok(CliAction::HostWorkspaceCreate {
+                    host,
+                    repo,
+                    name,
+                    yolo,
+                    agent,
                 });
             }
             Ok(CliAction::WorkspaceCreate {

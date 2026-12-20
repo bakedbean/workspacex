@@ -28,7 +28,7 @@ wsx workspace list --json      # + status, recap, agents, cached PR per workspac
 ## CLI surface
 
 ```
-wsx workspace create <repo> [--name <slug>] [--yolo] [--shared] [--start [--json]] [--agent claude|pi|hermes|codex|omp|agy] [--prompt <text>] [--continues <slug>] [--stack-on <slug> [--at <rev>]]
+wsx workspace create <repo> [--name <slug>] [--yolo] [--shared] [--start [--json]] [--agent claude|pi|hermes|codex|omp|agy] [--prompt <text>] [--continues <slug>] [--stack-on <slug> [--at <rev>]] [--host <name>]
 wsx new [--no-yolo] [--agent <kind>] [<repo> [task...]]
                                             # one step, for a person: create, start, send the task (yolo)
 wsx workspace path <repo> <slug>            # prints just the worktree path (script-friendly)
@@ -52,7 +52,7 @@ wsx agent list [--workspace <repo>/<slug>] [--json]
 wsx agent add <kind>                        # attach another agent: kind = claude|pi|hermes|codex|omp
 wsx agent remove <label>                    # detach a peer (never the primary); its
                                             # undelivered messages are discarded
-wsx agent send [--workspace <repo>/<slug>] [--file <path>|-] <label|instance-id> [<message…>|-]
+wsx agent send [--workspace <repo>/<slug> [--host <name>]] [--file <path>|-] <label|instance-id> [<message…>|-]
                                             # async message to an agent; omit
                                             # --workspace for a peer here.
                                             # label `primary` = that workspace's
@@ -215,6 +215,12 @@ messages. If `agent send` warns that none is running, tell the user to open
 `wsx`, or the handoff will sit undelivered. `agent send` refuses outright
 (nothing queued) when the target agent's binary isn't installed, since the
 dashboard could never start it.
+
+**On another machine.** When the user asks for the workspace on another host,
+add `--host <name>` to both commands. Valid names are the left-hand sides of
+`wsx config get shared_hosts`, and `<repo>` is the host's name for the repo.
+The new agent can't see commits you haven't pushed, may start from an older base, and can't answer with
+`wsx agent reply`.
 
 ## Cross-repo orchestration
 

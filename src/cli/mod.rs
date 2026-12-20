@@ -11,6 +11,7 @@
 pub(crate) mod action;
 pub(crate) mod groups;
 pub(crate) mod help;
+pub(crate) mod host;
 pub(crate) mod mail;
 pub(crate) mod new_prompt;
 pub(crate) mod parse;

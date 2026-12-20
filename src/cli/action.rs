@@ -248,6 +248,23 @@ pub enum CliAction {
         workspace: Option<String>,
         json: bool,
     },
+    /// `workspace create --host`: create (and start, shared) a workspace on a
+    /// `shared_hosts` machine over ssh.
+    HostWorkspaceCreate {
+        host: String,
+        repo: String,
+        name: Option<String>,
+        yolo: bool,
+        agent: Option<String>,
+    },
+    /// `agent send --host`: queue a message on a `shared_hosts` machine.
+    HostAgentSend {
+        host: String,
+        target: String,
+        body: MessageBody,
+        /// `<repo>/<slug>` as the host names them; never defaulted.
+        workspace: String,
+    },
     AgentSend {
         /// A label (`claude#2`, `primary`) or a numeric instance id.
         target: String,

@@ -6,8 +6,7 @@ use crate::cli::action::{
 };
 use crate::error::{Error, Result};
 
-pub(in crate::cli) const USAGE_AGENT_SEND: &str =
-    "agent send [--workspace <repo>/<slug>] [--file <path>|-] <label|instance-id> [<message…>|-]";
+pub(in crate::cli) const USAGE_AGENT_SEND: &str = "agent send [--workspace <repo>/<slug> [--host <name>]] [--file <path>|-] <label|instance-id> [<message…>|-]";
 const USAGE_AGENT_REPLY: &str = "agent reply [--file <path>|-] [<msg-id>] [<message…>|-]";
 const USAGE_AGENT_MESSAGES: &str =
     "agent messages [--sent|--all] [--undelivered] [--limit <n>] [--id <msg-id>] [--json]";
@@ -47,13 +46,15 @@ struct BodyFlags {
     /// Whether `--workspace` is a flag here (`send`) or not (`reply`).
     takes_workspace: bool,
     workspace: Option<String>,
+    /// Taken wherever `--workspace` is.
+    host: Option<String>,
     file: Option<MessageBody>,
 }
 
 impl BodyFlags {
     fn names(&self) -> &'static [&'static str] {
         if self.takes_workspace {
-            &["--file", "--workspace"]
+            &["--file", "--workspace", "--host"]
         } else {
             &["--file"]
         }
@@ -70,6 +71,9 @@ impl BodyFlags {
                 }
                 "--workspace" if self.takes_workspace => {
                     self.workspace = Some(flag_value(it, "--workspace", "<repo>/<slug>")?);
+                }
+                "--host" if self.takes_workspace => {
+                    self.host = Some(flag_value(it, "--host", "a shared_hosts name")?);
                 }
                 _ => return Ok(Some(arg)),
             }
@@ -143,6 +147,17 @@ pub(in crate::cli) fn parse_agent(it: &mut Args) -> Result<CliAction> {
             let rest: Vec<String> = flags.take_until_word(it)?.into_iter().chain(it).collect();
             let names = flags.names();
             let body = body_from(flags.file, rest, names, USAGE_AGENT_SEND)?;
+            if let Some(host) = flags.host {
+                let workspace = flags
+                    .workspace
+                    .ok_or_else(|| usage("--host needs --workspace <repo>/<slug>"))?;
+                return Ok(CliAction::HostAgentSend {
+                    host,
+                    target,
+                    body,
+                    workspace,
+                });
+            }
             Ok(CliAction::AgentSend {
                 target,
                 body,

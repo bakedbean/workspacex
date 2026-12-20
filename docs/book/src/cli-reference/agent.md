@@ -42,7 +42,7 @@ Removes an agent from the current workspace.
 ## wsx agent send
 
 ```
-wsx agent send [--workspace <repo>/<slug>] [--file <path>|-] <label|instance-id> [<message...>|-]
+wsx agent send [--workspace <repo>/<slug> [--host <name>]] [--file <path>|-] <label|instance-id> [<message...>|-]
 ```
 
 Queues a message for an agent and prints its id, for example `queued message #561 to claude#2 (2747 bytes)`.
@@ -50,6 +50,7 @@ Queues a message for an agent and prints its id, for example `queued message #56
 | Flag | Effect |
 | --- | --- |
 | `--workspace <repo>/<slug>` | Look up the label in another workspace. |
+| `--host <name>` | Look up the workspace on a [`shared_hosts`](../integrations/shared-workspaces.md#from-the-command-line) machine, over ssh. Needs `--workspace`. The message starts with a line naming the sender, and can't be answered with `wsx agent reply`. |
 | `--file <path>` | Read the body from a file. `--file -` or a body of `-` reads stdin. |
 
 - The running dashboard delivers the message when the target is idle, starting the agent first if needed. With no dashboard running, `send` warns and the message waits.

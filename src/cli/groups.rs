@@ -37,8 +37,8 @@ pub static GROUPS: &[GroupInfo] = &[
         usage: None,
         commands: &[
             CmdInfo {
-                usage: "create <repo> [--name <slug>] [--yolo] [--shared] [--start [--json]] [--agent <kind>] [--prompt <text>] [--continues <slug>] [--stack-on <slug> [--at <rev>]]",
-                blurb: "Create a workspace (branch + worktree), optionally seeding its agent",
+                usage: "create <repo> [--name <slug>] [--yolo] [--shared] [--start [--json]] [--agent <kind>] [--prompt <text>] [--continues <slug>] [--stack-on <slug> [--at <rev>]] [--host <name>]",
+                blurb: "Create a workspace (branch + worktree), optionally seeding its agent; --host creates it on a shared_hosts machine",
             },
             CmdInfo {
                 usage: "list [<repo>] [--json]",
@@ -92,7 +92,7 @@ pub static GROUPS: &[GroupInfo] = &[
                 blurb: "Detach a non-primary agent; its undelivered messages are discarded",
             },
             CmdInfo {
-                usage: "send [--workspace <repo>/<slug>] [--file <path>|-] <label|instance-id> [<message...>|-]",
+                usage: "send [--workspace <repo>/<slug> [--host <name>]] [--file <path>|-] <label|instance-id> [<message...>|-]",
                 blurb: "Queue an async message to an agent here or in another workspace; prints its id. \
                         Options may also follow the label, up to the first message word",
             },

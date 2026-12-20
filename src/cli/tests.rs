@@ -46,6 +46,71 @@ fn parses_agent_send_with_workspace_flag() {
 }
 
 #[test]
+fn workspace_create_host_takes_only_what_a_host_can_honor() {
+    match parse(&[
+        "workspace",
+        "create",
+        "r",
+        "--name",
+        "a-b",
+        "--host",
+        "mini",
+    ])
+    .unwrap()
+    {
+        CliAction::HostWorkspaceCreate {
+            host, repo, name, ..
+        } => assert_eq!(
+            (host.as_str(), repo.as_str(), name.as_deref()),
+            ("mini", "r", Some("a-b"))
+        ),
+        other => panic!("expected HostWorkspaceCreate, got {other:?}"),
+    }
+    for extra in [
+        &["--continues", "x"][..],
+        &["--stack-on", "x"],
+        &["--prompt", "x"],
+        &["--start", "--json"],
+    ] {
+        let argv = [&["workspace", "create", "r", "--host", "mini"][..], extra].concat();
+        let e = parse(&argv).unwrap_err().to_string();
+        assert!(e.contains("can't be combined with --host"), "{e}");
+    }
+}
+
+#[test]
+fn agent_send_host_needs_a_workspace() {
+    let argv = ["agent", "send", "--host", "mini", "primary", "hi"];
+    let e = parse(&argv).unwrap_err().to_string();
+    assert!(e.contains("--host needs --workspace"), "{e}");
+    let argv = [
+        "agent",
+        "send",
+        "--host",
+        "mini",
+        "--workspace",
+        "r/w",
+        "primary",
+        "-",
+    ];
+    match parse(&argv).unwrap() {
+        CliAction::HostAgentSend {
+            host,
+            target,
+            body,
+            workspace,
+        } => {
+            assert_eq!(
+                (host.as_str(), target.as_str(), workspace.as_str()),
+                ("mini", "primary", "r/w")
+            );
+            assert_eq!(body, MessageBody::Stdin);
+        }
+        other => panic!("expected HostAgentSend, got {other:?}"),
+    }
+}
+
+#[test]
 fn agent_send_flags_are_recognised_until_the_first_message_word() {
     let got = |argv: &[&str]| match parse(argv).unwrap() {
         CliAction::AgentSend {
@@ -1274,7 +1339,7 @@ fn agent_group_help_lists_its_commands() {
     let h = render_group_help("agent");
     assert!(h.contains("list"));
     assert!(h.contains("add <kind>"));
-    assert!(h.contains("send [--workspace <repo>/<slug>]"));
+    assert!(h.contains("send [--workspace <repo>/<slug>"));
     for cmd in ["reply ", "messages ", "wait ", "whoami"] {
         assert!(h.contains(cmd), "agent help must list `{cmd}`: {h}");
     }
@@ -1284,7 +1349,7 @@ fn agent_group_help_lists_its_commands() {
 fn usage_error_has_message_then_group_block() {
     let s = render_usage_error(Some("agent"), "missing arguments");
     assert!(s.starts_with("error: missing arguments"));
-    assert!(s.contains("send [--workspace <repo>/<slug>]"));
+    assert!(s.contains("send [--workspace <repo>/<slug>"));
 }
 
 #[test]
@@ -2559,7 +2624,7 @@ fn report_cli_error_formats_usage_block() {
     };
     let s = report_cli_error(&e);
     assert!(s.starts_with("error: agent send needs"));
-    assert!(s.contains("send [--workspace <repo>/<slug>]"));
+    assert!(s.contains("send [--workspace <repo>/<slug>"));
 }
 
 #[test]

@@ -5,7 +5,7 @@ Commands that create, inspect and retire workspaces. Each workspace is a git wor
 ## wsx workspace create
 
 ```
-wsx workspace create <repo> [--name <slug>] [--yolo] [--shared] [--start [--json]] [--agent <kind>] [--prompt <text>] [--continues <slug>] [--stack-on <slug> [--at <rev>]]
+wsx workspace create <repo> [--name <slug>] [--yolo] [--shared] [--start [--json]] [--agent <kind>] [--prompt <text>] [--continues <slug>] [--stack-on <slug> [--at <rev>]] [--host <name>]
 ```
 
 Creates a branch and worktree in `<repo>`, like `n` on the dashboard.
@@ -22,6 +22,7 @@ Creates a branch and worktree in `<repo>`, like `n` on the dashboard.
 | `--continues <slug>` | Join `<slug>`'s [series](#wsx-series-show) as its next part, starting a series if `<slug>` isn't in one. `<slug>` must be a workspace in the same repo. |
 | `--stack-on <slug>` | Start a stacked-PR layer: the new branch begins at `<slug>`'s branch tip, and the workspace joins `<slug>`'s series as its next part, recording `<slug>`'s part as its stack parent. Not combinable with `--continues`. `<slug>` must be a workspace in the same repo. |
 | `--at <rev>` | With `--stack-on` only: start from `<rev>` instead of the tip, to split a branch. `<rev>` must build on `<slug>`'s branch tip, or `create` refuses and makes nothing; trim `<slug>`'s branch to its layer first with `git reset --hard`. `<rev>` resolves in the repo's main checkout, not the workspace you run from, so pass a SHA or branch name rather than a `HEAD`-relative rev. |
+| `--host <name>` | Create the workspace on a [`shared_hosts`](../integrations/shared-workspaces.md#from-the-command-line) machine over ssh, and start its agents there. Implies `--shared --start`. Not combinable with `--continues`, `--stack-on`, `--prompt` or `--json`. |
 
 - Run from inside a workspace, `create` inherits that workspace's yolo mode and agent kind unless you pass `--yolo` or `--agent`. It prints what it inherited.
 - wsx refuses a slug that git can't use in a branch name, or whose branch already exists or clashes with an existing branch path (`wsx/foo` blocks `wsx/foo/bar`).

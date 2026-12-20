@@ -26,8 +26,8 @@ const REFRESH: Duration = Duration::from_millis(1500);
 /// How long a toast stays up.
 const TOAST_FOR: Duration = Duration::from_secs(4);
 
-/// This host's name, for the header: which machine am I driving?
-fn host_name() -> String {
+/// This host's short name.
+pub(crate) fn host_name() -> String {
     std::fs::read_to_string("/proc/sys/kernel/hostname")
         .ok()
         .or_else(|| std::env::var("HOSTNAME").ok())

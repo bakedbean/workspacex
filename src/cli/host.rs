@@ -299,8 +299,98 @@ mod tests {
         assert_eq!(rest, body);
 
         run_cli(send("codex#2"), &fx.dirs).await.unwrap();
-        assert!(run_cli(send("x'; rm"), &fx.dirs).await.is_err());
-        assert!(run_cli(send("#2"), &fx.dirs).await.is_err());
+        assert!(run_cli(send("--file"), &fx.dirs).await.is_err());
         assert_eq!(fx.read("log").lines().count(), 2);
+    }
+
+    /// Replace the fake ssh with one that runs the command the way sshd does
+    /// (`$SHELL -c`), against a fake `wsx` that logs each argument on a line.
+    fn real_shells(fx: &mut Fx, wsx: &str) {
+        let dir = fx.tmp.path().display();
+        std::fs::create_dir(fx.tmp.path().join("bin")).unwrap();
+        let write = |p: &str, s: String| {
+            let p = fx.tmp.path().join(p);
+            std::fs::write(&p, s).unwrap();
+            std::fs::set_permissions(&p, std::os::unix::fs::PermissionsExt::from_mode(0o755))
+                .unwrap();
+        };
+        // `sh -l` reads ~/.profile, which is what puts wsx on the PATH.
+        write(".profile", format!("PATH='{dir}/bin':$PATH\n"));
+        write(
+            "bin/wsx",
+            format!("#!/bin/sh\nprintf '%s\\n' \"$@\" >> '{dir}/args'\n{wsx}\n"),
+        );
+        write(
+            "ssh",
+            format!("#!/bin/sh\nfor a; do last=$a; done\nHOME='{dir}' exec /bin/sh -c \"$last\"\n"),
+        );
+    }
+
+    fn send_to(workspace: &str, body: &str) -> CliAction {
+        CliAction::HostAgentSend {
+            host: "mini".into(),
+            target: "claude#2".into(),
+            body: MessageBody::Inline(body.into()),
+            workspace: workspace.into(),
+        }
+    }
+
+    #[tokio::test]
+    async fn names_survive_both_shells() {
+        let mut fx = Fx::new("");
+        let repo = r#"it's $(touch pwned) "a" `b`; c"#;
+        let list = serde_json::json!([{ "name": repo }]);
+        std::fs::write(fx.tmp.path().join("list"), list.to_string()).unwrap();
+        let list = fx.tmp.path().join("list");
+        real_shells(
+            &mut fx,
+            &format!(
+                "case $1 in repo) cat '{}';; workspace) echo '{RECORD}}}';; agent) cat;; esac",
+                list.display()
+            ),
+        );
+        fx.create("mini", repo).await.unwrap();
+        run_cli(send_to(&format!("{repo}/w"), "hi"), &fx.dirs)
+            .await
+            .unwrap();
+        let args = fx.read("args");
+        assert!(
+            args.contains(&format!("workspace\ncreate\n{repo}\n--name\nnew-slug\n")),
+            "{args}"
+        );
+        assert!(
+            args.contains(&format!(
+                "agent\nsend\n--workspace\n{repo}/w\nclaude#2\n-\n"
+            )),
+            "{args}"
+        );
+    }
+
+    #[tokio::test]
+    async fn a_body_the_host_did_not_read_whole_is_an_error() {
+        let mut fx = Fx::new("");
+        real_shells(&mut fx, "exec 0<&-; echo 'queued message #7'");
+        let big = "x".repeat(1 << 20);
+        let e = run_cli(send_to("r/w", &big), &fx.dirs)
+            .await
+            .unwrap_err()
+            .to_string();
+        assert!(e.contains("check before resending"), "{e}");
+    }
+
+    #[tokio::test]
+    async fn a_host_that_prints_before_reading_does_not_deadlock() {
+        let mut fx = Fx::new("");
+        let got = fx.tmp.path().join("got");
+        real_shells(
+            &mut fx,
+            &format!(
+                "head -c 1000000 /dev/zero >&2; cat > '{}'; echo queued",
+                got.display()
+            ),
+        );
+        let big = "x".repeat(1 << 20);
+        run_cli(send_to("r/w", &big), &fx.dirs).await.unwrap();
+        assert!(fx.read("got").ends_with(&big));
     }
 }

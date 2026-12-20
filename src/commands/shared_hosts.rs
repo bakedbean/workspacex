@@ -264,17 +264,9 @@ pub async fn create_remote(
     dest: &str,
     req: &RemoteCreate,
 ) -> crate::error::Result<crate::commands::shared::CreatedWorkspaceRecord> {
-    for name in std::iter::once(&req.repo).chain(&req.name) {
-        if !shell_safe(name) {
-            return Err(crate::error::Error::UserInput(format!(
-                "can't create {name:?} remotely: the name has characters that \
-                 would need shell quoting"
-            )));
-        }
-    }
-    let mut args = format!("workspace create {}", req.repo);
+    let mut args = format!("workspace create {}", remote_arg(&req.repo)?);
     if let Some(name) = &req.name {
-        args.push_str(&format!(" --name {name}"));
+        args.push_str(&format!(" --name {}", remote_arg(name)?));
     }
     if let Some(agent) = req.agent {
         args.push_str(&format!(" --agent {}", agent.display_name()));
@@ -295,7 +287,10 @@ pub async fn create_remote(
         serde_json::from_slice::<crate::commands::shared::CreatedWorkspaceRecord>(&out.stdout);
     if out.status.success() {
         return parsed.map_err(|e| {
-            crate::error::Error::UserInput(format!("bad create-result JSON from host: {e}"))
+            crate::error::Error::UserInput(format!(
+                "bad create-result JSON from host: {e}; the workspace may have been \
+                 created there, so check before retrying"
+            ))
         });
     }
     // A failed start still prints the record: the workspace exists.
@@ -329,21 +324,18 @@ pub async fn agent_send_remote(
     target: &str,
     body: &str,
 ) -> crate::error::Result<RemoteSend> {
-    // `claude#2` is a label; a `#` inside a word is literal to every shell.
-    let label_safe = !target.starts_with('#') && shell_safe(&target.replacen('#', "", 1));
-    if !shell_safe(workspace) || !label_safe {
-        return Err(crate::error::Error::UserInput(format!(
-            "can't send to {workspace:?} {target:?} remotely: the name has \
-             characters that would need shell quoting"
-        )));
-    }
-    let out = run_remote_wsx_output(
-        dest,
-        &format!("agent send --workspace {workspace} {target} -"),
-        Some(body),
-        REMOTE_TIMEOUT,
-    )
-    .await?;
+    let args = format!(
+        "agent send --workspace {} {} -",
+        remote_arg(workspace)?,
+        remote_arg(target)?
+    );
+    let out = run_remote_wsx_output(dest, &args, Some(body), REMOTE_TIMEOUT)
+        .await
+        .map_err(|e| {
+            crate::error::Error::UserInput(format!(
+                "{e}; the message may still have been queued there, so check before resending"
+            ))
+        })?;
     if !out.status.success() {
         return Err(remote_failure(dest, &out));
     }
@@ -359,9 +351,21 @@ fn too_old(dest: &str) -> crate::error::Error {
     ))
 }
 
-/// Names travel inside the nested `sh -lc '…'` quoting, so only characters
-/// no shell layer treats specially are let through. Repo and workspace names
-/// are slugs in practice; anything else is refused rather than escaped.
+/// `s` quoted as one argument of the `wsx …` command line the host's `sh`
+/// parses. `run_remote_wsx_output` quotes that whole line again for the login
+/// shell. Refuses what the host's wsx would misread: an empty name, a
+/// flag, or control characters.
+fn remote_arg(s: &str) -> crate::error::Result<String> {
+    if s.is_empty() || s.starts_with('-') || s.chars().any(char::is_control) {
+        return Err(crate::error::Error::UserInput(format!(
+            "can't use {s:?} as a name on a remote host"
+        )));
+    }
+    Ok(crate::cli::resolve::shell_quote(s))
+}
+
+/// Whether `s` needs no quoting in any shell layer. The callers that check
+/// this refuse other names rather than quote them with `remote_arg`.
 pub fn shell_safe(s: &str) -> bool {
     !s.is_empty()
         && !s.starts_with('-')
@@ -387,8 +391,8 @@ const CREATE_TIMEOUT: std::time::Duration = std::time::Duration::from_secs(15 * 
 /// `sh -l -c wsx` with `shared`/`list`/`--json` as `$0`/`$1`/`$2` — running a
 /// BARE `wsx` (which tries to start the TUI). Keeping the inner
 /// `sh -lc 'wsx …'` as a single argument makes the quoting survive the join.
-/// `args` must therefore hold no single quotes (callers pass literals and
-/// `shell_safe` names).
+/// Single quotes inside `args` are escaped for the login shell; names in it
+/// must be `shell_safe` or quoted by `remote_arg`.
 async fn run_remote_wsx(
     dest: &str,
     args: &str,
@@ -431,7 +435,7 @@ async fn run_remote_wsx_output(
             "-o",
             "ConnectTimeout=10",
             dest,
-            &format!("sh -lc 'wsx {args}'"),
+            &format!("sh -lc 'wsx {}'", args.replace('\'', r"'\''")),
         ])
         // Dropped on timeout: don't leave the ssh client behind.
         .kill_on_drop(true)
@@ -443,26 +447,40 @@ async fn run_remote_wsx_output(
             None => std::process::Stdio::null(),
         });
     let run = async {
-        let mut child = cmd.spawn()?;
-        if let (Some(text), Some(mut pipe)) = (stdin, child.stdin.take()) {
-            use tokio::io::AsyncWriteExt;
-            // A failed write means ssh exited early; its stderr says why.
-            let _ = pipe.write_all(text.as_bytes()).await;
-            let _ = pipe.shutdown().await;
+        let spawn_failed =
+            |e: std::io::Error| crate::error::Error::UserInput(format!("ssh spawn failed: {e}"));
+        let mut child = cmd.spawn().map_err(spawn_failed)?;
+        let pipe = child.stdin.take();
+        let write = async {
+            if let (Some(text), Some(mut pipe)) = (stdin, pipe) {
+                use tokio::io::AsyncWriteExt;
+                pipe.write_all(text.as_bytes()).await?;
+                pipe.shutdown().await?;
+            }
+            Ok::<_, std::io::Error>(())
+        };
+        // Together, so a host that prints before reading can't deadlock us.
+        let (wrote, out) = tokio::join!(write, child.wait_with_output());
+        let out = out.map_err(spawn_failed)?;
+        // On a failed command the cut-off write is a symptom; its stderr is
+        // the reason. On a successful one the text was truncated.
+        if out.status.success() {
+            wrote.map_err(|e| {
+                crate::error::Error::UserInput(format!(
+                    "ssh {dest}: the host didn't read the whole input: {e}"
+                ))
+            })?;
         }
-        child.wait_with_output().await
+        Ok::<_, crate::error::Error>(out)
     };
     // `ConnectTimeout` only bounds the connect; a host that hangs after it
     // would otherwise hold the loading modal forever.
-    let out = tokio::time::timeout(timeout, run)
-        .await
-        .map_err(|_| {
-            crate::error::Error::UserInput(format!(
-                "ssh {dest}: no answer within {}s",
-                timeout.as_secs()
-            ))
-        })?
-        .map_err(|e| crate::error::Error::UserInput(format!("ssh spawn failed: {e}")))?;
+    let out = tokio::time::timeout(timeout, run).await.map_err(|_| {
+        crate::error::Error::UserInput(format!(
+            "ssh {dest}: no answer within {}s",
+            timeout.as_secs()
+        ))
+    })??;
     Ok(out)
 }
 
@@ -762,7 +780,7 @@ mod tests {
         assert!(err.contains("too old"), "{err}");
 
         env.set("WSX_SSH_BIN", "/nonexistent/ssh-must-not-run");
-        for (repo, name) in [("r;rm", None), ("r", Some("a b")), ("r", Some("-w"))] {
+        for (repo, name) in [("", None), ("r", Some("a\nb")), ("r", Some("-w"))] {
             let req = RemoteCreate {
                 repo: repo.into(),
                 name: name.map(Into::into),
@@ -770,7 +788,7 @@ mod tests {
                 yolo: false,
             };
             let err = create_remote("mini", &req).await.unwrap_err().to_string();
-            assert!(err.contains("shell quoting"), "{repo}/{name:?}: {err}");
+            assert!(err.contains("can't use"), "{repo}/{name:?}: {err}");
         }
     }
 

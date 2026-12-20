@@ -34,6 +34,15 @@ Re-run it after upgrading wsx. It reports `already up to date` for unchanged ski
 
 It creates a workspace in the same repo and briefs its agent with a summary of this session: decisions, rejected approaches, gotchas, file pointers, and follow-ups. Reply `defer` to have the new agent wait for your request. The old agent marks itself `done` and doesn't archive its workspace.
 
+Start with a [`shared_hosts`](../integrations/shared-workspaces.md#browse-another-machine) name to create the workspace on that machine instead:
+
+```
+/handoff mini
+/handoff mini add a --json flag
+```
+
+The host needs the same repo registered and a running dashboard. The new workspace doesn't join this one's series, and its agent can't see commits you haven't pushed.
+
 ## Pinning skills as chips
 
 Add skills to your [pinned commands](../attached-view/pinned-commands.md) with `wsx config edit pinned_commands`:

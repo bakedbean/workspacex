@@ -112,6 +112,23 @@ Workspaces that the host's [hide rules](../dashboard/tags-and-hiding.md#hiding-w
 
 Names that would need shell quoting can't be shared or created from the list. A host running an older wsx shows only its live shared sessions, with no sharing or creating, and a host that predates hide groups shows every workspace.
 
+### From the command line
+
+`--host` takes a `shared_hosts` name and runs the same steps from a shell or an agent:
+
+```bash
+wsx workspace create <repo> --name <slug> --host mini
+wsx agent send --workspace <repo>/<slug> --host mini primary "<brief>"
+```
+
+- `<repo>` is the repo's name on the host. If the host doesn't have it, the error lists the ones it does.
+- Run from inside a workspace, `create` inherits that workspace's yolo mode and agent kind, as it does locally.
+- The new workspace is shared, so you can attach to it with `H`.
+- The branch starts from the base branch as the host fetches it. Commits you haven't pushed aren't there.
+- If the agents don't start, for example because no dashboard runs on the host, `create` warns and still succeeds. Messages wait for the host's dashboard.
+
+`/handoff <host>` does both steps. See [Agent skills](../agents/skills.md#bundled-skills).
+
 ### Requirements for remote hosts
 
 - Key-based ssh access. The background list fetch can't answer a password prompt.

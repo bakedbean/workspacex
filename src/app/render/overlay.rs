@@ -135,7 +135,7 @@ pub(super) fn draw_modal(f: &mut ratatui::Frame, app: &mut App, area: ratatui::l
             let tags = crate::commands::tags::load(&app.store).unwrap_or_default();
             crate::ui::modal::render_prompt_tag(f, area, modal, &tags, &app.theme);
         }
-        other => modal::render(f, area, other, &app.theme),
+        other => modal::render(f, area, other, app.tick, &app.theme),
     }
 }
 

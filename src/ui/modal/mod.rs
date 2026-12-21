@@ -341,7 +341,9 @@ fn panel_frame<'a>(
 /// Render the small fixed-size modals — confirmations, prompts, reference
 /// cards. Anything that tails live App state (the panels, and the setup-log
 /// viewer) has its own renderer called from `draw_modal` instead.
-pub fn render(f: &mut Frame, area: Rect, modal: &Modal, theme: &Theme) {
+///
+/// `tick` is `App::tick`; it animates the spinner on the remote-wait modals.
+pub fn render(f: &mut Frame, area: Rect, modal: &Modal, tick: u32, theme: &Theme) {
     // UpdatesPanel, ProcessList, and RemoteWorkspaceList are rendered by
     // their dedicated helpers directly from `draw()` because they need live
     // App state. This function should never be called with those variants;
@@ -370,6 +372,7 @@ pub fn render(f: &mut Frame, area: Rect, modal: &Modal, theme: &Theme) {
     let list_cap = usize::from(crate::ui::drawer::max_height(area))
         .saturating_sub(9)
         .max(3);
+    let spinner = crate::ui::dashboard::spinner::frame(tick);
     const CONFIRM: &[Hint] = &[("y", "yes"), ("n", "cancel")];
     const LIST: &[Hint] = &[("↑↓", "move"), ("↵", "confirm"), ("esc", "cancel")];
     let (title, body, hints): (&str, Text<'static>, &[Hint]) = match modal {
@@ -648,7 +651,7 @@ pub fn render(f: &mut Frame, area: Rect, modal: &Modal, theme: &Theme) {
         }
         Modal::RemoteListLoading { host_name } => (
             "remote workspaces",
-            format!("fetching shared workspaces from {host_name}…").into(),
+            format!("{spinner} fetching shared workspaces from {host_name}…").into(),
             &[("esc", "cancel")],
         ),
         Modal::RemoteShareConfirm {
@@ -681,7 +684,7 @@ pub fn render(f: &mut Frame, area: Rect, modal: &Modal, theme: &Theme) {
         } => (
             "share remote workspace",
             format!(
-                "sharing {workspace} on {host_name}…\n\n\
+                "{spinner} sharing {workspace} on {host_name}…\n\n\
                  waiting for its agents to come up in tmux"
             )
             .into(),
@@ -689,7 +692,7 @@ pub fn render(f: &mut Frame, area: Rect, modal: &Modal, theme: &Theme) {
         ),
         Modal::RemoteReposLoading { host_name, .. } => (
             "new remote workspace",
-            format!("fetching repos from {host_name}…").into(),
+            format!("{spinner} fetching repos from {host_name}…").into(),
             &[("esc", "back to the list")],
         ),
         Modal::RemoteNewWorkspace(form) => {
@@ -732,7 +735,7 @@ pub fn render(f: &mut Frame, area: Rect, modal: &Modal, theme: &Theme) {
             (
                 "new remote workspace",
                 format!(
-                    "creating {repo}/{name} on {host}…\n\n\
+                    "{spinner} creating {repo}/{name} on {host}…\n\n\
                      running its setup, then starting its agents in tmux",
                     repo = req.repo,
                     host = form.host_name,
@@ -903,9 +906,14 @@ mod tests {
     }
 
     fn render_to_text(modal: &Modal) -> String {
+        render_to_text_at(modal, 0)
+    }
+
+    fn render_to_text_at(modal: &Modal, tick: u32) -> String {
         let theme = Theme::wsx();
         let mut term = Terminal::new(TestBackend::new(80, 24)).unwrap();
-        term.draw(|f| render(f, f.area(), modal, &theme)).unwrap();
+        term.draw(|f| render(f, f.area(), modal, tick, &theme))
+            .unwrap();
         let buf = term.backend().buffer();
         (0..buf.area.height)
             .map(|y| {
@@ -935,6 +943,53 @@ mod tests {
         let text = render_to_text(&modal(true));
         assert!(text.contains("name:   beta "), "{text}");
         assert!(text.contains("tags:   ui spike\u{2588}"), "{text}");
+    }
+
+    #[test]
+    fn remote_wait_modals_animate_a_spinner() {
+        let form = RemoteNewWorkspaceForm {
+            selected: 0,
+            host_name: "beta".into(),
+            repos: vec!["repo".into()],
+            repo: 0,
+            name_buffer: "ws".into(),
+            agent: None,
+            yolo: false,
+            notice: None,
+        };
+        let waits = [
+            (
+                Modal::RemoteListLoading {
+                    host_name: "beta".into(),
+                },
+                "fetching shared workspaces from beta",
+            ),
+            (
+                Modal::RemoteShareRunning {
+                    selected: 0,
+                    host_name: "beta".into(),
+                    workspace: "ws".into(),
+                },
+                "sharing ws on beta",
+            ),
+            (
+                Modal::RemoteReposLoading {
+                    selected: 0,
+                    host_name: "beta".into(),
+                    yolo: false,
+                    repo: None,
+                },
+                "fetching repos from beta",
+            ),
+            (Modal::RemoteCreateRunning(form), "creating repo/ws on beta"),
+        ];
+        for (modal, text) in &waits {
+            for tick in [0, 1] {
+                let want = format!("{} {text}", crate::ui::dashboard::spinner::frame(tick));
+                let screen = render_to_text_at(modal, tick);
+                assert!(screen.contains(&want), "want {want:?} in:\n{screen}");
+            }
+        }
     }
 
     #[test]

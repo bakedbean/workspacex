@@ -678,12 +678,12 @@ mod tests {
         }));
         let primary_footer = footer(&mut app);
         assert!(primary_footer.contains("opus 4.8"), "{primary_footer}");
-        assert!(primary_footer.contains("45k/200k"), "{primary_footer}");
+        assert!(primary_footer.contains("45k/1M"), "{primary_footer}");
 
         app.switch_focused_pane_to(peer.id).unwrap();
         let peer_footer = footer(&mut app);
         assert!(!peer_footer.contains("opus 4.8"), "{peer_footer}");
-        assert!(!peer_footer.contains("45k/200k"), "{peer_footer}");
+        assert!(!peer_footer.contains("45k/1M"), "{peer_footer}");
 
         app.agent_events.insert(
             peer.id,
@@ -712,14 +712,14 @@ mod tests {
         );
         let primary_footer = footer(&mut app);
         assert!(primary_footer.contains("opus 4.8"), "{primary_footer}");
-        assert!(primary_footer.contains("45k/200k"), "{primary_footer}");
+        assert!(primary_footer.contains("45k/1M"), "{primary_footer}");
         assert!(!primary_footer.contains("sonnet 4.5"), "{primary_footer}");
 
         app.switch_focused_pane_to(peer.id).unwrap();
         let peer_footer = footer(&mut app);
         assert!(peer_footer.contains("sonnet 4.5"), "{peer_footer}");
         assert!(peer_footer.contains("90k/200k"), "{peer_footer}");
-        assert!(!peer_footer.contains("45k/200k"), "{peer_footer}");
+        assert!(!peer_footer.contains("45k/1M"), "{peer_footer}");
 
         let codex = app
             .store

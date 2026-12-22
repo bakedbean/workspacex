@@ -324,11 +324,7 @@ async fn tail_events(d: &mut DetailData) {
     })
     .await;
     match read {
-        Ok(Tail::Read(file, from, update)) => {
-            let evt = d.events.get_or_insert_with(WorkspaceEvents::default);
-            crate::activity::apply_tail_update(evt, file, from, *update);
-            d.events_scanned = true;
-        }
+        Ok(Tail::Read(file, from, update)) => apply_read(d, file, from, *update),
         // No transcript: nothing is loading, and nothing from an earlier
         // session still applies.
         Ok(Tail::NoSession) => clear_session(d),
@@ -354,6 +350,24 @@ enum Tail {
     NoSession,
     /// The transcript is there but couldn't be read.
     Failed(std::path::PathBuf),
+}
+
+/// Take in a transcript read. What was scanned beside another session's
+/// transcript goes with it: a scan that then fails keeps the last result,
+/// which must be this session's own.
+fn apply_read(
+    d: &mut DetailData,
+    file: std::path::PathBuf,
+    from: u64,
+    update: crate::activity::events::TailUpdate,
+) {
+    let evt = d.events.get_or_insert_with(WorkspaceEvents::default);
+    if evt.file_path.as_ref() != Some(&file) {
+        d.subagents.clear();
+        d.usage = None;
+    }
+    crate::activity::apply_tail_update(evt, file, from, update);
+    d.events_scanned = true;
 }
 
 /// Forget the session's events and subagents: there's no session to show.
@@ -438,6 +452,18 @@ mod tests {
             file_path: Some("/nonexistent/old.jsonl".into()),
             ..Default::default()
         });
+        // Another session's transcript drops the old one's total; more of
+        // the same transcript keeps it, whatever the next scan does.
+        let new = dir.path().join("new.jsonl");
+        std::fs::write(&new, "{}\n").unwrap();
+        let read = |from| crate::activity::events::tail_session(&new, from).unwrap();
+        let mut switched = stale.clone();
+        switched.usage = Some(SessionUsage::default());
+        apply_read(&mut switched, new.clone(), 0, read(0));
+        assert_eq!(switched.usage, None);
+        switched.usage = Some(SessionUsage::default());
+        apply_read(&mut switched, new.clone(), 3, read(3));
+        assert!(switched.usage.is_some());
         let d = refresh(facts.clone(), Some(stale.clone())).await;
         assert!(d.events.is_none(), "no primary agent, no session");
         assert!(d.events_scanned);

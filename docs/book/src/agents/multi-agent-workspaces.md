@@ -47,7 +47,7 @@ Removing an agent discards messages still queued for it. See [`wsx agent add`](.
 With two or more agents, the attached view's chip row shows an **agent pill** for each, with a switch key:
 
 ```
- ^x  menu   1 pr   2 fb  ────────   ● claude q   ○ codex w   ○ pi r    opus 4.8 45k/200k
+ ^x  menu   1 pr   2 fb  ────────   ● claude q   ○ codex w   ○ pi r    opus 4.8 45k/1M
 ```
 
 - Press `Ctrl-x` and the pill's key, or click the pill, to show that agent in the focused pane.

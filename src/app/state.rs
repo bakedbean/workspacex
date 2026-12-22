@@ -7,6 +7,14 @@
 use super::*;
 
 impl App {
+    /// Tokens spent by the session `events` was read from, when tracked.
+    pub fn usage_of(
+        &self,
+        events: &crate::activity::events::WorkspaceEvents,
+    ) -> Option<&crate::activity::token_usage::SessionUsage> {
+        self.session_usage.get(events.file_path.as_ref()?)
+    }
+
     pub fn new(store: Store, worktree_base: PathBuf) -> Result<Self> {
         Self::build(store, worktree_base, true)
     }
@@ -107,6 +115,7 @@ impl App {
             workspace_events: std::collections::HashMap::new(),
             agent_events: std::collections::HashMap::new(),
             workspace_subagents: std::collections::HashMap::new(),
+            session_usage: std::collections::HashMap::new(),
             pushed_status: std::collections::HashMap::new(),
             agent_roster: std::collections::HashMap::new(),
             workspace_activity: std::collections::HashMap::new(),
@@ -816,6 +825,10 @@ pub struct App {
         crate::data::store::WorkspaceId,
         Vec<crate::activity::subagents::Subagent>,
     >,
+    /// Tokens spent by each tracked Claude session, subagents included, by
+    /// transcript path. See [`App::usage_of`].
+    pub session_usage:
+        std::collections::HashMap<std::path::PathBuf, crate::activity::token_usage::SessionUsage>,
     /// Last agent-pushed status per workspace, loaded from the store in
     /// `refresh()` (which fires on every external-change tick — a sibling
     /// `wsx status` write bumps `data_version`).

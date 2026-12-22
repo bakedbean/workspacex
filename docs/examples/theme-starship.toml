@@ -163,7 +163,7 @@ format    = "[$symbol($icon )]($style)$label ([$key](fg:amber bold))"
 separator = "   "
 
 [model_tokens]
-format = "([$model](fg:amber) )[$tokens]($style)"
+format = "([$model](fg:amber) )[$tokens]($style)( · Σ $total)"
 
 [diff]
 format = "[+$added](fg:added bold) [−$removed](fg:deleted)"

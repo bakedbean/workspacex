@@ -17,6 +17,7 @@ pub mod omp_events;
 pub mod proc;
 pub mod prompt_text;
 pub mod subagents;
+pub mod token_usage;
 
 use crate::pty::session::AgentKind;
 use std::path::{Path, PathBuf};

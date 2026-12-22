@@ -279,6 +279,10 @@ pub(super) fn draw_dashboard(f: &mut ratatui::Frame, app: &mut App, area: ratatu
                         .get(&ws.id)
                         .map(Vec::as_slice)
                         .unwrap_or(&[]),
+                    usage: app
+                        .workspace_events
+                        .get(&ws.id)
+                        .and_then(|e| app.session_usage.get(e.file_path.as_ref()?)),
                     diff: app.workspace_diff.get(&ws.id).copied(),
                     diff_per_file: app.workspace_diff_per_file.get(&ws.id),
                     git_status: app.workspace_status.get(&ws.id).copied(),
@@ -676,9 +680,12 @@ pub(crate) fn build_workspace_items<'a>(
                             .get(&ws.id)
                             .map(|l| crate::ui::dashboard::tall::commit_sizes(&l.commits))
                             .unwrap_or_default(),
-                        model_tokens: app.workspace_events.get(&ws.id).and_then(
-                            crate::ui::detail_modules::session_summary::format_chip_model_tokens,
-                        ),
+                        model_tokens: app.workspace_events.get(&ws.id).and_then(|e| {
+                            crate::ui::detail_modules::session_summary::format_chip_model_tokens(
+                                e,
+                                app.usage_of(e),
+                            )
+                        }),
                         series: app
                             .series
                             .iter()

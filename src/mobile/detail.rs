@@ -7,6 +7,7 @@
 use crate::activity::events::WorkspaceEvents;
 use crate::activity::proc::ProcInfo;
 use crate::activity::subagents::Subagent;
+use crate::activity::token_usage::SessionUsage;
 use crate::config::detail_bar_config::DetailBarConfig;
 use crate::data::agents::AgentInstance;
 use crate::data::store::{
@@ -128,6 +129,8 @@ pub struct DetailData {
     pub events_scanned: bool,
     pub procs: Vec<ProcInfo>,
     pub subagents: Vec<Subagent>,
+    /// Tokens the primary's session has spent, subagents included.
+    pub usage: Option<SessionUsage>,
     pub git_status: Option<WorkspaceStatus>,
     pub diff: Option<DiffStats>,
     pub diff_per_file: Option<HashMap<String, DiffStats>>,
@@ -145,6 +148,7 @@ impl DetailData {
             events_scanned: false,
             procs: Vec::new(),
             subagents: Vec::new(),
+            usage: None,
             git_status: None,
             diff: None,
             diff_per_file: None,
@@ -187,6 +191,7 @@ impl DetailData {
             recap: f.recap.as_ref(),
             procs: &self.procs,
             subagents: &self.subagents,
+            usage: self.usage.as_ref(),
             diff: self.diff,
             diff_per_file: self.diff_per_file.as_ref(),
             git_status: self.git_status,
@@ -230,11 +235,19 @@ pub async fn refresh(facts: Facts, data: Option<DetailData>) -> DetailData {
     let now_ms = crate::util::time::now_ms();
     if let Some(file) = d.events.as_ref().and_then(|e| e.file_path.clone()) {
         let scan = tokio::task::spawn_blocking(move || {
-            crate::activity::subagents::scan(&file, crate::util::time::now_ms())
+            (
+                crate::activity::subagents::scan(&file, crate::util::time::now_ms()),
+                crate::activity::token_usage::scan(&file),
+            )
         })
         .await;
-        if let Ok(Ok(subs)) = scan {
-            d.subagents = subs;
+        if let Ok((subs, usage)) = scan {
+            if let Ok(subs) = subs {
+                d.subagents = subs;
+            }
+            if let Ok(usage) = usage {
+                d.usage = Some(usage);
+            }
         }
     }
     if let Ok(status) = crate::git::workspace_status(&path).await {
@@ -311,11 +324,7 @@ async fn tail_events(d: &mut DetailData) {
     })
     .await;
     match read {
-        Ok(Tail::Read(file, from, update)) => {
-            let evt = d.events.get_or_insert_with(WorkspaceEvents::default);
-            crate::activity::apply_tail_update(evt, file, from, *update);
-            d.events_scanned = true;
-        }
+        Ok(Tail::Read(file, from, update)) => apply_read(d, file, from, *update),
         // No transcript: nothing is loading, and nothing from an earlier
         // session still applies.
         Ok(Tail::NoSession) => clear_session(d),
@@ -343,10 +352,29 @@ enum Tail {
     Failed(std::path::PathBuf),
 }
 
+/// Take in a transcript read. What was scanned beside another session's
+/// transcript goes with it: a scan that then fails keeps the last result,
+/// which must be this session's own.
+fn apply_read(
+    d: &mut DetailData,
+    file: std::path::PathBuf,
+    from: u64,
+    update: crate::activity::events::TailUpdate,
+) {
+    let evt = d.events.get_or_insert_with(WorkspaceEvents::default);
+    if evt.file_path.as_ref() != Some(&file) {
+        d.subagents.clear();
+        d.usage = None;
+    }
+    crate::activity::apply_tail_update(evt, file, from, update);
+    d.events_scanned = true;
+}
+
 /// Forget the session's events and subagents: there's no session to show.
 fn clear_session(d: &mut DetailData) {
     d.events = None;
     d.subagents.clear();
+    d.usage = None;
     d.events_scanned = true;
 }
 
@@ -424,6 +452,18 @@ mod tests {
             file_path: Some("/nonexistent/old.jsonl".into()),
             ..Default::default()
         });
+        // Another session's transcript drops the old one's total; more of
+        // the same transcript keeps it, whatever the next scan does.
+        let new = dir.path().join("new.jsonl");
+        std::fs::write(&new, "{}\n").unwrap();
+        let read = |from| crate::activity::events::tail_session(&new, from).unwrap();
+        let mut switched = stale.clone();
+        switched.usage = Some(SessionUsage::default());
+        apply_read(&mut switched, new.clone(), 0, read(0));
+        assert_eq!(switched.usage, None);
+        switched.usage = Some(SessionUsage::default());
+        apply_read(&mut switched, new.clone(), 3, read(3));
+        assert!(switched.usage.is_some());
         let d = refresh(facts.clone(), Some(stale.clone())).await;
         assert!(d.events.is_none(), "no primary agent, no session");
         assert!(d.events_scanned);

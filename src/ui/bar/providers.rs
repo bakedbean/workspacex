@@ -1040,6 +1040,9 @@ pub(crate) fn model_tokens(
     if let Some(model) = mt.model {
         v.insert("model".to_string(), var(model));
     }
+    if let Some(total) = mt.total {
+        v.insert("total".to_string(), var(total));
+    }
     eval_segment(cfg, &v, style, &[], resolver)
 }
 

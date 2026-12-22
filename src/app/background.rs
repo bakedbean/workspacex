@@ -410,6 +410,60 @@ mod instance_event_tests {
         assert!(!app.lock().await.workspace_subagents.contains_key(&ws));
     }
 
+    /// Each Claude session's total is its own, covers finished subagents,
+    /// and outlives the session's process.
+    #[tokio::test]
+    async fn session_usage_is_per_session_and_includes_subagents() {
+        let dir = tempfile::TempDir::new().unwrap();
+        let worktree = dir.path();
+        let store = Store::open_in_memory().unwrap();
+        let repo_id = store.add_repo(worktree, "usage", "").unwrap();
+        let ws = store
+            .insert_workspace(&NewWorkspace {
+                repo_id,
+                name: "usage",
+                branch: "usage",
+                worktree_path: worktree,
+                yolo: false,
+                agent: AgentKind::Claude,
+                shared: false,
+            })
+            .unwrap();
+        store.add_primary_agent(ws, AgentKind::Claude, 0).unwrap();
+        let peer = store.add_workspace_agent(ws, AgentKind::Claude).unwrap();
+        let app: SharedApp = Arc::new(Mutex::new(App::new(store, worktree.to_path_buf()).unwrap()));
+        let reply = |id: &str, output: u64| {
+            let usage = serde_json::json!({"output_tokens": output});
+            let v = serde_json::json!({"type": "assistant", "message": {"id": id, "usage": usage}});
+            format!("{v}\n")
+        };
+        let primary_file = worktree.join("primary.jsonl");
+        let peer_file = worktree.join("peer.jsonl");
+        std::fs::write(&primary_file, reply("m1", 10)).unwrap();
+        std::fs::write(&peer_file, reply("p1", 7)).unwrap();
+        let subs = crate::activity::subagents::subagents_dir(&primary_file);
+        std::fs::create_dir_all(&subs).unwrap();
+        std::fs::write(subs.join("agent-a.jsonl"), reply("s1", 500)).unwrap();
+        std::fs::write(subs.join("agent-a.meta.json"), r#"{"finished": true}"#).unwrap();
+        let mut g = app.lock().await;
+        let events = |f: &Path| crate::activity::events::WorkspaceEvents {
+            file_path: Some(f.to_path_buf()),
+            ..Default::default()
+        };
+        g.workspace_events.insert(ws, events(&primary_file));
+        g.agent_events.insert(peer.id, events(&peer_file));
+        g.sessions
+            .insert_fake_session(peer.id, SessionStatus::Exited { code: 0 });
+        drop(g);
+        refresh_session_usage(&app, ws, AgentKind::Claude).await;
+        let g = app.lock().await;
+        let primary = g.usage_of(&g.workspace_events[&ws]).unwrap();
+        assert_eq!(primary.main.total(), 10);
+        assert_eq!(primary.subagents.total(), 500);
+        let peer = g.usage_of(&g.agent_events[&peer.id]).unwrap();
+        assert_eq!(peer.combined().total(), 7);
+    }
+
     /// A scan that fails keeps the last good list rather than reporting
     /// that nothing runs.
     #[tokio::test]
@@ -1074,6 +1128,7 @@ async fn refresh_local(app: SharedApp, t: PollTarget) {
     if agent_only {
         tail_workspace_events(app.clone(), id, path, ws_agent).await;
         refresh_subagents(&app, id, ws_agent).await;
+        refresh_session_usage(&app, id, ws_agent).await;
         return;
     }
 
@@ -1212,6 +1267,58 @@ async fn refresh_local(app: SharedApp, t: PollTarget) {
     // 4) Running Claude subagents, from beside the transcripts the tail
     //    just resolved.
     refresh_subagents(&app, id, ws_agent).await;
+
+    // 5) Tokens those sessions have spent, subagents included.
+    refresh_session_usage(&app, id, ws_agent).await;
+}
+
+/// Bring the token totals of workspace `id`'s Claude sessions up to date.
+/// Exited sessions keep theirs: what was spent stays spent. A scan that
+/// fails leaves the last total in place.
+async fn refresh_session_usage(
+    app: &SharedApp,
+    id: WorkspaceId,
+    ws_agent: crate::pty::session::AgentKind,
+) {
+    use crate::pty::session::AgentKind;
+    let files: Vec<std::path::PathBuf> = {
+        let g = app.lock().await;
+        let roster = g.agent_roster.get(&id).map(Vec::as_slice).unwrap_or(&[]);
+        let primary_kind = roster
+            .iter()
+            .find(|i| i.is_primary)
+            .map_or(ws_agent, |p| p.agent);
+        let primary = (primary_kind == AgentKind::Claude)
+            .then(|| g.workspace_events.get(&id))
+            .flatten();
+        let peers = roster
+            .iter()
+            .filter(|i| !i.is_primary && i.agent == AgentKind::Claude)
+            .filter_map(|i| g.agent_events.get(&i.id));
+        primary
+            .into_iter()
+            .chain(peers)
+            .filter_map(|e| e.file_path.clone())
+            .collect()
+    };
+    if files.is_empty() {
+        return;
+    }
+    let scan = tokio::task::spawn_blocking(move || {
+        files
+            .into_iter()
+            .filter_map(|f| match crate::activity::token_usage::scan(&f) {
+                Ok(usage) => Some((f, usage)),
+                Err(e) => {
+                    tracing::debug!(path = %f.display(), error = %e, "token usage scan failed; keeping the last total");
+                    None
+                }
+            })
+            .collect::<Vec<_>>()
+    })
+    .await;
+    let Ok(scanned) = scan else { return };
+    app.lock().await.session_usage.extend(scanned);
 }
 
 /// Rescan the subagents of every Claude session in workspace `id`. The

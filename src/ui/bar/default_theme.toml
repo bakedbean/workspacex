@@ -273,9 +273,11 @@ format    = "[$symbol($icon )]($style)$label ([ $key ](bg:bg_soft fg:dim bold))"
 separator = "   "
 priority  = 20
 
-# Variables: $model $tokens ($style is ok, or warn near the limit)
+# Variables: $model $tokens $total ($style is ok, or warn near the limit).
+# $tokens is the context fill; $total is what the session has spent, its
+# subagents included, and is absent for agents other than Claude.
 [model_tokens]
-format   = "([$model](fg:code) )[$tokens]($style)"
+format   = "([$model](fg:code) )[$tokens]($style)([ · Σ $total](fg:dim))"
 priority = 10
 
 # Running processes. Variables: $symbol $count

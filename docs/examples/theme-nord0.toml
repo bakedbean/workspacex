@@ -158,7 +158,7 @@ format    = "[$symbol($icon )]($style)$label ([$key](fg:nord13 bold))"
 separator = "   "
 
 [model_tokens]
-format = "([$model](fg:nord7) )[$tokens]($style)"
+format = "([$model](fg:nord7) )[$tokens]($style)( · Σ $total)"
 
 [diff]
 format = "[+$added](fg:nord14 bold) [−$removed](fg:nord11)"

@@ -10,7 +10,7 @@ The bar's body is one or more rows stacked top to bottom. Each row holds 1–4 e
 
 | Module            | Shows                                                         |
 | ----------------- | ------------------------------------------------------------- |
-| `session_summary` | The recap (`goal`, `state`, `next`), tool counts, status, model |
+| `session_summary` | The recap (`goal`, `state`, `next`), tool counts, status, model, context fill, tokens spent (split into main agent and subagents, for Claude) |
 | `recent_chat`     | The latest messages between you and the agent                 |
 | `processes`       | [Tracked processes](process-tracking.md) in the worktree      |
 | `recent_files`    | Files the agent edited recently, with line counts             |

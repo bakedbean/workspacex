@@ -1052,7 +1052,7 @@ fn footer_parts(
             a
         });
     // The model and how full its context window is (`opus 4.8 45k/200k`),
-    // the fill in the warn color when nearly full.
+    // the fill in the warn color when nearly full, then the tokens spent.
     let model = detail.model_tokens.as_ref().map(|mt| {
         let mut spans = Vec::new();
         if let Some(m) = &mt.model {
@@ -1064,6 +1064,9 @@ fn footer_parts(
             theme.row_dim_style()
         };
         spans.push(Span::styled(mt.tokens.clone(), fill));
+        if let Some(total) = &mt.total {
+            spans.push(Span::styled(format!(" · Σ {total}"), theme.row_dim_style()));
+        }
         spans
     });
     // Shared-session and layout badges, as the dashboard row draws them.
@@ -1873,6 +1876,7 @@ mod tests {
             model_tokens: Some(ChipModelTokens {
                 model: Some("opus 4.8".into()),
                 tokens: "45k/200k".into(),
+                total: None,
                 warn: false,
             }),
             ..Default::default()
@@ -1904,6 +1908,11 @@ mod tests {
             .find(|s| s.content == "45k/200k")
             .unwrap();
         assert_eq!(fill.style, Theme::wsx().warn_style());
+
+        // The tokens spent follow the fill, out of its warn color.
+        detail.model_tokens.as_mut().unwrap().total = Some("7.1M".into());
+        let footer = text(draw(&detail).last().unwrap());
+        assert!(footer.contains("45k/200k · Σ 7.1M"), "{footer}");
 
         // No token data yet: nothing between the agents and the tags.
         let footer = text(draw(&WorkspaceDetail::default()).last().unwrap());

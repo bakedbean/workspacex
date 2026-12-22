@@ -147,8 +147,9 @@ fn gather_local(app: &App, focused: crate::ui::split::AttachTarget) -> AttachedD
     } else {
         app.agent_events.get(&focused.instance)
     };
-    let model_tokens = focused_events
-        .and_then(crate::ui::detail_modules::session_summary::format_chip_model_tokens);
+    let model_tokens = focused_events.and_then(|e| {
+        crate::ui::detail_modules::session_summary::format_chip_model_tokens(e, app.usage_of(e))
+    });
 
     // Build the agent pill list for the chip row's flush-right block. Only
     // shown when the focused workspace has more than its primary agent.

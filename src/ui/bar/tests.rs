@@ -947,6 +947,7 @@ mod bottom_tests {
         Some(ChipModelTokens {
             model: Some("opus 4.8".into()),
             tokens: "45k/200k".into(),
+            total: None,
             warn: false,
         })
     }
@@ -1208,6 +1209,14 @@ mod bottom_tests {
     }
 
     #[test]
+    fn model_tokens_show_the_total_spent_after_the_context_fill() {
+        let mut inputs = full(&[], &[]);
+        inputs.model_tokens.as_mut().unwrap().total = Some("7.1M".into());
+        let line = plain(&render(inputs, 126).line);
+        assert!(line.contains("opus 4.8 45k/200k · Σ 7.1M"), "{line}");
+    }
+
+    #[test]
     fn model_tokens_warn_style_is_the_warn_color() {
         let theme = Theme::wsx();
         let pinned = cmds(&[]);
@@ -1216,6 +1225,7 @@ mod bottom_tests {
         inputs.model_tokens = Some(ChipModelTokens {
             model: None,
             tokens: "190k/200k".into(),
+            total: None,
             warn: true,
         });
         inputs.pr = None;
@@ -1504,6 +1514,7 @@ mod segment_registry_drift_tests {
             model_tokens: Some(ChipModelTokens {
                 model: Some("opus".into()),
                 tokens: "45k/200k".into(),
+                total: None,
                 warn: false,
             }),
             agents: &agents,

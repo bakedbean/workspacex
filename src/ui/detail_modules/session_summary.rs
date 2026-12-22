@@ -357,9 +357,13 @@ impl<'a> ClaudeModel<'a> {
     /// Parse ids like `claude-opus-4-8`, `anthropic/claude-opus-4.8` and
     /// `claude-opus-4-8[1m]`. The version is the run of short (1-2 digit)
     /// numeric segments right after the family, so a trailing date segment
-    /// like `20251001` is ignored. None when the id names no Claude family.
+    /// like `20251001` is ignored. None unless the model part of the id, past
+    /// any `provider/` prefix, says `claude` and then a family: another
+    /// vendor's model may share a family's name.
     fn parse(model_id: &'a str) -> Option<Self> {
-        let mut segments = model_id.split(['/', '-', '.', '[', '@']);
+        let model = model_id.rsplit('/').next().unwrap_or(model_id);
+        let mut segments = model.split(['-', '.', '[', '@']);
+        segments.find(|s| *s == "claude")?;
         let family =
             segments.find(|s| matches!(*s, "opus" | "sonnet" | "haiku" | "fable" | "mythos"))?;
         let version = segments
@@ -1058,6 +1062,7 @@ mod tests {
             // other shapes of the same ids
             "anthropic/claude-opus-5-6",
             "anthropic/claude-opus-4.8",
+            "us.anthropic.claude-opus-4-8-v1:0",
             "claude-opus-5-20260101",
             "claude-opus-4-8@20260101",
             // not released yet: newer versions default to 1M
@@ -1081,7 +1086,14 @@ mod tests {
         ] {
             assert_eq!(window(id), Some(200_000), "{id}");
         }
-        for id in ["some-unknown-model", "openai-codex/gpt-5.6-sol"] {
+        for id in [
+            "some-unknown-model",
+            "openai-codex/gpt-5.6-sol",
+            // a family's name in another vendor's model or provider
+            "other-vendor/fable-5",
+            "fable/gpt-5",
+            "claude-opus/gpt-5",
+        ] {
             assert_eq!(window(id), None, "{id}");
         }
         assert_eq!(resolve_window(50_000, None, None, None), None);
@@ -1362,6 +1374,7 @@ mod tests {
     fn short_model_label_falls_back_for_unknown_ids() {
         // No known family word: strip a leading "claude-" and truncate to 12.
         assert_eq!(short_model_label("gpt-5-codex"), "gpt-5-codex");
+        assert_eq!(short_model_label("other-vendor/fable-5"), "fable-5");
         assert_eq!(
             short_model_label("some-really-long-unknown-model-id"),
             "some-really-"

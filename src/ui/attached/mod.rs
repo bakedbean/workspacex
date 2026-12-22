@@ -473,6 +473,7 @@ mod tests {
             crate::ui::detail_modules::session_summary::ChipModelTokens {
                 model: Some("opus 4.8".into()),
                 tokens: "45k/200k".into(),
+                total: None,
                 warn: false,
             },
         );

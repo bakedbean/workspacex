@@ -3,6 +3,7 @@
 //! tool-use trace for the selected workspace.
 
 use crate::activity::events::WorkspaceEvents;
+use crate::activity::token_usage::SessionUsage;
 use crate::data::store::WorkspaceRecap;
 use crate::ui::dashboard::column_content::{
     format_ago_short, format_state_line, format_tool_trace,
@@ -164,6 +165,19 @@ fn build_lines(ctx: &DetailContext<'_>, width: u16) -> Vec<ratatui::text::Line<'
                     "context: ",
                     &ctx_text,
                     style,
+                    theme,
+                    inner_width,
+                ));
+            }
+
+            // What the session has spent, as opposed to what its context
+            // holds: the only place a subagent's tokens show.
+            for (label, text) in ctx.usage.map(usage_lines).unwrap_or_default() {
+                out.push(label_value_line(
+                    prefix.clone(),
+                    label,
+                    &text,
+                    theme.dim_style(),
                     theme,
                     inner_width,
                 ));
@@ -402,6 +416,32 @@ fn format_context_line(evt: &WorkspaceEvents) -> Option<(String, bool)> {
     }
 }
 
+/// The detail bar's lines on tokens spent: the total and who spent it, then
+/// how it was processed. Empty before the first response. The main/subagent
+/// split is left out while there is nothing to split.
+fn usage_lines(usage: &SessionUsage) -> Vec<(&'static str, String)> {
+    let all = usage.combined();
+    if all.total() == 0 {
+        return Vec::new();
+    }
+    let mut spent = abbreviate_tokens(all.total());
+    if usage.subagents.total() > 0 {
+        spent.push_str(&format!(
+            " · main {} · subagents {}",
+            abbreviate_tokens(usage.main.total()),
+            abbreviate_tokens(usage.subagents.total()),
+        ));
+    }
+    let kinds = format!(
+        "cache read {}, write {} · in {} · out {}",
+        abbreviate_tokens(all.cache_read),
+        abbreviate_tokens(all.cache_write),
+        abbreviate_tokens(all.input),
+        abbreviate_tokens(all.output),
+    );
+    vec![("spent: ", spent), ("by type: ", kinds)]
+}
+
 /// The chat view's compact model + token-usage chip, split into parts so
 /// the renderer can color the model and the token fill independently —
 /// the same treatment as the detail bar's model/context lines. `Clone`:
@@ -415,13 +455,19 @@ pub(crate) struct ChipModelTokens {
     /// Token fill: `{used}/{window}` when the window is resolvable
     /// (e.g. `45k/200k`), else raw `{used}`.
     pub tokens: String,
+    /// Tokens the session has spent, subagents and cache reads included
+    /// (e.g. `7.1M`); `None` for an agent whose spending isn't tracked.
+    pub total: Option<String>,
     /// Mirrors the detail bar (`format_context_line`): fill ≥ 85% of a
     /// known window, or raw tokens ≥ 150k when the window is unknown.
     pub warn: bool,
 }
 
 /// Build the chip's parts, or `None` when there's no token data.
-pub(crate) fn format_chip_model_tokens(evt: &WorkspaceEvents) -> Option<ChipModelTokens> {
+pub(crate) fn format_chip_model_tokens(
+    evt: &WorkspaceEvents,
+    usage: Option<&SessionUsage>,
+) -> Option<ChipModelTokens> {
     let n = evt.context_tokens.filter(|&n| n > 0)?;
     let model = evt.model_id.as_deref().map(short_model_label);
     let (tokens, warn) = match resolve_window(
@@ -442,6 +488,10 @@ pub(crate) fn format_chip_model_tokens(evt: &WorkspaceEvents) -> Option<ChipMode
     Some(ChipModelTokens {
         model,
         tokens,
+        total: usage
+            .map(|u| u.combined().total())
+            .filter(|&n| n > 0)
+            .map(abbreviate_tokens),
         warn,
     })
 }
@@ -1284,10 +1334,55 @@ mod tests {
             model_id: Some("claude-opus-4-8".to_string()),
             ..WorkspaceEvents::default()
         };
-        let chip = format_chip_model_tokens(&evt).expect("has tokens");
+        let chip = format_chip_model_tokens(&evt, None).expect("has tokens");
         assert_eq!(chip.model.as_deref(), Some("opus 4.8"));
         assert_eq!(chip.tokens, "45k/200k");
         assert!(!chip.warn);
+    }
+
+    fn usage(main: u64, subagents: u64) -> SessionUsage {
+        use crate::activity::token_usage::Usage;
+        SessionUsage {
+            main: Usage {
+                cache_read: main,
+                ..Default::default()
+            },
+            subagents: Usage {
+                output: subagents,
+                ..Default::default()
+            },
+        }
+    }
+
+    /// Subagents add to the total and leave the context fill alone.
+    #[test]
+    fn chip_total_includes_subagents_but_context_does_not() {
+        let evt = WorkspaceEvents {
+            context_tokens: Some(45_000),
+            model_id: Some("claude-opus-4-8".to_string()),
+            ..Default::default()
+        };
+        let chip = format_chip_model_tokens(&evt, Some(&usage(1_100_000, 6_000_000))).unwrap();
+        assert_eq!(chip.total.as_deref(), Some("7.1M"));
+        let plain = format_chip_model_tokens(&evt, None).unwrap();
+        assert_eq!(plain.total, None);
+        assert_eq!((chip.tokens, chip.warn), (plain.tokens, plain.warn));
+    }
+
+    #[test]
+    fn usage_lines_split_out_subagents_when_there_are_any() {
+        assert_eq!(
+            usage_lines(&usage(1_100_000, 6_000_000)),
+            [
+                ("spent: ", "7.1M · main 1.1M · subagents 6M".to_string()),
+                (
+                    "by type: ",
+                    "cache read 1.1M, write 0 · in 0 · out 6M".to_string()
+                ),
+            ]
+        );
+        assert_eq!(usage_lines(&usage(5_000, 0))[0].1, "5k");
+        assert!(usage_lines(&usage(0, 0)).is_empty());
     }
 
     #[test]
@@ -1298,7 +1393,7 @@ mod tests {
             model_variant_id: Some("claude-opus-5[1m]".to_string()),
             ..WorkspaceEvents::default()
         };
-        let chip = format_chip_model_tokens(&evt).expect("has tokens");
+        let chip = format_chip_model_tokens(&evt, None).expect("has tokens");
         assert_eq!(chip.model.as_deref(), Some("opus 5"));
         assert_eq!(chip.tokens, "150k/1M");
         assert!(!chip.warn);
@@ -1311,7 +1406,7 @@ mod tests {
             model_id: Some("claude-opus-4-8".to_string()),
             ..WorkspaceEvents::default()
         };
-        let chip = format_chip_model_tokens(&evt).expect("has tokens");
+        let chip = format_chip_model_tokens(&evt, None).expect("has tokens");
         assert_eq!(chip.model.as_deref(), Some("opus 4.8"));
         assert_eq!(chip.tokens, "190k/200k");
         assert!(chip.warn);
@@ -1327,7 +1422,7 @@ mod tests {
             context_window: Some(258_400),
             ..WorkspaceEvents::default()
         };
-        let chip = format_chip_model_tokens(&evt).expect("has tokens");
+        let chip = format_chip_model_tokens(&evt, None).expect("has tokens");
         assert_eq!(chip.model.as_deref(), Some("gpt-6-astra"));
         assert_eq!(chip.tokens, "74k/258k");
         assert!(!chip.warn);
@@ -1377,7 +1472,7 @@ mod tests {
             model_id: Some("gpt-5-codex".to_string()),
             ..WorkspaceEvents::default()
         };
-        let chip = format_chip_model_tokens(&evt).expect("has tokens");
+        let chip = format_chip_model_tokens(&evt, None).expect("has tokens");
         assert_eq!(chip.model.as_deref(), Some("gpt-5-codex"));
         assert_eq!(chip.tokens, "77k");
         assert!(!chip.warn);
@@ -1390,7 +1485,7 @@ mod tests {
             model_id: Some("gpt-5-codex".to_string()),
             ..WorkspaceEvents::default()
         };
-        let chip = format_chip_model_tokens(&evt).expect("has tokens");
+        let chip = format_chip_model_tokens(&evt, None).expect("has tokens");
         assert!(chip.warn);
     }
 
@@ -1401,13 +1496,13 @@ mod tests {
             model_id: Some("claude-opus-4-8".to_string()),
             ..WorkspaceEvents::default()
         };
-        assert!(format_chip_model_tokens(&evt).is_none());
+        assert!(format_chip_model_tokens(&evt, None).is_none());
         let zero = WorkspaceEvents {
             context_tokens: Some(0),
             model_id: Some("claude-opus-4-8".to_string()),
             ..WorkspaceEvents::default()
         };
-        assert!(format_chip_model_tokens(&zero).is_none());
+        assert!(format_chip_model_tokens(&zero, None).is_none());
     }
 
     #[test]
@@ -1417,7 +1512,7 @@ mod tests {
             model_id: None,
             ..WorkspaceEvents::default()
         };
-        let chip = format_chip_model_tokens(&evt).expect("has tokens");
+        let chip = format_chip_model_tokens(&evt, None).expect("has tokens");
         assert!(chip.model.is_none());
         assert_eq!(chip.tokens, "45k");
     }

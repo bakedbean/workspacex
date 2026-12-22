@@ -28,6 +28,8 @@ pub struct DetailContext<'a> {
     pub procs: &'a [ProcInfo],
     /// Claude subagents running in the workspace, oldest first.
     pub subagents: &'a [crate::activity::subagents::Subagent],
+    /// Tokens the primary's session has spent, subagents included.
+    pub usage: Option<&'a crate::activity::token_usage::SessionUsage>,
     pub diff: Option<DiffStats>,
     pub diff_per_file: Option<&'a HashMap<String, DiffStats>>,
     /// Working-tree counts against the upstream, from `git status`.
@@ -378,6 +380,7 @@ pub(crate) mod tests_helpers {
             recap: None,
             procs: &[],
             subagents: &[],
+            usage: None,
             diff: None,
             diff_per_file: None,
             git_status: None,

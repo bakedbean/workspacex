@@ -7,6 +7,7 @@
 use crate::activity::events::WorkspaceEvents;
 use crate::activity::proc::ProcInfo;
 use crate::activity::subagents::Subagent;
+use crate::activity::token_usage::SessionUsage;
 use crate::config::detail_bar_config::DetailBarConfig;
 use crate::data::agents::AgentInstance;
 use crate::data::store::{
@@ -128,6 +129,8 @@ pub struct DetailData {
     pub events_scanned: bool,
     pub procs: Vec<ProcInfo>,
     pub subagents: Vec<Subagent>,
+    /// Tokens the primary's session has spent, subagents included.
+    pub usage: Option<SessionUsage>,
     pub git_status: Option<WorkspaceStatus>,
     pub diff: Option<DiffStats>,
     pub diff_per_file: Option<HashMap<String, DiffStats>>,
@@ -145,6 +148,7 @@ impl DetailData {
             events_scanned: false,
             procs: Vec::new(),
             subagents: Vec::new(),
+            usage: None,
             git_status: None,
             diff: None,
             diff_per_file: None,
@@ -187,6 +191,7 @@ impl DetailData {
             recap: f.recap.as_ref(),
             procs: &self.procs,
             subagents: &self.subagents,
+            usage: self.usage.as_ref(),
             diff: self.diff,
             diff_per_file: self.diff_per_file.as_ref(),
             git_status: self.git_status,
@@ -230,11 +235,19 @@ pub async fn refresh(facts: Facts, data: Option<DetailData>) -> DetailData {
     let now_ms = crate::util::time::now_ms();
     if let Some(file) = d.events.as_ref().and_then(|e| e.file_path.clone()) {
         let scan = tokio::task::spawn_blocking(move || {
-            crate::activity::subagents::scan(&file, crate::util::time::now_ms())
+            (
+                crate::activity::subagents::scan(&file, crate::util::time::now_ms()),
+                crate::activity::token_usage::scan(&file),
+            )
         })
         .await;
-        if let Ok(Ok(subs)) = scan {
-            d.subagents = subs;
+        if let Ok((subs, usage)) = scan {
+            if let Ok(subs) = subs {
+                d.subagents = subs;
+            }
+            if let Ok(usage) = usage {
+                d.usage = Some(usage);
+            }
         }
     }
     if let Ok(status) = crate::git::workspace_status(&path).await {
@@ -347,6 +360,7 @@ enum Tail {
 fn clear_session(d: &mut DetailData) {
     d.events = None;
     d.subagents.clear();
+    d.usage = None;
     d.events_scanned = true;
 }
 

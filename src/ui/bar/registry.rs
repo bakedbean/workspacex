@@ -212,7 +212,7 @@ pub const SEGMENTS: &[SegmentDef] = &[
     },
     SegmentDef {
         name: "model_tokens",
-        vars: &["model", "tokens"],
+        vars: &["model", "tokens", "total"],
         style_vars: STYLE,
         more_vars: NO_TAIL,
         items: false,

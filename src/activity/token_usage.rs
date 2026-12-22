@@ -19,6 +19,7 @@ use std::collections::HashMap;
 use std::io::{BufRead, BufReader, Seek, SeekFrom};
 use std::path::{Path, PathBuf};
 use std::sync::{Arc, LazyLock, Mutex, PoisonError};
+use std::time::{Duration, Instant};
 
 use serde_json::Value;
 
@@ -97,31 +98,48 @@ struct Ledger {
     usage: SessionUsage,
 }
 
-type SharedLedger = Arc<Mutex<Ledger>>;
+/// A ledger not scanned for this long is dropped: its session was replaced,
+/// or its workspace is gone or no longer polled. Should the session come
+/// back, reading it again gives the same totals.
+const LEDGER_IDLE: Duration = Duration::from_secs(10 * 60);
+
+struct Tracked {
+    ledger: Arc<Mutex<Ledger>>,
+    last_scan: Instant,
+}
 
 /// What [`scan`] has read, by session file.
-static LEDGERS: LazyLock<Mutex<HashMap<PathBuf, SharedLedger>>> = LazyLock::new(Default::default);
+static LEDGERS: LazyLock<Mutex<HashMap<PathBuf, Tracked>>> = LazyLock::new(Default::default);
 
 /// The tokens spent so far by the Claude session whose transcript is
 /// `session_file`.
 pub fn scan(session_file: &Path) -> std::io::Result<SessionUsage> {
-    // Held only to look the ledger up: a first read of a long session must
-    // not hold up the others.
-    let ledger = LEDGERS
-        .lock()
-        .unwrap_or_else(PoisonError::into_inner)
-        .entry(session_file.to_path_buf())
-        .or_default()
-        .clone();
+    // The map is held only for the lookup: a first read of a long session
+    // must not hold up the others.
+    let ledger = {
+        let mut ledgers = LEDGERS.lock().unwrap_or_else(PoisonError::into_inner);
+        checkout(&mut ledgers, session_file, Instant::now())
+    };
     let mut ledger = ledger.lock().unwrap_or_else(PoisonError::into_inner);
-    let result = ledger.update(session_file);
-    if matches!(&result, Err(e) if e.kind() == std::io::ErrorKind::NotFound) {
-        LEDGERS
-            .lock()
-            .unwrap_or_else(PoisonError::into_inner)
-            .remove(session_file);
-    }
-    result
+    ledger.update(session_file)
+}
+
+/// `session_file`'s ledger, marked as used at `now`, dropping any that have
+/// sat idle past [`LEDGER_IDLE`].
+fn checkout(
+    ledgers: &mut HashMap<PathBuf, Tracked>,
+    session_file: &Path,
+    now: Instant,
+) -> Arc<Mutex<Ledger>> {
+    ledgers.retain(|_, t| now.saturating_duration_since(t.last_scan) < LEDGER_IDLE);
+    let tracked = ledgers
+        .entry(session_file.to_path_buf())
+        .or_insert_with(|| Tracked {
+            ledger: Arc::default(),
+            last_scan: now,
+        });
+    tracked.last_scan = now;
+    tracked.ledger.clone()
 }
 
 impl Ledger {
@@ -430,6 +448,19 @@ mod tests {
         let got = scan(&file).unwrap();
         assert_eq!(got.main.cache_read, 400);
         assert_eq!(got.subagents.cache_read, 5_000);
+    }
+
+    #[test]
+    fn idle_ledgers_are_dropped_and_used_ones_kept() {
+        let mut ledgers = HashMap::new();
+        let start = Instant::now();
+        let (old, used) = (Path::new("old.jsonl"), Path::new("used.jsonl"));
+        checkout(&mut ledgers, old, start);
+        let first = checkout(&mut ledgers, used, start);
+        checkout(&mut ledgers, used, start + LEDGER_IDLE / 2);
+        let again = checkout(&mut ledgers, used, start + LEDGER_IDLE);
+        assert!(Arc::ptr_eq(&first, &again), "still in use");
+        assert!(!ledgers.contains_key(old));
     }
 
     #[test]

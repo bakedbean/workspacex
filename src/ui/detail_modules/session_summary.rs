@@ -306,87 +306,108 @@ fn label_value_line(
     ])
 }
 
-/// Resolve the context-window size for a model id.
+const WINDOW_200K: u64 = 200_000;
+const WINDOW_1M: u64 = 1_000_000;
+
+/// Resolve the context-window size for a model id. First match wins:
 ///
-/// `model_variant_id` is the id as Claude Code announces it in its `model`
-/// attachment (`claude-opus-5[1m]`); a `[1m]` tag settles the window at 1M
-/// up front. Only Claude sessions populate it — every other harness leaves
-/// it `None`, and the assistant lines' bare `model_id` never carries the
-/// tag — so the fallback below still matters.
+/// 1. `context_window`, the size the agent itself reports (codex).
+/// 2. A `[1m]` tag on `model_variant_id`, the id as Claude Code announces it
+///    in its `model` attachment (`claude-opus-5[1m]`). Recent Claude Code
+///    versions leave the tag off, so its absence says nothing.
+/// 3. The Claude family and version in `model_id`, see
+///    [`ClaudeModel::context_window`].
 ///
-/// Without a variant tag, known families default to 200k; if the current
-/// fill already exceeds that, treat the session as the 1M variant. Unknown
-/// or absent model → None (render raw tokens without a percentage).
+/// Unknown or absent model → None (render raw tokens without a percentage).
 ///
-/// The `>` is strict: exactly 200k stays on the 200k window (100%, warn), and
-/// 200_001 flips to the 1M window (20%). That discontinuity is intended — a
-/// session past 200k provably isn't on a 200k-window model.
+/// A model that step 3 puts at 200k moves to 1M once the fill exceeds 200k:
+/// such a session provably isn't on a 200k window (Sonnet 4 and 4.5 had a 1M
+/// variant, for one). The `>` is strict: exactly 200k stays on the 200k
+/// window (100%, warn), and 200_001 flips to the 1M window (20%).
 fn resolve_window(
     context_tokens: u64,
     model_id: Option<&str>,
     model_variant_id: Option<&str>,
     context_window: Option<u64>,
 ) -> Option<u64> {
-    // An agent that reports its own window (codex) is authoritative; the
-    // model-id heuristics below only exist because Claude Code logs don't.
     if let Some(w) = context_window.filter(|&w| w > 0) {
         return Some(w);
     }
     if model_variant_id.is_some_and(|v| v.contains("[1m]")) {
-        return Some(1_000_000);
+        return Some(WINDOW_1M);
     }
-    let base = model_id.and_then(|m| {
-        if m.contains("opus") || m.contains("sonnet") || m.contains("haiku") {
-            Some(200_000u64)
-        } else {
-            None
-        }
-    })?;
-    Some(if context_tokens > base {
-        1_000_000
+    let window = ClaudeModel::parse(model_id?)?.context_window();
+    Some(if context_tokens > window {
+        WINDOW_1M
     } else {
-        base
+        window
     })
+}
+
+/// The Claude family and version named by a model id.
+struct ClaudeModel<'a> {
+    family: &'a str,
+    /// The version's parts, e.g. `[4, 8]`. Empty when no version follows the
+    /// family: a bare `claude-opus`, or the old `claude-3-5-sonnet-20241022`
+    /// order.
+    version: Vec<u8>,
+}
+
+impl<'a> ClaudeModel<'a> {
+    /// Parse ids like `claude-opus-4-8`, `anthropic/claude-opus-4.8` and
+    /// `claude-opus-4-8[1m]`. The version is the run of short (1-2 digit)
+    /// numeric segments right after the family, so a trailing date segment
+    /// like `20251001` is ignored. None unless the model part of the id, past
+    /// any `provider/` prefix, says `claude` and then a family: another
+    /// vendor's model may share a family's name.
+    fn parse(model_id: &'a str) -> Option<Self> {
+        let model = model_id.rsplit('/').next().unwrap_or(model_id);
+        let mut segments = model.split(['-', '.', '[', '@']);
+        segments.find(|s| *s == "claude")?;
+        let family =
+            segments.find(|s| matches!(*s, "opus" | "sonnet" | "haiku" | "fable" | "mythos"))?;
+        let version = segments
+            .map_while(|s| (s.len() <= 2).then(|| s.parse().ok()).flatten())
+            .collect();
+        Some(Self { family, version })
+    }
+
+    /// The context window, by the first version of each family to have 1M
+    /// (<https://platform.claude.com/docs/en/models/overview>). Versions newer
+    /// than those listed there count as 1M, an unparsed version as 200k.
+    fn context_window(&self) -> u64 {
+        let first_1m: &[u8] = match self.family {
+            "opus" | "sonnet" => &[4, 6],
+            "haiku" => &[5, 5],
+            // fable, mythos
+            _ => &[5],
+        };
+        if self.version.as_slice() >= first_1m {
+            WINDOW_1M
+        } else {
+            WINDOW_200K
+        }
+    }
 }
 
 /// A short display label for a model id: the Claude family word plus its
 /// version, e.g. `claude-opus-4-8[1m]` → `opus 4.8`, `claude-sonnet-5` →
-/// `sonnet 5`. The version is the run of short (1-2 digit) numeric segments
-/// right after the family, so a trailing date segment like `20251001` is
-/// ignored. A `provider/` prefix (pi and omp qualify ids like
-/// `openai-codex/gpt-5.6-sol`) is dropped first. Unknown / non-Claude ids
-/// fall back to the id with any leading `claude-` stripped, truncated to
-/// 12 chars.
+/// `sonnet 5` (see [`ClaudeModel::parse`]). Unknown / non-Claude ids fall
+/// back to the id without its `provider/` prefix (pi and omp qualify ids like
+/// `openai-codex/gpt-5.6-sol`), bracketed variant tag and leading `claude-`,
+/// truncated to 12 chars.
 pub(crate) fn short_model_label(model_id: &str) -> String {
-    // Drop a `provider/` qualifier, then a trailing bracketed variant tag
-    // like "[1m]".
+    if let Some(ClaudeModel { family, version }) = ClaudeModel::parse(model_id) {
+        if version.is_empty() {
+            return family.to_string();
+        }
+        let version: Vec<String> = version.iter().map(u8::to_string).collect();
+        return format!("{} {}", family, version.join("."));
+    }
     let unqualified = model_id.rsplit('/').next().unwrap_or(model_id);
     let base = unqualified.split('[').next().unwrap_or(unqualified);
-    let segments: Vec<&str> = base.split('-').collect();
-    let family_pos = segments
-        .iter()
-        .position(|s| matches!(*s, "opus" | "sonnet" | "haiku"));
-    match family_pos {
-        Some(i) => {
-            let family = segments[i];
-            let is_short_numeric =
-                |s: &str| !s.is_empty() && s.len() <= 2 && s.bytes().all(|b| b.is_ascii_digit());
-            let version: Vec<&str> = segments[i + 1..]
-                .iter()
-                .copied()
-                .take_while(|s| is_short_numeric(s))
-                .collect();
-            if version.is_empty() {
-                family.to_string()
-            } else {
-                format!("{} {}", family, version.join("."))
-            }
-        }
-        None => {
-            let cleaned = base.strip_prefix("claude-").unwrap_or(base);
-            cleaned.chars().take(12).collect()
-        }
-    }
+    let cleaned = base.strip_prefix("claude-").unwrap_or(base);
+    cleaned.chars().take(12).collect()
 }
 
 /// Build the value part of the detail bar's context-fill line (the caller
@@ -1021,21 +1042,68 @@ mod tests {
     }
 
     #[test]
-    fn resolve_window_maps_known_models_and_upgrades_past_default() {
-        assert_eq!(
-            resolve_window(50_000, Some("claude-opus-4-8"), None, None),
-            Some(200_000)
-        );
-        // current fill above the 200k default → treat as the 1M variant
-        assert_eq!(
-            resolve_window(250_000, Some("claude-opus-4-8"), None, None),
-            Some(1_000_000)
-        );
-        assert_eq!(
-            resolve_window(50_000, Some("some-unknown-model"), None, None),
-            None
-        );
+    fn resolve_window_picks_window_by_model_version() {
+        let window = |id: &str| resolve_window(50_000, Some(id), None, None);
+        for id in [
+            "claude-opus-4-6",
+            "claude-opus-4-7",
+            "claude-opus-4-8",
+            "claude-opus-5",
+            "claude-opus-5-5",
+            "claude-opus-5-6",
+            "claude-sonnet-4-6",
+            "claude-sonnet-5",
+            "claude-sonnet-5-6",
+            "claude-haiku-5-5",
+            "claude-fable-5",
+            "claude-fable-5-2",
+            "claude-mythos-5",
+            "claude-mythos-5-2",
+            // other shapes of the same ids
+            "anthropic/claude-opus-5-6",
+            "anthropic/claude-opus-4.8",
+            "us.anthropic.claude-opus-4-8-v1:0",
+            "claude-opus-5-20260101",
+            "claude-opus-4-8@20260101",
+            // not released yet: newer versions default to 1M
+            "claude-opus-6",
+            "claude-haiku-6",
+        ] {
+            assert_eq!(window(id), Some(1_000_000), "{id}");
+        }
+        for id in [
+            "claude-opus-4-20250514",
+            "claude-opus-4-1",
+            "claude-opus-4-5",
+            "claude-sonnet-4-20250514",
+            "claude-sonnet-4-5",
+            "claude-haiku-4-5-20251001",
+            "anthropic/claude-haiku-4.5",
+            "claude-3-5-sonnet-20241022",
+            "claude-3-opus-20240229",
+            // no version to go by
+            "claude-opus",
+        ] {
+            assert_eq!(window(id), Some(200_000), "{id}");
+        }
+        for id in [
+            "some-unknown-model",
+            "openai-codex/gpt-5.6-sol",
+            // a family's name in another vendor's model or provider
+            "other-vendor/fable-5",
+            "fable/gpt-5",
+            "claude-opus/gpt-5",
+        ] {
+            assert_eq!(window(id), None, "{id}");
+        }
         assert_eq!(resolve_window(50_000, None, None, None), None);
+    }
+
+    #[test]
+    fn resolve_window_upgrades_a_200k_model_once_fill_exceeds_it() {
+        let window = |fill| resolve_window(fill, Some("claude-opus-4-5"), None, None);
+        assert_eq!(window(200_000), Some(200_000));
+        assert_eq!(window(200_001), Some(1_000_000));
     }
 
     #[test]
@@ -1045,29 +1113,25 @@ mod tests {
         assert_eq!(
             resolve_window(
                 150_000,
-                Some("claude-opus-5"),
-                Some("claude-opus-5[1m]"),
+                Some("claude-opus-4-5"),
+                Some("claude-opus-4-5[1m]"),
                 None
             ),
             Some(1_000_000)
         );
         // A variant id without the tag changes nothing.
         assert_eq!(
-            resolve_window(150_000, Some("claude-opus-5"), Some("claude-opus-5"), None),
+            resolve_window(
+                150_000,
+                Some("claude-opus-4-5"),
+                Some("claude-opus-4-5"),
+                None
+            ),
             Some(200_000)
         );
         // The tag alone is enough even when model_id hasn't arrived yet.
         assert_eq!(
-            resolve_window(150_000, None, Some("claude-opus-5[1m]"), None),
-            Some(1_000_000)
-        );
-        // The strict-`>` discontinuity is unchanged for the no-variant case.
-        assert_eq!(
-            resolve_window(200_000, Some("claude-opus-5"), None, None),
-            Some(200_000)
-        );
-        assert_eq!(
-            resolve_window(200_001, Some("claude-opus-5"), None, None),
+            resolve_window(150_000, None, Some("claude-opus-4-5[1m]"), None),
             Some(1_000_000)
         );
     }
@@ -1076,8 +1140,8 @@ mod tests {
     fn format_context_line_1m_variant_shows_1m_window_below_200k() {
         let evt = WorkspaceEvents {
             context_tokens: Some(150_000),
-            model_id: Some("claude-opus-5".to_string()),
-            model_variant_id: Some("claude-opus-5[1m]".to_string()),
+            model_id: Some("claude-opus-4-5".to_string()),
+            model_variant_id: Some("claude-opus-4-5[1m]".to_string()),
             ..WorkspaceEvents::default()
         };
         let (text, warn) = format_context_line(&evt).unwrap();
@@ -1089,7 +1153,7 @@ mod tests {
     fn format_context_line_known_window_shows_percent() {
         let evt = WorkspaceEvents {
             context_tokens: Some(100_000),
-            model_id: Some("claude-opus-4-8".to_string()),
+            model_id: Some("claude-opus-4-5".to_string()),
             ..WorkspaceEvents::default()
         };
         let (text, warn) = format_context_line(&evt).unwrap();
@@ -1101,7 +1165,7 @@ mod tests {
     fn format_context_line_warns_near_limit() {
         let evt = WorkspaceEvents {
             context_tokens: Some(190_000),
-            model_id: Some("claude-opus-4-8".to_string()),
+            model_id: Some("claude-opus-4-5".to_string()),
             ..WorkspaceEvents::default()
         };
         let (_text, warn) = format_context_line(&evt).unwrap();
@@ -1190,7 +1254,7 @@ mod tests {
     fn context_line_colors_value_ok_when_healthy() {
         let evt: &'static WorkspaceEvents = Box::leak(Box::new(WorkspaceEvents {
             context_tokens: Some(100_000),
-            model_id: Some("claude-opus-4-8".to_string()),
+            model_id: Some("claude-opus-4-5".to_string()),
             ..WorkspaceEvents::default()
         }));
         let mut ctx = stub_context();
@@ -1208,7 +1272,7 @@ mod tests {
     fn context_line_colors_value_warn_near_limit() {
         let evt: &'static WorkspaceEvents = Box::leak(Box::new(WorkspaceEvents {
             context_tokens: Some(190_000),
-            model_id: Some("claude-opus-4-8".to_string()),
+            model_id: Some("claude-opus-4-5".to_string()),
             ..WorkspaceEvents::default()
         }));
         let mut ctx = stub_context();
@@ -1290,6 +1354,9 @@ mod tests {
         assert_eq!(short_model_label("claude-opus-4-8"), "opus 4.8");
         assert_eq!(short_model_label("claude-sonnet-5"), "sonnet 5");
         assert_eq!(short_model_label("claude-haiku-4-5"), "haiku 4.5");
+        assert_eq!(short_model_label("claude-fable-5-2"), "fable 5.2");
+        assert_eq!(short_model_label("claude-mythos-5"), "mythos 5");
+        assert_eq!(short_model_label("claude-opus-4.8"), "opus 4.8");
     }
 
     #[test]
@@ -1307,6 +1374,7 @@ mod tests {
     fn short_model_label_falls_back_for_unknown_ids() {
         // No known family word: strip a leading "claude-" and truncate to 12.
         assert_eq!(short_model_label("gpt-5-codex"), "gpt-5-codex");
+        assert_eq!(short_model_label("other-vendor/fable-5"), "fable-5");
         assert_eq!(
             short_model_label("some-really-long-unknown-model-id"),
             "some-really-"
@@ -1330,13 +1398,13 @@ mod tests {
     #[test]
     fn format_chip_model_tokens_known_window() {
         let evt = WorkspaceEvents {
-            context_tokens: Some(45_000),
-            model_id: Some("claude-opus-4-8".to_string()),
+            context_tokens: Some(189_000),
+            model_id: Some("claude-opus-5-6".to_string()),
             ..WorkspaceEvents::default()
         };
         let chip = format_chip_model_tokens(&evt, None).expect("has tokens");
-        assert_eq!(chip.model.as_deref(), Some("opus 4.8"));
-        assert_eq!(chip.tokens, "45k/200k");
+        assert_eq!(chip.model.as_deref(), Some("opus 5.6"));
+        assert_eq!(chip.tokens, "189k/1M");
         assert!(!chip.warn);
     }
 
@@ -1389,12 +1457,12 @@ mod tests {
     fn format_chip_model_tokens_1m_variant_keeps_short_label() {
         let evt = WorkspaceEvents {
             context_tokens: Some(150_000),
-            model_id: Some("claude-opus-5".to_string()),
-            model_variant_id: Some("claude-opus-5[1m]".to_string()),
+            model_id: Some("claude-opus-4-5".to_string()),
+            model_variant_id: Some("claude-opus-4-5[1m]".to_string()),
             ..WorkspaceEvents::default()
         };
         let chip = format_chip_model_tokens(&evt, None).expect("has tokens");
-        assert_eq!(chip.model.as_deref(), Some("opus 5"));
+        assert_eq!(chip.model.as_deref(), Some("opus 4.5"));
         assert_eq!(chip.tokens, "150k/1M");
         assert!(!chip.warn);
     }
@@ -1403,11 +1471,11 @@ mod tests {
     fn format_chip_model_tokens_warns_past_85_percent() {
         let evt = WorkspaceEvents {
             context_tokens: Some(190_000),
-            model_id: Some("claude-opus-4-8".to_string()),
+            model_id: Some("claude-opus-4-5".to_string()),
             ..WorkspaceEvents::default()
         };
         let chip = format_chip_model_tokens(&evt, None).expect("has tokens");
-        assert_eq!(chip.model.as_deref(), Some("opus 4.8"));
+        assert_eq!(chip.model.as_deref(), Some("opus 4.5"));
         assert_eq!(chip.tokens, "190k/200k");
         assert!(chip.warn);
     }

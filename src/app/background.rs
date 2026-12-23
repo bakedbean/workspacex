@@ -464,6 +464,53 @@ mod instance_event_tests {
         assert_eq!(peer.combined().total(), 7);
     }
 
+    /// Codex totals are kept for the primary and peers alike, and agents
+    /// whose spending isn't tracked get none.
+    #[tokio::test]
+    async fn session_usage_covers_codex_and_skips_untracked_agents() {
+        let dir = tempfile::TempDir::new().unwrap();
+        let worktree = dir.path();
+        let store = Store::open_in_memory().unwrap();
+        let repo_id = store.add_repo(worktree, "usage", "").unwrap();
+        let ws = store
+            .insert_workspace(&NewWorkspace {
+                repo_id,
+                name: "usage",
+                branch: "usage",
+                worktree_path: worktree,
+                yolo: false,
+                agent: AgentKind::Codex,
+                shared: false,
+            })
+            .unwrap();
+        store.add_primary_agent(ws, AgentKind::Codex, 0).unwrap();
+        let codex = store.add_workspace_agent(ws, AgentKind::Codex).unwrap();
+        let pi = store.add_workspace_agent(ws, AgentKind::Pi).unwrap();
+        let app: SharedApp = Arc::new(Mutex::new(App::new(store, worktree.to_path_buf()).unwrap()));
+        let log = |name: &str, input: u64| {
+            let v = serde_json::json!({"type": "token_usage_record", "payload": {
+                "thread_id": name, "response_id": "r1",
+                "usage": {"input_tokens": input, "output_tokens": 1}}});
+            let path = worktree.join(name);
+            std::fs::write(&path, format!("{v}\n")).unwrap();
+            crate::activity::events::WorkspaceEvents {
+                file_path: Some(path),
+                ..Default::default()
+            }
+        };
+        let mut g = app.lock().await;
+        g.workspace_events.insert(ws, log("primary", 10));
+        g.agent_events.insert(codex.id, log("codex", 20));
+        g.agent_events.insert(pi.id, log("pi", 30));
+        drop(g);
+        refresh_session_usage(&app, ws, AgentKind::Codex).await;
+        let g = app.lock().await;
+        let total = |e| g.usage_of(e).map(|u| u.combined().total());
+        assert_eq!(total(&g.workspace_events[&ws]), Some(11));
+        assert_eq!(total(&g.agent_events[&codex.id]), Some(21));
+        assert_eq!(total(&g.agent_events[&pi.id]), None);
+    }
+
     /// A scan that fails keeps the last good list rather than reporting
     /// that nothing runs.
     #[tokio::test]
@@ -1268,11 +1315,12 @@ async fn refresh_local(app: SharedApp, t: PollTarget) {
     //    just resolved.
     refresh_subagents(&app, id, ws_agent).await;
 
-    // 5) Tokens those sessions have spent, subagents included.
+    // 5) Tokens the Claude and Codex sessions have spent.
     refresh_session_usage(&app, id, ws_agent).await;
 }
 
-/// Bring the token totals of workspace `id`'s Claude sessions up to date.
+/// Bring the token totals of workspace `id`'s Claude and Codex sessions up
+/// to date.
 /// Exited sessions keep theirs: what was spent stays spent. A scan that
 /// fails leaves the last total in place.
 async fn refresh_session_usage(
@@ -1280,34 +1328,31 @@ async fn refresh_session_usage(
     id: WorkspaceId,
     ws_agent: crate::pty::session::AgentKind,
 ) {
-    use crate::pty::session::AgentKind;
-    let files: Vec<std::path::PathBuf> = {
+    use crate::activity::token_usage::{LogFormat, scan};
+    let files: Vec<(LogFormat, std::path::PathBuf)> = {
         let g = app.lock().await;
         let roster = g.agent_roster.get(&id).map(Vec::as_slice).unwrap_or(&[]);
         let primary_kind = roster
             .iter()
             .find(|i| i.is_primary)
             .map_or(ws_agent, |p| p.agent);
-        let primary = (primary_kind == AgentKind::Claude)
-            .then(|| g.workspace_events.get(&id))
-            .flatten();
+        let primary = (primary_kind, g.workspace_events.get(&id));
         let peers = roster
             .iter()
-            .filter(|i| !i.is_primary && i.agent == AgentKind::Claude)
-            .filter_map(|i| g.agent_events.get(&i.id));
-        primary
-            .into_iter()
+            .filter(|i| !i.is_primary)
+            .map(|i| (i.agent, g.agent_events.get(&i.id)));
+        std::iter::once(primary)
             .chain(peers)
-            .filter_map(|e| e.file_path.clone())
+            .filter_map(|(kind, e)| Some((LogFormat::of(kind)?, e?.file_path.clone()?)))
             .collect()
     };
     if files.is_empty() {
         return;
     }
-    let scan = tokio::task::spawn_blocking(move || {
+    let scanned = tokio::task::spawn_blocking(move || {
         files
             .into_iter()
-            .filter_map(|f| match crate::activity::token_usage::scan(&f) {
+            .filter_map(|(format, f)| match scan(format, &f) {
                 Ok(usage) => Some((f, usage)),
                 Err(e) => {
                     tracing::debug!(path = %f.display(), error = %e, "token usage scan failed; keeping the last total");
@@ -1317,7 +1362,7 @@ async fn refresh_session_usage(
             .collect::<Vec<_>>()
     })
     .await;
-    let Ok(scanned) = scan else { return };
+    let Ok(scanned) = scanned else { return };
     app.lock().await.session_usage.extend(scanned);
 }
 

@@ -275,7 +275,7 @@ Each segment has its own table, such as `[workspace]`, with these keys:
 | `hosts` | `$index $name $dest` | One chip per shared host; `$name` is truncated to 14 columns. Dashboard footer only. Clickable. |
 | `tags` | `$index $label` | The three most-used prompt tags, then the manager chip. Attached view only. Clickable. |
 | `agents` | `$symbol $icon $label $key` | One pill per agent when there are two or more. `$symbol` shows which agent is focused, or a spinner while it works. Clickable. |
-| `model_tokens` | `$model $tokens $total` | `$tokens` is how full the context window is; `$style` turns `warn` near the limit. `$total` is every token the session has spent, cache reads and subagents included. Claude only; absent otherwise. |
+| `model_tokens` | `$model $tokens $total` | `$tokens` is how full the context window is; `$style` turns `warn` near the limit. `$total` is every token the session has spent, cache reads included. Claude and Codex only; absent otherwise. Claude's covers its subagents, Codex's doesn't. |
 | `procs` | `$symbol $count` | Hidden at zero. Clickable. |
 | `diff` | `$added $removed` | Hidden when clean. |
 | `pr` | `$symbol $number $label $mark` | `$style` carries the lifecycle tint; `$mark_style` styles the review verdict. Clickable, except over a remote attach. |

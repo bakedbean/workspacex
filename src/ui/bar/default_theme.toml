@@ -274,8 +274,9 @@ separator = "   "
 priority  = 20
 
 # Variables: $model $tokens $total ($style is ok, or warn near the limit).
-# $tokens is the context fill; $total is what the session has spent, its
-# subagents included, and is absent for agents other than Claude.
+# $tokens is the context fill; $total is what the session has spent (for
+# Claude, its subagents included), absent for agents other than Claude and
+# Codex.
 [model_tokens]
 format   = "([$model](fg:code) )[$tokens]($style)([ · Σ $total](fg:dim))"
 priority = 10

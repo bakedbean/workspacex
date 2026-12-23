@@ -1,16 +1,32 @@
-//! Tokens a Claude Code session has spent, its subagents included.
+//! Tokens a Claude Code or Codex session has spent.
 //!
 //! This is a running total, unlike `WorkspaceEvents::context_tokens`, which
-//! is how full the main agent's context window is right now. A subagent has
-//! a context window of its own, so it never shows in that figure; what it
-//! spent is only in its own transcript, beside the parent's (see
-//! [`super::subagents`] for the layout). Compaction requests are in neither:
-//! Claude Code logs them, for the main agent and subagents alike, in
-//! `subagents/model-calls/calls.jsonl.record`.
+//! is how full the main agent's context window is right now.
+//!
+//! # Claude
+//!
+//! A subagent has a context window of its own, so it never shows in that
+//! figure; what it spent is only in its own transcript, beside the parent's
+//! (see [`super::subagents`] for the layout). Compaction requests are in
+//! neither: Claude Code logs them, for the main agent and subagents alike,
+//! in `subagents/model-calls/calls.jsonl.record`.
 //!
 //! One response spans several transcript lines, each repeating its usage,
 //! and forked subagents can start from copies of the same lines. So usage is
 //! kept by response id across the whole session and counted once.
+//!
+//! # Codex
+//!
+//! Codex (since 0.153) logs a `token_usage_record` for every response,
+//! compactions included. The running total in its `token_count` events is not
+//! used: overflowing the context window overwrites it with the window's size,
+//! and a forked session starts from its parent's. A fork can also copy its
+//! parent's records, so only those of the session's own thread count.
+//!
+//! Codex subagents are not counted: each is a thread with a log of its own,
+//! which nothing here looks for.
+//!
+//! # Reading
 //!
 //! [`scan`] runs on every poll. Transcripts only grow, so it keeps its place
 //! in each file and reads just what was appended.
@@ -22,6 +38,8 @@ use std::sync::{Arc, LazyLock, Mutex, PoisonError};
 use std::time::{Duration, Instant};
 
 use serde_json::Value;
+
+use crate::pty::session::AgentKind;
 
 /// Token counts by how they were processed.
 #[derive(Debug, Clone, Copy, Default, PartialEq, Eq)]
@@ -63,19 +81,54 @@ impl Usage {
             output: field("output_tokens"),
         }
     }
+
+    /// Codex counts cache reads and writes within `input_tokens`, and
+    /// reasoning within `output_tokens`.
+    fn from_codex_json(usage: &Value) -> Usage {
+        let field = |k: &str| usage.get(k).and_then(Value::as_u64).unwrap_or(0);
+        let cache_read = field("cached_input_tokens");
+        let cache_write = field("cache_write_input_tokens");
+        Usage {
+            input: field("input_tokens")
+                .saturating_sub(cache_read)
+                .saturating_sub(cache_write),
+            cache_write,
+            cache_read,
+            output: field("output_tokens"),
+        }
+    }
 }
 
 /// What a session has spent, split by who spent it.
 #[derive(Debug, Clone, Copy, Default, PartialEq, Eq)]
 pub struct SessionUsage {
     pub main: Usage,
-    /// Every subagent the session ever ran, finished ones included.
+    /// Every subagent the session ever ran, finished ones included. Always
+    /// zero for Codex, whose subagents aren't tracked.
     pub subagents: Usage,
 }
 
 impl SessionUsage {
     pub fn combined(&self) -> Usage {
         self.main.plus(self.subagents)
+    }
+}
+
+/// How a session log records usage.
+#[derive(Debug, Clone, Copy, PartialEq, Eq)]
+pub enum LogFormat {
+    Claude,
+    Codex,
+}
+
+impl LogFormat {
+    /// The format `agent` writes, or `None` when its spending isn't tracked.
+    pub fn of(agent: AgentKind) -> Option<LogFormat> {
+        match agent {
+            AgentKind::Claude => Some(LogFormat::Claude),
+            AgentKind::Codex => Some(LogFormat::Codex),
+            _ => None,
+        }
     }
 }
 
@@ -95,6 +148,9 @@ struct Ledger {
     /// Who each line of the model-call log belongs to, by line uuid. Only
     /// a call's first line names its agent; the rest link back to it.
     call_owners: HashMap<String, Spender>,
+    /// The Codex thread the log belongs to, from its first `session_meta`;
+    /// later ones are copied from a forked session's parent.
+    codex_thread: Option<String>,
     usage: SessionUsage,
 }
 
@@ -111,9 +167,9 @@ struct Tracked {
 /// What [`scan`] has read, by session file.
 static LEDGERS: LazyLock<Mutex<HashMap<PathBuf, Tracked>>> = LazyLock::new(Default::default);
 
-/// The tokens spent so far by the Claude session whose transcript is
-/// `session_file`.
-pub fn scan(session_file: &Path) -> std::io::Result<SessionUsage> {
+/// The tokens spent so far by the session whose transcript is
+/// `session_file`, written in `format`.
+pub fn scan(format: LogFormat, session_file: &Path) -> std::io::Result<SessionUsage> {
     // The map is held only for the lookup: a first read of a long session
     // must not hold up the others.
     let ledger = {
@@ -121,7 +177,7 @@ pub fn scan(session_file: &Path) -> std::io::Result<SessionUsage> {
         checkout(&mut ledgers, session_file, Instant::now())
     };
     let mut ledger = ledger.lock().unwrap_or_else(PoisonError::into_inner);
-    ledger.update(session_file)
+    ledger.update(format, session_file)
 }
 
 /// `session_file`'s ledger, marked as used at `now`, dropping any that have
@@ -143,11 +199,17 @@ fn checkout(
 }
 
 impl Ledger {
-    fn update(&mut self, session_file: &Path) -> std::io::Result<SessionUsage> {
-        // The main transcript goes first, so a response a subagent copied
-        // from it is already the main agent's.
-        let mut files = vec![(session_file.to_path_buf(), Source::Main)];
-        collect(&super::subagents::subagents_dir(session_file), &mut files)?;
+    fn update(&mut self, format: LogFormat, session_file: &Path) -> std::io::Result<SessionUsage> {
+        let files = match format {
+            LogFormat::Claude => {
+                // The main transcript goes first, so a response a subagent
+                // copied from it is already the main agent's.
+                let mut files = vec![(session_file.to_path_buf(), Source::Main)];
+                collect(&super::subagents::subagents_dir(session_file), &mut files)?;
+                files
+            }
+            LogFormat::Codex => vec![(session_file.to_path_buf(), Source::Codex)],
+        };
         // A file shorter than what was read of it was rewritten, and what it
         // contributed can't be told apart: start over.
         for (path, _) in &files {
@@ -189,6 +251,7 @@ impl Ledger {
     fn count_line(&mut self, line: &str, source: Source) {
         let spender = match source {
             Source::ModelCalls => return self.count_model_call(line),
+            Source::Codex => return self.count_codex_line(line),
             Source::Main => Spender::Main,
             Source::Subagent => Spender::Subagent,
         };
@@ -261,6 +324,36 @@ impl Ledger {
         }
     }
 
+    fn count_codex_line(&mut self, line: &str) {
+        // Cheap filter before parsing, as for Claude.
+        let is_record = line.contains("\"token_usage_record\"");
+        if !is_record && (self.codex_thread.is_some() || !line.contains("\"session_meta\"")) {
+            return;
+        }
+        let Ok(record) = serde_json::from_str::<Value>(line) else {
+            return;
+        };
+        let Some(payload) = record.get("payload") else {
+            return;
+        };
+        let text = |k: &str| payload.get(k).and_then(Value::as_str);
+        match record.get("type").and_then(Value::as_str) {
+            Some("session_meta") if self.codex_thread.is_none() => {
+                self.codex_thread = text("id").map(str::to_string);
+            }
+            Some("token_usage_record") => {
+                let own = self.codex_thread.as_deref();
+                if own.is_some() && text("thread_id") != own {
+                    return;
+                }
+                if let (Some(id), Some(usage)) = (text("response_id"), payload.get("usage")) {
+                    self.count(id, Spender::Main, Usage::from_codex_json(usage));
+                }
+            }
+            _ => {}
+        }
+    }
+
     /// Record response `id`. Seen before, only what it grew by is added,
     /// and it stays with whoever it was first counted for.
     fn count(&mut self, id: &str, spender: Spender, usage: Usage) {
@@ -287,6 +380,7 @@ enum Source {
     Main,
     Subagent,
     ModelCalls,
+    Codex,
 }
 
 /// Add the transcripts and model-call logs under `dir`, at any depth, in a
@@ -364,7 +458,7 @@ mod tests {
         // Copies of a parent's and a sibling's response aren't new spending.
         append(&subs.join("agent-c.jsonl"), &reply("m1", 100, 7));
         append(&subs.join("agent-c.jsonl"), &reply("s1", 1_000, 20));
-        let got = scan(&file).unwrap();
+        let got = scan(LogFormat::Claude, &file).unwrap();
         assert_eq!(
             got.main,
             Usage {
@@ -390,16 +484,20 @@ mod tests {
     fn later_scans_pick_up_only_whole_new_lines() {
         let (_dir, file, subs) = session();
         append(&file, &reply("m1", 100, 5));
-        let first = scan(&file).unwrap();
-        assert_eq!(scan(&file).unwrap(), first, "nothing new");
+        let first = scan(LogFormat::Claude, &file).unwrap();
+        assert_eq!(
+            scan(LogFormat::Claude, &file).unwrap(),
+            first,
+            "nothing new"
+        );
         // Half a line waits for its other half.
         let sub = subs.join("agent-a.jsonl");
         let line = reply("s1", 1_000, 20);
         let (a, b) = line.split_at(line.len() / 2);
         append(&sub, a);
-        assert_eq!(scan(&file).unwrap(), first);
+        assert_eq!(scan(LogFormat::Claude, &file).unwrap(), first);
         append(&sub, b);
-        let got = scan(&file).unwrap();
+        let got = scan(LogFormat::Claude, &file).unwrap();
         assert_eq!(got.main, first.main);
         assert_eq!(got.subagents.total(), 1_031);
     }
@@ -410,9 +508,9 @@ mod tests {
         append(&file, &reply("m1", 100, 5));
         append(&file, &reply("m2", 100, 5));
         append(&subs.join("agent-a.jsonl"), &reply("s1", 1_000, 20));
-        scan(&file).unwrap();
+        scan(LogFormat::Claude, &file).unwrap();
         std::fs::write(&file, reply("m3", 7, 5)).unwrap();
-        let got = scan(&file).unwrap();
+        let got = scan(LogFormat::Claude, &file).unwrap();
         assert_eq!(got.main.cache_read, 7);
         assert_eq!(got.subagents.total(), 1_031);
     }
@@ -445,7 +543,7 @@ mod tests {
         };
         call("x", None, Some("a1"), 5_000);
         call("y", Some("x-came"), None, 300);
-        let got = scan(&file).unwrap();
+        let got = scan(LogFormat::Claude, &file).unwrap();
         assert_eq!(got.main.cache_read, 400);
         assert_eq!(got.subagents.cache_read, 5_000);
     }
@@ -466,6 +564,83 @@ mod tests {
     #[test]
     fn a_missing_session_is_an_error() {
         let (_dir, file, _) = session();
-        assert!(scan(&file).is_err());
+        assert!(scan(LogFormat::Claude, &file).is_err());
+    }
+
+    fn codex_line(kind: &str, payload: serde_json::Value) -> String {
+        format!(
+            "{}\n",
+            serde_json::json!({"type": kind, "payload": payload})
+        )
+    }
+
+    /// `usage` is input, cached, cache write and output, as Codex counts them.
+    fn codex_record(thread: &str, id: &str, usage: [u64; 4]) -> String {
+        let [input, cached, write, output] = usage;
+        codex_line(
+            "token_usage_record",
+            serde_json::json!({"thread_id": thread, "response_id": id, "usage": {
+                "input_tokens": input,
+                "cached_input_tokens": cached,
+                "cache_write_input_tokens": write,
+                "output_tokens": output,
+                "reasoning_output_tokens": output / 2,
+                "total_tokens": input + output,
+            }}),
+        )
+    }
+
+    fn codex_meta(id: &str) -> String {
+        codex_line("session_meta", serde_json::json!({"id": id}))
+    }
+
+    #[test]
+    fn codex_kinds_add_up_to_its_own_total() {
+        let (_dir, file, _) = session();
+        append(&file, &codex_meta("t"));
+        append(&file, &codex_record("t", "r1", [100, 40, 60, 10]));
+        append(&file, &codex_record("t", "r2", [18_071, 12_416, 0, 149]));
+        let got = scan(LogFormat::Codex, &file).unwrap();
+        assert_eq!(
+            got.main,
+            Usage {
+                input: 5_655,
+                cache_write: 60,
+                cache_read: 12_456,
+                output: 159
+            }
+        );
+        assert_eq!(got.main.total(), 110 + 18_220);
+        assert_eq!(got.subagents, Usage::default());
+        // Later responses add on.
+        append(&file, &codex_record("t", "r3", [5, 0, 0, 1]));
+        let got = scan(LogFormat::Codex, &file).unwrap();
+        assert_eq!(got.main.total(), 110 + 18_220 + 6);
+    }
+
+    /// Codex sets its running total to the window's size on overflow.
+    #[test]
+    fn codex_running_total_is_not_used() {
+        let (_dir, file, _) = session();
+        append(&file, &codex_meta("t"));
+        append(&file, &codex_record("t", "r1", [900, 0, 0, 100]));
+        let info = serde_json::json!({"total_token_usage": {"total_tokens": 200}});
+        for info in [info, Value::Null] {
+            let count = serde_json::json!({"type": "token_count", "info": info});
+            append(&file, &codex_line("event_msg", count));
+        }
+        let got = scan(LogFormat::Codex, &file).unwrap();
+        assert_eq!(got.main.total(), 1_000);
+    }
+
+    #[test]
+    fn a_codex_fork_leaves_out_what_its_parent_spent() {
+        let (_dir, file, _) = session();
+        append(&file, &codex_meta("child"));
+        append(&file, &codex_meta("parent"));
+        append(&file, &codex_record("parent", "r1", [900, 0, 0, 100]));
+        append(&file, &codex_record("child", "r2", [20, 0, 0, 1]));
+        let got = scan(LogFormat::Codex, &file).unwrap();
+        assert_eq!(got.main.total(), 21);
     }
 }

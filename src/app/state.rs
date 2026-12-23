@@ -825,8 +825,8 @@ pub struct App {
         crate::data::store::WorkspaceId,
         Vec<crate::activity::subagents::Subagent>,
     >,
-    /// Tokens spent by each tracked Claude session, subagents included, by
-    /// transcript path. See [`App::usage_of`].
+    /// Tokens spent by each tracked Claude session, subagents included, and
+    /// each Codex session, by transcript path. See [`App::usage_of`].
     pub session_usage:
         std::collections::HashMap<std::path::PathBuf, crate::activity::token_usage::SessionUsage>,
     /// Last agent-pushed status per workspace, loaded from the store in

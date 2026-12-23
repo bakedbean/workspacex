@@ -7,7 +7,7 @@
 use crate::activity::events::WorkspaceEvents;
 use crate::activity::proc::ProcInfo;
 use crate::activity::subagents::Subagent;
-use crate::activity::token_usage::SessionUsage;
+use crate::activity::token_usage::{self, LogFormat, SessionUsage};
 use crate::config::detail_bar_config::DetailBarConfig;
 use crate::data::agents::AgentInstance;
 use crate::data::store::{
@@ -234,10 +234,16 @@ pub async fn refresh(facts: Facts, data: Option<DetailData>) -> DetailData {
     tail_events(&mut d).await;
     let now_ms = crate::util::time::now_ms();
     if let Some(file) = d.events.as_ref().and_then(|e| e.file_path.clone()) {
+        let format = d
+            .facts
+            .roster
+            .iter()
+            .find(|a| a.is_primary)
+            .and_then(|a| LogFormat::of(a.agent));
         let scan = tokio::task::spawn_blocking(move || {
             (
                 crate::activity::subagents::scan(&file, crate::util::time::now_ms()),
-                crate::activity::token_usage::scan(&file),
+                format.map(|f| token_usage::scan(f, &file)),
             )
         })
         .await;
@@ -245,7 +251,7 @@ pub async fn refresh(facts: Facts, data: Option<DetailData>) -> DetailData {
             if let Ok(subs) = subs {
                 d.subagents = subs;
             }
-            if let Ok(usage) = usage {
+            if let Some(Ok(usage)) = usage {
                 d.usage = Some(usage);
             }
         }

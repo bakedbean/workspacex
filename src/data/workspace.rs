@@ -138,7 +138,7 @@ pub async fn validate_name_with_prefix(repo_path: &Path, prefix: &str, name: &st
 }
 
 /// Map a setup run's outcome to the persisted setup status.
-fn setup_status_for(result: &SetupResult) -> SetupStatus {
+pub(crate) fn setup_status_for(result: &SetupResult) -> SetupStatus {
     match result {
         SetupResult::Ok => SetupStatus::Ok,
         SetupResult::Skipped => SetupStatus::Skipped,
@@ -296,7 +296,7 @@ pub async fn create<F: FnMut(SetupLine) + Send>(
 /// Both creation paths go through here: a setup failure is equally opaque
 /// whichever one produced it, so neither may skip the log.
 #[allow(clippy::too_many_arguments)]
-async fn run_setup_logged<F: FnMut(SetupLine) + Send>(
+pub(crate) async fn run_setup_logged<F: FnMut(SetupLine) + Send>(
     script: Option<&str>,
     repo_root: &Path,
     worktree: &Path,

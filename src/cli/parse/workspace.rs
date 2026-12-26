@@ -375,6 +375,36 @@ pub(in crate::cli) fn parse_workspace(it: &mut Args) -> Result<CliAction> {
                 _ => Err(usage()),
             }
         }
+        Some("pickup") => {
+            let usage = || Error::Usage {
+                group: None,
+                msg: "workspace pickup <repo> <name> [--host <name>] [--take-over <epoch>] \
+                      [--replace-edits]"
+                    .into(),
+            };
+            let (mut names, mut host, mut take_over) = (Vec::new(), None, None);
+            let mut replace_edits = false;
+            while let Some(arg) = it.next() {
+                match arg.as_str() {
+                    "--host" => host = Some(it.next().ok_or_else(usage)?),
+                    "--take-over" => {
+                        let epoch = it.next().and_then(|e| e.parse().ok());
+                        take_over = Some(epoch.ok_or_else(usage)?);
+                    }
+                    "--replace-edits" => replace_edits = true,
+                    a if a.starts_with("--") => return Err(usage()),
+                    _ => names.push(arg),
+                }
+            }
+            let [repo, name] = names.try_into().map_err(|_| usage())?;
+            Ok(CliAction::WorkspacePickup {
+                repo,
+                name,
+                host,
+                take_over,
+                replace_edits,
+            })
+        }
         Some(sub @ ("share" | "unshare")) => {
             let shared = sub == "share";
             let usage = if shared {

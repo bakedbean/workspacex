@@ -189,6 +189,15 @@ pub enum CliAction {
         name: String,
         on: bool,
     },
+    WorkspacePickup {
+        repo: String,
+        name: String,
+        /// The shared host to look on; anywhere when `None`.
+        host: Option<String>,
+        /// Continue from the last sync, made at this epoch.
+        take_over: Option<i64>,
+        replace_edits: bool,
+    },
     WorkspaceSyncList {
         json: bool,
     },

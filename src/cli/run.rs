@@ -823,6 +823,45 @@ pub async fn run_cli(action: CliAction, dirs: &Dirs) -> Result<()> {
             };
             println!("{report}");
         }
+        CliAction::WorkspacePickup {
+            repo,
+            name,
+            host,
+            take_over,
+            replace_edits,
+        } => {
+            let r = lookup_repo(&store, &repo)?;
+            let opts = crate::sync::pickup::Options {
+                host,
+                take_over,
+                replace_edits,
+                ..Default::default()
+            };
+            // The first Ctrl-C lets it withdraw its request; that ends it in
+            // a moment, or else this does.
+            let cancel = opts.cancel.clone();
+            tokio::spawn(async move {
+                if tokio::signal::ctrl_c().await.is_ok() {
+                    cancel.cancel();
+                    tokio::select! {
+                        _ = tokio::signal::ctrl_c() => {}
+                        _ = tokio::time::sleep(std::time::Duration::from_secs(5)) => {}
+                    }
+                    std::process::exit(130);
+                }
+            });
+            let say = |line: &str| eprintln!("{line}");
+            let done = crate::sync::pickup::pickup(&store, dirs, &r, &name, &opts, &say).await?;
+            println!(
+                "picked up {}/{} at {}",
+                r.name,
+                done.workspace.name,
+                done.workspace.worktree_path.display()
+            );
+            for note in done.notes {
+                println!("note: {note}");
+            }
+        }
         CliAction::WorkspaceSyncList { json } => {
             let list = crate::commands::sync::list(&store).await?;
             if json {

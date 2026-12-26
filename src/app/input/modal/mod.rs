@@ -22,6 +22,7 @@ pub(super) mod panels;
 pub(super) mod pickers;
 pub(super) mod prompt_tag;
 pub(super) mod remote;
+mod sync;
 pub(super) mod workspace;
 
 use super::*;
@@ -94,6 +95,7 @@ pub(in crate::app::input) async fn handle_key_modal(
             workspace_id,
             name: _,
         } => workspace::confirm_archive(app, shared, k, workspace_id).await?,
+        Modal::Sync(prompt) => sync::sync(app, shared, k, *prompt).await?,
         Modal::ConfirmQuit { .. } => workspace::confirm_quit(app, shared, k).await?,
         Modal::ConfirmShare { workspace_id, .. } => {
             workspace::confirm_share(app, shared, k, workspace_id).await?

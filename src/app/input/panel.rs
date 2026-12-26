@@ -300,6 +300,9 @@ fn claims(modal: &Modal, c: char) -> bool {
 /// Cards for work in flight. They keep every key, so a summon key cannot
 /// pull the progress out from under the work that reports to it.
 fn in_flight(modal: &Modal) -> bool {
+    if let Modal::Sync(prompt) = modal {
+        return prompt.is_busy();
+    }
     matches!(
         modal,
         Modal::RemoteListLoading { .. }

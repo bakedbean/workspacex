@@ -176,7 +176,7 @@ pub(super) async fn updates_panel(
             // we'd wipe the new modal.
             if !matches!(
                 app.modal,
-                Some(Modal::AgentMissing { .. } | Modal::Error { .. })
+                Some(Modal::AgentMissing { .. } | Modal::Error { .. } | Modal::Sync(_))
             ) {
                 app.modal = None;
             }
@@ -253,7 +253,7 @@ pub(super) async fn updates_panel(
             // we'd wipe the new modal.
             if !matches!(
                 app.modal,
-                Some(Modal::AgentMissing { .. } | Modal::Error { .. })
+                Some(Modal::AgentMissing { .. } | Modal::Error { .. } | Modal::Sync(_))
             ) {
                 app.modal = None;
             }

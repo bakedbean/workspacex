@@ -21,6 +21,7 @@ use crate::pty::session::AgentKind;
 use crate::ui::dashboard::column_content::{ColumnBody, ColumnEmphasis, RecapSegment, RowColumn};
 use crate::ui::dashboard::spinner;
 use crate::ui::dashboard::status::Status;
+use crate::ui::dashboard::synced::SyncBadge;
 use crate::ui::text::{display_width, fit_tags, truncate, truncate_pad, truncate_words};
 use crate::ui::theme::Theme;
 use ratatui::style::{Color, Modifier, Style};
@@ -36,8 +37,8 @@ const PROCS_WIDTH: usize = 6;
 pub const DIFF_WIDTH: usize = 12;
 const AGE_WIDTH: usize = 10;
 pub(crate) const GUTTER_WIDTH: usize = 1;
-const ELBOW_WIDTH: usize = 3;
-const GLYPH_WIDTH: usize = 2;
+pub(crate) const ELBOW_WIDTH: usize = 3;
+pub(crate) const GLYPH_WIDTH: usize = 2;
 pub const DEFAULT_AGENT_WIDTH: usize = 1;
 /// Cap on the agent strip. Five live agents is one keystroke away — the
 /// agents panel's `a` key adds all four kinds at once — so the strip must
@@ -197,6 +198,9 @@ pub struct RowInputs {
     /// `badge`: that one tracks the workspace's own lifecycle, this one the
     /// mail queue, and both can be showing at once.
     pub undelivered_mail: bool,
+    /// Where a synced workspace stands. Drawn at the end of the message
+    /// column, or in place of the age when that column has no room.
+    pub sync: Option<SyncBadge>,
     /// Workspace is tmux-backed ("shared"): its agent sessions live in a
     /// tmux server and survive wsx quitting. Renders a badge before the
     /// branch glyph.
@@ -548,6 +552,21 @@ pub fn render(
     let message_width = total_width
         .saturating_sub(left_consumed + right_consumed)
         .max(1);
+    // It takes up to half of the message column, a space on its left
+    // included. Where that is too little to tell anything, it goes in place
+    // of the age.
+    let sync_room = message_width / 2;
+    let sync_inline = sync_room > AGE_WIDTH;
+    let sync = inputs.sync.as_ref().map(|b| {
+        let room = if sync_inline { sync_room } else { AGE_WIDTH };
+        (truncate(&b.text(), room - 1), b.style(theme))
+    });
+    let sync_width = sync.as_ref().map_or(0, |(t, _)| display_width(t) + 1);
+    let message_width = if sync_inline {
+        message_width - sync_width
+    } else {
+        message_width
+    };
     if let Some(col) = inputs.column.as_ref() {
         let prefix = if col.reported { "▸ " } else { "└ " };
         let body_width = message_width.saturating_sub(prefix.chars().count());
@@ -598,6 +617,16 @@ pub fn render(
     } else {
         let body = truncate_pad("—", message_width);
         spans.push(Span::styled(body, theme.row_dim_style()));
+    }
+
+    if let Some((text, style)) = sync {
+        if sync_inline {
+            spans.push(Span::raw(" "));
+            spans.push(Span::styled(text, style));
+        } else {
+            spans.push(Span::styled(left_pad(&text, AGE_WIDTH), style));
+            return Line::from(spans);
+        }
     }
 
     // 9: ago, right-aligned
@@ -927,6 +956,7 @@ mod tests {
             yolo: false,
             badge: None,
             undelivered_mail: false,
+            sync: None,
             shared: false,
             shared_active: false,
             has_multi_pane_layout: false,

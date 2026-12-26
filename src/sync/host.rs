@@ -18,10 +18,10 @@
 
 use crate::commands::shared_hosts::remote_arg;
 use crate::config::Dirs;
-use crate::data::store::{Store, WorkspaceId, now_ms};
+use crate::data::store::{ReportedState, Store, WorkspaceId, now_ms};
 use crate::data::sync::{
-    ClaimOutcome, CommitOutcome, HostedSync, Machine, NewSync, PickupRequest, WorkspaceSync,
-    is_uuid, new_uuid,
+    ClaimOutcome, CommitOutcome, HostedSync, Machine, NewSync, PickupRequest, Presence,
+    WorkspaceSync, is_uuid, new_uuid,
 };
 use crate::error::{Error, Result};
 use crate::git::snapshot::{Snapshot, plumbing};
@@ -32,7 +32,7 @@ use std::os::unix::fs::OpenOptionsExt;
 use std::path::{Path, PathBuf};
 
 /// Bump when two versions of wsx could misunderstand each other's verbs.
-pub const PROTOCOL: u32 = 1;
+pub const PROTOCOL: u32 = 2;
 
 /// How long an unfinished sync's leftovers are kept: long enough that its
 /// sender can't still be at work.
@@ -55,8 +55,12 @@ pub enum Verb {
     },
     /// Withdraw that request.
     Cancel { uuid: String, machine: String },
-    /// One hosted workspace, for its active machine to see requests.
-    Poll { uuid: String },
+    /// One hosted workspace. A dashboard on its active machine asks this to
+    /// see requests, and says so with `from`.
+    Poll {
+        uuid: String,
+        from: Option<Presence>,
+    },
     /// Become the active machine.
     Claim {
         uuid: String,
@@ -119,7 +123,16 @@ impl Verb {
                 remote_arg(uuid)?,
                 remote_arg(machine)?
             ),
-            Verb::Poll { uuid } => format!("poll {}", remote_arg(uuid)?),
+            Verb::Poll { uuid, from } => {
+                let mut line = format!("poll {}", remote_arg(uuid)?);
+                if let Some(p) = from {
+                    line.push_str(&format!(" --machine {}", remote_arg(&p.machine)?));
+                    if let Some(agent) = p.agent {
+                        line.push_str(&format!(" --agent {}", agent.as_str()));
+                    }
+                }
+                line
+            }
             Verb::Claim {
                 uuid,
                 by: m,
@@ -160,6 +173,35 @@ pub struct Hosted {
     /// Epoch ms. A copy of it on another machine is of no more use.
     #[serde(default)]
     pub archived_at: Option<i64>,
+    /// `None` when no dashboard on the active machine was ever heard from.
+    #[serde(default)]
+    pub seen: Option<Heard>,
+}
+
+/// `data::sync::Seen` as other machines get it: an age, since their clocks
+/// may differ from the host's.
+#[derive(Debug, Clone, PartialEq, Eq, Serialize, Deserialize)]
+pub struct Heard {
+    pub ago_ms: i64,
+    /// `ReportedState::as_str`.
+    pub agent: Option<String>,
+}
+
+/// A dashboard asks every ten seconds, but not while it is sending.
+const HEARD_FROM_MS: i64 = 45_000;
+
+impl Hosted {
+    /// What the active machine's agents are doing, if a dashboard there was
+    /// just heard from: `Some(None)` when they reported nothing.
+    pub fn agent_now(&self) -> Option<Option<ReportedState>> {
+        let seen = self.seen.as_ref().filter(|s| s.ago_ms < HEARD_FROM_MS)?;
+        Some(seen.agent.as_deref().and_then(ReportedState::from_stored))
+    }
+
+    /// Whether an agent is known to be in the middle of its turn.
+    pub fn mid_turn(&self) -> bool {
+        self.agent_now() == Some(Some(ReportedState::Working))
+    }
 }
 
 impl From<HostedSync> for Hosted {
@@ -177,6 +219,10 @@ impl From<HostedSync> for Hosted {
             synced_at,
             request: h.request,
             archived_at: h.archived_at,
+            seen: h.seen.map(|s| Heard {
+                ago_ms: (now_ms() - s.at).max(0),
+                agent: s.agent.map(|a| a.as_str().to_string()),
+            }),
         }
     }
 }
@@ -264,7 +310,13 @@ pub async fn run(
             store.cancel_pickup(&uuid, &machine)?;
             serde_json::to_string(&poll(store, &uuid)?)?
         }
-        Verb::Poll { uuid } => serde_json::to_string(&poll(store, &uuid)?)?,
+        Verb::Poll { uuid, from } => {
+            if let Some(p) = &from {
+                check_ids(&[&uuid, &p.machine])?;
+                store.saw_active(&uuid, p)?;
+            }
+            serde_json::to_string(&poll(store, &uuid)?)?
+        }
         Verb::Claim {
             uuid,
             by,
@@ -1061,7 +1113,7 @@ mod tests {
             by: m(B),
             wait_for_turn: true,
         };
-        let row: Hosted = serde_json::from_str(&run(1, request).await.unwrap()).unwrap();
+        let row: Hosted = serde_json::from_str(&run(PROTOCOL, request).await.unwrap()).unwrap();
         assert_eq!(
             row.request,
             Some(PickupRequest {
@@ -1073,8 +1125,8 @@ mod tests {
             uuid: ID.into(),
             machine: B.into(),
         };
-        run(1, cancel).await.unwrap();
-        let got: Info = serde_json::from_str(&run(1, Verb::Info).await.unwrap()).unwrap();
+        run(PROTOCOL, cancel).await.unwrap();
+        let got: Info = serde_json::from_str(&run(PROTOCOL, Verb::Info).await.unwrap()).unwrap();
         assert_eq!(got.workspaces, [poll(&fx.store, ID).unwrap()]);
         assert_eq!(got.workspaces[0].request, None);
         let e = run(0, Verb::Info).await.unwrap_err().to_string();

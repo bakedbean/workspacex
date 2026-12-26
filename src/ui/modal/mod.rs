@@ -21,6 +21,7 @@ mod recap_panel;
 mod remote_workspace_list;
 mod repo_settings;
 mod setup_log;
+pub mod sync_prompt;
 mod textarea;
 mod updates_panel;
 mod usage_picker;
@@ -75,6 +76,8 @@ pub enum Modal {
         /// Mirrors `RenameWorkspace`'s `notice` field.
         notice: Option<String>,
     },
+    /// Picking up a synced workspace, or turning sync on or off.
+    Sync(Box<sync_prompt::SyncPrompt>),
     ConfirmArchive {
         workspace_id: crate::data::store::WorkspaceId,
         name: String,
@@ -418,6 +421,15 @@ pub fn render(f: &mut Frame, area: Rect, modal: &Modal, tick: u32, theme: &Theme
                 ],
             )
         }
+        Modal::Sync(prompt) => {
+            let (title, text, hints) = prompt.view(spinner);
+            let width = usize::from(area.width).saturating_sub(4).max(1);
+            let lines = text.lines().flat_map(|l| match l {
+                "" => vec![String::new()],
+                l => crate::ui::detail_modules::session_summary::wrap_lines(l, width),
+            });
+            (title, lines.collect::<Vec<_>>().join("\n").into(), hints)
+        }
         Modal::ConfirmArchive { name, .. } => (
             "archive workspace",
             format!("archive '{name}'?").into(),
@@ -530,6 +542,7 @@ pub fn render(f: &mut Frame, area: Rect, modal: &Modal, tick: u32, theme: &Theme
                     ("l", "setup log"),
                     ("x", "cancel setup"),
                     ("#", "tags"),
+                    ("Y", "sync"),
                 ],
                 area.width,
                 theme,

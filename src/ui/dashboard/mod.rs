@@ -15,6 +15,7 @@ pub mod sort;
 pub mod sparkline;
 pub mod spinner;
 pub mod status;
+pub mod synced;
 pub mod tall;
 
 use crate::app::SelectionTarget;
@@ -30,6 +31,7 @@ use crate::ui::dashboard::sort::{
     BLOCKED_PIN_MAX_AGE_DEFAULT_SECS, SortMode, StatusCounts, default_fold, order_workspaces,
 };
 use crate::ui::dashboard::status::Status;
+use crate::ui::dashboard::synced::ElsewhereItem;
 use crate::ui::theme::Theme;
 use ratatui::layout::{Constraint, Direction, Layout, Rect};
 use ratatui::prelude::*;
@@ -66,6 +68,10 @@ pub struct DashboardInputs<'a> {
     /// Repos left out of `repos` because `u` hides those with no
     /// workspaces; 0 when nothing was hidden.
     pub hidden_repos: usize,
+    /// Synced workspaces with no copy on this machine.
+    pub elsewhere: Vec<ElsewhereItem>,
+    /// Names the hosts whose synced workspaces could not be listed.
+    pub sync_notice: Option<String>,
 }
 
 #[derive(Debug)]
@@ -561,6 +567,14 @@ pub fn render_without_footer(
         );
     }
 
+    if let Some(text) = &inputs.sync_notice {
+        let text = crate::ui::text::truncate(text, chunks[2].width as usize);
+        f.render_widget(
+            Paragraph::new(Line::from(Span::styled(text, theme.warn_style()))),
+            chunks[2],
+        );
+    }
+
     if let Some(repo) = focused_repo(inputs, state) {
         let glyphs = tall::AgentGlyphs::from_specs(specs);
         let mut targets = render_focus(
@@ -851,6 +865,8 @@ enum FocusEntry<'w, 'a> {
         folded: bool,
     },
     Workspace(&'w WorkspaceItem<'a>),
+    /// A synced workspace with no copy here.
+    Elsewhere(&'w ElsewhereItem),
     /// A hide rule's summary row, with its rows ordered for display.
     Group(HiddenGroupView),
 }
@@ -896,6 +912,8 @@ fn focus_entries<'w, 'a>(
             out.extend(rows.into_iter().map(FocusEntry::Workspace));
         }
     }
+    let elsewhere = elsewhere_of(inputs, repo, RowFilter::of(state));
+    out.extend(elsewhere.map(FocusEntry::Elsewhere));
     let by_id: HashMap<crate::data::store::WorkspaceId, &'w WorkspaceItem<'a>> = inputs
         .workspaces
         .iter()
@@ -926,6 +944,7 @@ impl FocusEntry<'_, '_> {
                 section: *section,
             }),
             FocusEntry::Workspace(w) => Some(SelectionTarget::Workspace(w.workspace_id)),
+            FocusEntry::Elsewhere(e) => Some(elsewhere_target(e)),
             FocusEntry::Group(g) => Some(SelectionTarget::HiddenGroup {
                 repo,
                 rule: g.rule.clone(),
@@ -1040,7 +1059,7 @@ fn render_focus(
                 row.selected = selection == Some(SelectionTarget::Workspace(w.workspace_id));
                 Some(row)
             }
-            FocusEntry::Group(_) | FocusEntry::Section { .. } => None,
+            FocusEntry::Group(_) | FocusEntry::Elsewhere(_) | FocusEntry::Section { .. } => None,
         })
         .collect();
     let widths = inputs
@@ -1068,6 +1087,13 @@ fn render_focus(
                 rows_area.width as usize,
                 theme,
             )),
+            (FocusEntry::Elsewhere(e), _) => {
+                let here = selection == Some(elsewhere_target(e));
+                let width = rows_area.width as usize;
+                tall::TallEntry::Group(vec![synced::elsewhere_line(
+                    e, None, widths, here, width, theme,
+                )])
+            }
             (FocusEntry::Group(g), _) => {
                 let mut lines = vec![hidden::hidden_group_line(g, None, inputs.nerd_fonts, theme)];
                 if g.expanded {
@@ -1100,7 +1126,7 @@ fn render_focus(
         match &entries[i] {
             FocusEntry::Group(g) => focus_groups.push(((repo.id, g.rule.clone()), rect)),
             FocusEntry::Section { section, .. } => focus_sections.push(((repo.id, *section), rect)),
-            FocusEntry::Workspace(_) => {}
+            FocusEntry::Workspace(_) | FocusEntry::Elsewhere(_) => {}
         }
     }
     ListClickTargets {
@@ -1255,7 +1281,7 @@ pub fn focus_section_starts(inputs: &DashboardInputs<'_>, state: &DashboardState
                 starts.push(seen);
                 seen += 1;
             }
-            FocusEntry::Group(_) if !in_tail => {
+            FocusEntry::Elsewhere(_) | FocusEntry::Group(_) if !in_tail => {
                 in_tail = true;
                 starts.push(seen);
                 seen += 1;
@@ -1329,9 +1355,13 @@ pub fn visible_targets(
                     .find(|r| r.id == repo_id)
                     .map(|r| hidden_groups(r, &inputs.workspaces, filter))
                     .unwrap_or_default();
+                let repo = inputs.repos.iter().find(|r| r.id == repo_id);
+                let elsewhere: Vec<&ElsewhereItem> = repo
+                    .map(|r| elsewhere_of(inputs, r, filter).collect())
+                    .unwrap_or_default();
                 let expanded = match state.folded.get(&(repo_id.0 as u64)).copied() {
                     Some(explicit) => !explicit,
-                    None => default_expanded(s.counts, !groups.is_empty()),
+                    None => default_expanded(s.counts, !groups.is_empty() || !elsewhere.is_empty()),
                 };
                 if expanded {
                     out.extend(
@@ -1339,6 +1369,7 @@ pub fn visible_targets(
                             .iter()
                             .map(|w| SelectionTarget::Workspace(*w)),
                     );
+                    out.extend(elsewhere.into_iter().map(elsewhere_target));
                     for (rule, rows) in &groups {
                         push_group_targets(&mut out, repo_id, rule, rows, state);
                     }
@@ -1369,6 +1400,8 @@ pub fn visible_targets(
                         .map(|w| SelectionTarget::Workspace(*w)),
                 );
             }
+            let elsewhere = all_elsewhere(inputs, filter);
+            out.extend(elsewhere.into_iter().map(|(_, e)| elsewhere_target(e)));
             for (r, rule, rows) in all_hidden_groups(inputs, filter) {
                 push_group_targets(&mut out, r.id, &rule, &rows, state);
             }
@@ -1398,7 +1431,8 @@ fn quiet_repo_names(
         let all_idle = filter.status.is_none()
             && !repo_rows.is_empty()
             && repo_rows.iter().all(|w| matches!(w.status, Status::Idle));
-        let has_hidden = !hidden_groups(r, &inputs.workspaces, filter).is_empty();
+        let has_hidden = !hidden_groups(r, &inputs.workspaces, filter).is_empty()
+            || elsewhere_of(inputs, r, filter).next().is_some();
         let include_empty = count == 0 && !has_hidden && filter.keeps_empty_repo(&r.name);
         if include_empty || all_idle {
             quiet_names.insert(r.name.clone());
@@ -1645,6 +1679,40 @@ fn all_hidden_groups<'w, 'a>(
         .collect()
 }
 
+/// `repo`'s synced workspaces with no copy here that pass `filter`. They have
+/// no status, so a status filter leaves none.
+fn elsewhere_of<'w, 'f>(
+    inputs: &'w DashboardInputs<'_>,
+    repo: &'f Repo,
+    filter: RowFilter<'f>,
+) -> impl Iterator<Item = &'w ElsewhereItem> + use<'w, 'f> {
+    inputs.elsewhere.iter().filter(move |e| {
+        e.repo == repo.id
+            && filter.status.is_none()
+            && filter.text.is_none_or(|f| e.matches(&repo.name, f))
+    })
+}
+
+/// Every repo's, in the order of `all_hidden_groups`.
+fn all_elsewhere<'w>(
+    inputs: &'w DashboardInputs<'_>,
+    filter: RowFilter<'w>,
+) -> Vec<(&'w Repo, &'w ElsewhereItem)> {
+    let mut repos: Vec<&Repo> = inputs.repos.to_vec();
+    repos.sort_by_key(|r| (r.sort_order, r.id.0));
+    repos
+        .into_iter()
+        .flat_map(|r| elsewhere_of(inputs, r, filter).map(move |e| (r, e)))
+        .collect()
+}
+
+fn elsewhere_target(e: &ElsewhereItem) -> SelectionTarget {
+    SelectionTarget::Elsewhere {
+        repo: e.repo,
+        uuid: e.uuid.clone(),
+    }
+}
+
 /// Default fold: a repo with no rows at all starts folded; one whose rows
 /// are all hidden stays open so its summary rows show.
 fn default_expanded(counts: StatusCounts, has_hidden: bool) -> bool {
@@ -1763,11 +1831,12 @@ fn render_by_repo<'a>(
                 .into_iter()
                 .map(|(rule, rows)| hidden_group_view(r.id, rule, &rows, state))
                 .collect();
+            let elsewhere: Vec<ElsewhereItem> = elsewhere_of(inputs, r, filter).cloned().collect();
             let counts = StatusCounts::from_iter(workspaces.iter().map(|w| w.status));
             let repo_id_u64 = r.id.0 as u64;
             let expanded = match state.folded.get(&repo_id_u64).copied() {
                 Some(explicit) => !explicit,
-                None => default_expanded(counts, !hidden.is_empty()),
+                None => default_expanded(counts, !hidden.is_empty() || !elsewhere.is_empty()),
             };
             RepoView {
                 id: repo_id_u64,
@@ -1778,6 +1847,7 @@ fn render_by_repo<'a>(
                 sort_order: r.sort_order,
                 workspaces,
                 hidden,
+                elsewhere,
                 nerd_fonts: inputs.nerd_fonts,
             }
         })
@@ -1828,6 +1898,12 @@ fn render_by_repo<'a>(
             }
             flat_idx += 1;
         }
+        for e in &view.elsewhere {
+            if selection.as_ref() == Some(&elsewhere_target(e)) {
+                selected_idx = Some(flat_idx);
+            }
+            flat_idx += 1;
+        }
         let groups = view.hidden.len();
         for (i, g) in view.hidden.iter_mut().enumerate() {
             if selection
@@ -1862,7 +1938,7 @@ fn render_by_repo<'a>(
     }
     state.list_state.select(selected_idx);
 
-    let list = by_repo::render_list(&views, widths, tick, width, theme);
+    let list = by_repo::render_list(&views, selected_idx, widths, tick, width, theme);
     (list.items, chip_spans, list.names)
 }
 
@@ -1900,7 +1976,8 @@ fn render_by_attention<'a>(
         // Empty repos only show in QUIET REPOS when no filter is active
         // OR when the text filter matches the repo name itself. A status
         // filter keeps its matching idle rows as rows, not a quiet repo.
-        let has_hidden = !hidden_groups(r, &inputs.workspaces, filter).is_empty();
+        let has_hidden = !hidden_groups(r, &inputs.workspaces, filter).is_empty()
+            || elsewhere_of(inputs, r, filter).next().is_some();
         let include_empty = count == 0 && !has_hidden && filter.keeps_empty_repo(&r.name);
         if include_empty || all_idle {
             quiet.push(QuietRepo {
@@ -1926,6 +2003,10 @@ fn render_by_attention<'a>(
     // per-section ordering rules (priority-then-recency for NEEDS,
     // recency-only for WORKING / RECENT / IDLE).
     let mut data = by_attention::partition(rows, quiet);
+    data.elsewhere = all_elsewhere(inputs, filter)
+        .into_iter()
+        .map(|(r, e)| (r.name.clone(), e.clone()))
+        .collect();
     data.hidden = all_hidden_groups(inputs, filter)
         .into_iter()
         .map(|(r, rule, rows)| {
@@ -1988,6 +2069,15 @@ fn render_by_attention<'a>(
             }
         }
     }
+    if !data.elsewhere.is_empty() {
+        flat_idx += 1; // Section header
+        for (_, e) in &data.elsewhere {
+            if selection.as_ref() == Some(&elsewhere_target(e)) {
+                selected_idx = Some(flat_idx);
+            }
+            flat_idx += 1;
+        }
+    }
     if !data.hidden.is_empty() {
         flat_idx += 1; // HIDDEN header
         for (_, repo_id, g) in &mut data.hidden {
@@ -2019,7 +2109,7 @@ fn render_by_attention<'a>(
     state.list_state.select(selected_idx);
 
     (
-        by_attention::render_list(&data, widths, tick, width, theme),
+        by_attention::render_list(&data, selected_idx, widths, tick, width, theme),
         chip_spans,
     )
 }

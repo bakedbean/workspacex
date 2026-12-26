@@ -77,6 +77,7 @@ fn build_inputs<'a>(
                     yolo: false,
                     badge: None,
                     undelivered_mail: false,
+                    sync: None,
                     shared: false,
                     shared_active: false,
                     lifecycle: None,
@@ -121,6 +122,8 @@ fn render_to_strings_with(
         fleet: crate::ui::bar::fleet::empty(),
         panel: None,
         hidden_repos: 0,
+        elsewhere: Vec::new(),
+        sync_notice: None,
     };
     let mut state = DashboardState {
         group_mode: group,
@@ -171,6 +174,8 @@ fn assert_pr_rects_match_buffer(group: GroupMode, height: u16, select_last: bool
         fleet: crate::ui::bar::fleet::empty(),
         panel: None,
         hidden_repos: 0,
+        elsewhere: Vec::new(),
+        sync_notice: None,
     };
     let mut state = DashboardState {
         group_mode: group,
@@ -290,6 +295,8 @@ fn footer_row_paints_chip_bg_but_no_bar_bg() {
         fleet: crate::ui::bar::fleet::empty(),
         panel: None,
         hidden_repos: 0,
+        elsewhere: Vec::new(),
+        sync_notice: None,
     };
     let mut state = DashboardState::default();
     let theme = Theme::wsx();
@@ -355,6 +362,8 @@ fn render_sets_list_state_to_selected_workspace_index() {
         fleet: crate::ui::bar::fleet::empty(),
         panel: None,
         hidden_repos: 0,
+        elsewhere: Vec::new(),
+        sync_notice: None,
     };
     let mut state = DashboardState {
         group_mode: GroupMode::Repo,
@@ -403,6 +412,8 @@ fn selected_workspace_row_renders_with_thicker_gutter() {
         fleet: crate::ui::bar::fleet::empty(),
         panel: None,
         hidden_repos: 0,
+        elsewhere: Vec::new(),
+        sync_notice: None,
     };
     let mut state = DashboardState {
         group_mode: GroupMode::Repo,
@@ -464,6 +475,8 @@ fn visible_targets_by_repo_matches_render_order() {
         fleet: crate::ui::bar::fleet::empty(),
         panel: None,
         hidden_repos: 0,
+        elsewhere: Vec::new(),
+        sync_notice: None,
     };
     let state = DashboardState {
         group_mode: GroupMode::Repo,
@@ -502,6 +515,7 @@ fn visible_targets_by_repo_matches_render_order() {
             sort_order: r.sort_order,
             workspaces: Vec::new(),
             hidden: Vec::new(),
+            elsewhere: Vec::new(),
             nerd_fonts: false,
         })
         .collect();
@@ -585,6 +599,8 @@ fn visible_targets_matches_rendered_row_order_under_recency() {
         fleet: crate::ui::bar::fleet::empty(),
         panel: None,
         hidden_repos: 0,
+        elsewhere: Vec::new(),
+        sync_notice: None,
     };
     let mut state = DashboardState {
         group_mode: GroupMode::Repo,
@@ -690,6 +706,8 @@ fn repo_order_breaks_sort_order_ties_by_id_in_lockstep() {
         fleet: crate::ui::bar::fleet::empty(),
         panel: None,
         hidden_repos: 0,
+        elsewhere: Vec::new(),
+        sync_notice: None,
     };
     let state = DashboardState {
         group_mode: GroupMode::Repo,
@@ -720,6 +738,7 @@ fn repo_order_breaks_sort_order_ties_by_id_in_lockstep() {
             sort_order: r.sort_order,
             workspaces: Vec::new(),
             hidden: Vec::new(),
+            elsewhere: Vec::new(),
             nerd_fonts: false,
         })
         .collect();
@@ -750,6 +769,7 @@ fn base_row() -> row::RowInputs {
         yolo: false,
         badge: None,
         undelivered_mail: false,
+        sync: None,
         shared: false,
         shared_active: false,
         lifecycle: None,
@@ -897,6 +917,8 @@ fn fixture_dashboard_inputs() -> DashboardInputs<'static> {
         fleet: crate::ui::bar::fleet::empty(),
         panel: None,
         hidden_repos: 0,
+        elsewhere: Vec::new(),
+        sync_notice: None,
     }
 }
 
@@ -1048,6 +1070,8 @@ fn render_empty_body(repos: &[Repo], group: GroupMode, filter: Option<&str>) -> 
         fleet: crate::ui::bar::fleet::empty(),
         panel: None,
         hidden_repos: 0,
+        elsewhere: Vec::new(),
+        sync_notice: None,
     };
     let mut state = DashboardState {
         group_mode: group,
@@ -1326,6 +1350,7 @@ mod hide_rules {
                 yolo: false,
                 badge: None,
                 undelivered_mail: false,
+                sync: None,
                 shared: false,
                 shared_active: false,
                 lifecycle: lc,
@@ -1368,6 +1393,8 @@ mod hide_rules {
             fleet: crate::ui::bar::fleet::empty(),
             panel: None,
             hidden_repos: 0,
+            elsewhere: Vec::new(),
+            sync_notice: None,
         }
     }
 
@@ -1949,6 +1976,8 @@ fn wheel_scrolls_the_list_apart_from_the_selection() {
         fleet: crate::ui::bar::fleet::empty(),
         panel: None,
         hidden_repos: 0,
+        elsewhere: Vec::new(),
+        sync_notice: None,
     };
     let mut state = DashboardState {
         selection: Some(SelectionTarget::Workspace(first_id)),
@@ -2020,4 +2049,193 @@ fn wheel_after_an_unrendered_selection_change_follows_the_selection() {
     state.selection = Some(SelectionTarget::Workspace(WorkspaceId(2)));
     state.scroll_list(3);
     assert_eq!(state.list_scroll, None);
+}
+
+// ---- synced workspaces ----
+
+fn elsewhere(repo: i64, slug: &str) -> synced::ElsewhereItem {
+    synced::ElsewhereItem {
+        repo: RepoId(repo),
+        uuid: format!("uuid-{slug}"),
+        slug: slug.into(),
+        badge: synced::SyncBadge::On(Some("laptop".into())),
+        ago_secs: Some(240),
+    }
+}
+
+fn draw(inputs: &DashboardInputs<'_>, state: &mut DashboardState, w: u16, h: u16) -> Vec<String> {
+    let theme = Theme::wsx();
+    let specs = crate::config::theme_file::bundled_default(&theme);
+    let mut term = Terminal::new(TestBackend::new(w, h)).unwrap();
+    term.draw(|f| render(f, f.area(), inputs, state, 0, &theme, &specs))
+        .unwrap();
+    let buf = term.backend().buffer().clone();
+    (0..h)
+        .map(|y| (0..w).map(|x| buf[(x, y)].symbol()).collect())
+        .collect()
+}
+
+/// In each view the cursor lands on the row that is drawn as selected, also
+/// on what comes after the workspaces without a copy here.
+#[test]
+fn rows_for_other_machines_are_drawn_where_the_cursor_finds_them() {
+    let mut inputs = fixture_dashboard_inputs();
+    inputs.elsewhere = vec![elsewhere(1, "far-one"), elsewhere(2, "far-two")];
+    for (group, focused) in [
+        (GroupMode::Repo, None),
+        (GroupMode::Attention, None),
+        (GroupMode::Repo, Some(RepoId(1))),
+    ] {
+        let mut state = DashboardState {
+            group_mode: group,
+            focused_repo: focused,
+            ..Default::default()
+        };
+        let targets = visible_targets(&inputs, &state);
+        let far: Vec<&SelectionTarget> = targets
+            .iter()
+            .filter(|t| matches!(t, SelectionTarget::Elsewhere { .. }))
+            .collect();
+        assert_eq!(far.len(), if focused.is_some() { 1 } else { 2 });
+        for (target, slug) in far.into_iter().zip(["far-one", "far-two"]) {
+            state.selection = Some(target.clone());
+            let lines = draw(&inputs, &mut state, 160, 60);
+            let line = lines.iter().find(|l| l.contains(slug)).unwrap();
+            assert!(line.contains("on laptop"), "{line}");
+            assert!(line.contains("synced 4m ago"), "{line}");
+            assert!(line.contains('▍'), "selected in {group:?}: {line}");
+            assert_eq!(lines.iter().filter(|l| l.contains('▍')).count(), 1);
+        }
+        // The highlight of a row that comes later.
+        let after = targets
+            .iter()
+            .skip_while(|t| !matches!(t, SelectionTarget::Elsewhere { .. }))
+            .find_map(|t| match t {
+                SelectionTarget::Workspace(id) => Some(*id),
+                _ => None,
+            });
+        if let Some(id) = after {
+            state.selection = Some(SelectionTarget::Workspace(id));
+            let branch = &inputs.workspaces.iter().find(|w| w.workspace_id == id);
+            let branch = &branch.unwrap().row.branch;
+            let lines = draw(&inputs, &mut state, 160, 60);
+            let lit = highlighted(&inputs, &mut state);
+            assert_eq!(lit.len(), 1, "{lit:?}");
+            assert!(lines[lit[0]].contains(branch.as_str()), "{}", lines[lit[0]]);
+        }
+    }
+}
+
+/// The lines the list highlights as selected.
+fn highlighted(inputs: &DashboardInputs<'_>, state: &mut DashboardState) -> Vec<usize> {
+    let theme = Theme::wsx();
+    let specs = crate::config::theme_file::bundled_default(&theme);
+    let mut term = Terminal::new(TestBackend::new(160, 60)).unwrap();
+    term.draw(|f| {
+        render(f, f.area(), inputs, state, 0, &theme, &specs);
+    })
+    .unwrap();
+    let bg = theme.selected_bg_style().bg;
+    let buf = term.backend().buffer();
+    (0..60)
+        .filter(|&y| Some(buf[(100, y)].bg) == bg)
+        .map(usize::from)
+        .collect()
+}
+
+#[test]
+fn filters_apply_to_workspaces_on_other_machines() {
+    let mut inputs = fixture_dashboard_inputs();
+    inputs.elsewhere = vec![elsewhere(1, "far-one"), elsewhere(2, "far-two")];
+    let count = |state: &DashboardState| {
+        let targets = visible_targets(&inputs, state).into_iter();
+        targets
+            .filter(|t| matches!(t, SelectionTarget::Elsewhere { .. }))
+            .count()
+    };
+    let mut state = DashboardState {
+        group_mode: GroupMode::Attention,
+        ..Default::default()
+    };
+    for (needle, n) in [("TWO", 1), ("laptop", 2), ("nothing", 0)] {
+        state.filter = Some(needle.into());
+        assert_eq!(count(&state), n, "{needle}");
+    }
+    state.filter = None;
+    state.status_filter = Some(Status::Idle);
+    assert_eq!(count(&state), 0, "they have no status");
+}
+
+#[test]
+fn a_repo_with_nothing_but_workspaces_elsewhere_opens() {
+    let repos: &'static [Repo] = Box::leak(Box::new([fake_repo(1, "lonely", "/x")]));
+    let mut inputs = fixture_dashboard_inputs();
+    inputs.repos = repos.iter().collect();
+    inputs.workspaces.clear();
+    inputs.elsewhere = vec![elsewhere(1, "far-one")];
+    let mut state = DashboardState::default();
+    let lines = draw(&inputs, &mut state, 80, 20);
+    let line = lines.iter().find(|l| l.contains("far-one")).unwrap();
+    assert!(line.contains("on laptop"), "at 80 columns: {line:?}");
+}
+
+#[test]
+fn badges_are_on_the_row_at_any_width() {
+    use synced::SyncBadge::*;
+    let theme = Theme::wsx();
+    for (badge, wide) in [
+        (Synced, "synced"),
+        (Pending(Some("4m".into())), "sync pending 4m"),
+        (On(Some("laptop".into())), "on laptop"),
+        (Diverged, "diverged"),
+    ] {
+        let mut r = base_row();
+        r.sync = Some(badge);
+        for width in [160, 80] {
+            let line = row::render(&r, row::ColumnWidths::default(), 0, &theme, width);
+            let text: String = line.spans.iter().map(|s| s.content.as_ref()).collect();
+            let shown: String = wide
+                .chars()
+                .take(if width == 80 { 8 } else { 99 })
+                .collect();
+            assert!(text.contains(&shown), "{width}: {text}");
+            assert!(
+                crate::ui::text::display_width(&text) <= width,
+                "{width}: {text}"
+            );
+        }
+    }
+}
+
+/// A long name is cut to the room there is, and the age stays.
+#[test]
+fn a_long_machine_name_keeps_most_of_its_badge() {
+    let mut r = base_row();
+    r.ago_secs = Some(240);
+    r.sync = Some(synced::SyncBadge::On(Some(
+        "sjc22-be108-d5e8f-example".into(),
+    )));
+    let line = row::render(&r, row::ColumnWidths::default(), 0, &Theme::wsx(), 120);
+    let text: String = line.spans.iter().map(|s| s.content.as_ref()).collect();
+    assert!(text.contains("on sjc22-be108-"), "{text}");
+    assert!(text.contains("4m"), "{text}");
+    assert!(crate::ui::text::display_width(&text) <= 120, "{text}");
+}
+
+#[test]
+fn a_host_that_could_not_be_listed_is_named() {
+    let mut inputs = fixture_dashboard_inputs();
+    let fail = |n: &str| (n.to_string(), format!("host {n} (u@{n}): no route\nmore"));
+    inputs.sync_notice = synced::unreachable_text(&[fail("mini")]);
+    let mut state = DashboardState::default();
+    let lines = draw(&inputs, &mut state, 80, 24);
+    let shown = lines
+        .iter()
+        .any(|l| l.contains("host mini (u@mini): no route"));
+    assert!(shown, "{lines:#?}");
+    assert_eq!(
+        synced::unreachable_text(&[fail("mini"), fail("studio")]).unwrap(),
+        "synced workspaces: no answer from mini, studio"
+    );
+    assert_eq!(synced::unreachable_text(&[]), None);
 }

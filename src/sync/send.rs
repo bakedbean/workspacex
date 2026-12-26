@@ -296,6 +296,7 @@ mod tests {
             synced_at: Some(1),
             request: None,
             archived_at: None,
+            seen: None,
         };
         assert!(has_released(&row(3, None, "w"), 3, "w"));
         assert!(has_released(&row(4, Some("b"), "w"), 3, "w"), "and claimed");

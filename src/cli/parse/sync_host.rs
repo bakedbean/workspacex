@@ -4,7 +4,8 @@
 
 use super::Args;
 use crate::cli::action::CliAction;
-use crate::data::sync::Machine;
+use crate::data::store::ReportedState;
+use crate::data::sync::{Machine, Presence};
 use crate::error::{Error, Result};
 use crate::sync::host::{Commit, PROTOCOL, Verb};
 
@@ -40,7 +41,7 @@ pub(in crate::cli) fn parse_sync_host(it: &mut Args) -> Result<CliAction> {
     }
     let uuid = it.next().ok_or_else(|| usage("missing id"))?;
     let (mut machine, mut name, mut epoch) = (None, None, None);
-    let (mut staged, mut bytes) = (None, None);
+    let (mut staged, mut bytes, mut agent) = (None, None, None);
     let (mut release, mut wait_for_turn, mut take_over) = (false, false, None);
     while let Some(arg) = it.next() {
         match arg.as_str() {
@@ -49,11 +50,22 @@ pub(in crate::cli) fn parse_sync_host(it: &mut Args) -> Result<CliAction> {
             "--epoch" => epoch = it.next(),
             "--staged" => staged = it.next(),
             "--bytes" => bytes = it.next(),
+            "--agent" => {
+                let state = it.next().and_then(|s| ReportedState::from_stored(&s));
+                agent = Some(state.ok_or_else(|| usage("bad --agent"))?);
+            }
             "--release" => release = true,
             "--wait" => wait_for_turn = true,
             "--force" => take_over = Some(number("--force", it.next())?),
             other => return Err(usage(format!("unknown arg: {other}"))),
         }
+    }
+    if verb == "poll" {
+        let from = machine.map(|machine| Presence { machine, agent });
+        return Ok(CliAction::SyncHost {
+            protocol,
+            verb: Verb::Poll { uuid, from },
+        });
     }
     let machine = || machine.ok_or_else(|| usage("missing --machine"));
     let by = |id: String| Machine {
@@ -79,7 +91,6 @@ pub(in crate::cli) fn parse_sync_host(it: &mut Args) -> Result<CliAction> {
             uuid,
             machine: machine()?,
         },
-        "poll" => Verb::Poll { uuid },
         "claim" => Verb::Claim {
             uuid,
             by: by(machine()?),
@@ -126,7 +137,17 @@ mod tests {
                 uuid: uuid.clone(),
                 machine: uuid.clone(),
             },
-            Verb::Poll { uuid: uuid.clone() },
+            Verb::Poll {
+                uuid: uuid.clone(),
+                from: None,
+            },
+            Verb::Poll {
+                uuid: uuid.clone(),
+                from: Some(Presence {
+                    machine: uuid.clone(),
+                    agent: Some(ReportedState::Busy),
+                }),
+            },
             Verb::Claim {
                 uuid: uuid.clone(),
                 by,

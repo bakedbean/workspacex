@@ -323,6 +323,7 @@ async fn run_loop<B: Backend<Error = std::io::Error> + std::io::Write>(
                 // a user who opened it mid-build keeps reading rather than
                 // watching the panel go blank.
                 g.sync_setup_log_viewer();
+                g.poll_sync_job();
                 // Expire any ephemeral chip-dispatch echo in the reply
                 // input. Set by `fire_chip` so the user briefly sees
                 // which command was sent; wiped here once the deadline

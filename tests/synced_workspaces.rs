@@ -154,10 +154,13 @@ impl Net {
         // Like any terminal, answer the query for its attributes. wsx sends
         // one as it starts, and on macOS its timeout doesn't work on a tty.
         let terminal = keys.clone();
+        let screen = Arc::new(Mutex::new(vt100::Parser::new(size.rows, size.cols, 0)));
+        let drawn = screen.clone();
         std::thread::spawn(move || {
             const QUERY: &[u8] = b"\x1b[c";
             let (mut seen, mut chunk) = (Vec::new(), [0; 4096]);
             while let Ok(n @ 1..) = out.read(&mut chunk) {
+                drawn.lock().unwrap().process(&chunk[..n]);
                 seen.extend_from_slice(&chunk[..n]);
                 if seen.windows(QUERY.len()).any(|w| w == QUERY) {
                     let mut terminal = terminal.lock().unwrap();
@@ -172,6 +175,7 @@ impl Net {
         let dash = Dashboard {
             child,
             keys,
+            screen,
             _pty: pty.master,
         };
         let run = self.root().join(m).join("run");
@@ -328,17 +332,35 @@ impl Net {
 struct Dashboard {
     child: Box<dyn portable_pty::Child + Send + Sync>,
     keys: Arc<Mutex<Box<dyn Write + Send>>>,
+    screen: Arc<Mutex<vt100::Parser>>,
     _pty: Box<dyn portable_pty::MasterPty + Send>,
 }
 
 impl Dashboard {
+    fn press(&self, keys: &str) {
+        let mut to = self.keys.lock().unwrap();
+        to.write_all(keys.as_bytes()).unwrap();
+        to.flush().unwrap();
+    }
+
+    fn text(&self) -> String {
+        self.screen.lock().unwrap().screen().contents()
+    }
+
+    /// Wait until the screen shows `text`.
+    fn shows(&self, text: &str) {
+        for _ in 0..400 {
+            if self.text().contains(text) {
+                return;
+            }
+            std::thread::sleep(std::time::Duration::from_millis(100));
+        }
+        panic!("{text:?} was never shown:\n{}", self.text());
+    }
+
     /// Quit as a user does, letting it finish.
     fn quit(mut self) {
-        {
-            let mut keys = self.keys.lock().unwrap();
-            keys.write_all(b"q").unwrap();
-            keys.flush().unwrap();
-        }
+        self.press("q");
         until("wsx to quit", || self.child.try_wait().unwrap().is_some());
     }
 }
@@ -891,4 +913,53 @@ fn archiving_a_copy_and_the_workspace() {
     assert!(!ok && err.contains("was archived"), "{err}");
     assert!(archive("b").0);
     assert_eq!(net.list("b")["workspaces"], serde_json::json!([]));
+}
+
+/// Turned on, seen and picked up without a command.
+#[test]
+fn from_one_dashboard_to_another() {
+    let net = Net::new(&["a", "b"]);
+    net.create("a", "feat", &[]);
+    let there = net.dashboard("a");
+    there.shows("feat");
+    // From the repo's header to the workspace.
+    there.press("j");
+    there.press("Y");
+    there.shows("Turn sync on for feat?");
+    there.press("y");
+    there.shows("sync is on for feat");
+    there.press("\x1b");
+    there.shows("synced");
+
+    // Both machines go by the name of the one the tests run on.
+    let listed = net.list("b");
+    let name = listed["workspaces"][0]["active"]["name"].as_str().unwrap();
+    let name: String = name.chars().take(12).collect();
+    let here = net.dashboard("b");
+    here.shows("⇄ feat");
+    here.shows(&format!("on {name}"));
+    here.press("j");
+    here.press("\r");
+    here.shows(&format!("feat is active on {name}"));
+    here.shows("Pick it up here?");
+    here.press("y");
+    net.agent("b");
+    assert!(net.link("b", "feat").active);
+    assert!(!net.link("a", "feat").active);
+    there.shows(&format!("on {name}"));
+}
+
+#[test]
+fn a_dashboard_names_the_host_it_cannot_reach() {
+    let net = Net::new(&["a", "b"]);
+    net.create("a", "feat", &[]);
+    assert!(net.sync("a", "on", "feat").0);
+    let here = net.dashboard("b");
+    here.shows("⇄ feat");
+    std::fs::write(net.root().join("a/down"), "").unwrap();
+    here.press("j");
+    here.press("\r");
+    here.shows("feat can't be picked up: host a (m@a)");
+    drop(here);
+    net.dashboard("b").shows("synced workspaces: host a (m@a)");
 }

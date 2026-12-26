@@ -10,6 +10,7 @@
 use crate::ui::dashboard::row::{self, RowInputs};
 use crate::ui::dashboard::sort::StatusCounts;
 use crate::ui::dashboard::status::Status;
+use crate::ui::dashboard::synced::{self, ElsewhereItem};
 use crate::ui::theme::Theme;
 use ratatui::style::Modifier;
 use ratatui::text::{Line, Span};
@@ -32,9 +33,18 @@ pub struct RepoView<'a> {
     pub workspaces: Vec<RowInputs>,
     /// Summary rows for workspaces the repo's hide rules keep off the list.
     pub hidden: Vec<crate::ui::dashboard::hidden::HiddenGroupView>,
+    /// Synced workspaces with no copy here, drawn after the others.
+    pub elsewhere: Vec<ElsewhereItem>,
     /// Per-view copy of the global nerd-fonts setting, mirroring
     /// `RowInputs::nerd_fonts`; selects the hidden-group line's glyphs.
     pub nerd_fonts: bool,
+}
+
+impl RepoView<'_> {
+    /// Nothing to list under the header.
+    fn is_empty(&self) -> bool {
+        self.counts.total() == 0 && self.hidden.is_empty() && self.elsewhere.is_empty()
+    }
 }
 
 /// Order repos by their persisted manual `sort_order`, ascending, with the
@@ -71,7 +81,7 @@ fn header_line(
     theme: &Theme,
 ) -> (Line<'static>, HeaderSpan) {
     let mut spans: Vec<Span<'static>> = Vec::new();
-    let fold_glyph = if view.counts.total() == 0 && view.hidden.is_empty() {
+    let fold_glyph = if view.is_empty() {
         ' '
     } else if view.expanded {
         '▾'
@@ -172,6 +182,7 @@ pub struct RenderedList {
 /// click spans on every header.
 pub fn render_list(
     repos: &[RepoView<'_>],
+    selected: Option<usize>,
     widths: row::ColumnWidths,
     tick: u32,
     width: usize,
@@ -187,7 +198,7 @@ pub fn render_list(
         names.push((view.id, items.len(), name));
         // Empty repos have nothing under them to set off, so they skip the
         // rule and stay a single row.
-        if view.counts.total() == 0 && view.hidden.is_empty() {
+        if view.is_empty() {
             items.push(ListItem::new(line));
         } else {
             let rule = Line::from(Span::styled("─".repeat(width), theme.rule_style()));
@@ -198,6 +209,11 @@ pub fn render_list(
         }
         for w in &view.workspaces {
             items.push(stripe.item(row::render(w, widths, tick, theme, width), theme));
+        }
+        for e in &view.elsewhere {
+            let here = selected == Some(items.len());
+            let line = synced::elsewhere_line(e, None, widths, here, width, theme);
+            items.push(stripe.item(line, theme));
         }
         for (i, g) in view.hidden.iter().enumerate() {
             items.push(ListItem::new(
@@ -254,6 +270,7 @@ mod tests {
                 yolo: false,
                 badge: None,
                 undelivered_mail: false,
+                sync: None,
                 shared: false,
                 shared_active: false,
                 lifecycle: None,
@@ -278,6 +295,7 @@ mod tests {
             sort_order: id as i64,
             workspaces,
             hidden: Vec::new(),
+            elsewhere: Vec::new(),
             nerd_fonts: false,
         }
     }
@@ -440,7 +458,7 @@ mod tests {
         let repos = fixture::repos();
         let wsx = repos.iter().find(|r| r.name == "wsx").unwrap();
         let view = make_view(wsx, 1, false);
-        let items = render_list(&[view], row::ColumnWidths::default(), 0, 120, &theme).items;
+        let items = render_list(&[view], None, row::ColumnWidths::default(), 0, 120, &theme).items;
         assert_eq!(items.len(), 1, "only the header for a collapsed repo");
     }
 
@@ -450,7 +468,7 @@ mod tests {
         let repos = fixture::repos();
         let wsx = repos.iter().find(|r| r.name == "wsx").unwrap();
         let view = make_view(wsx, 1, true);
-        let items = render_list(&[view], row::ColumnWidths::default(), 0, 120, &theme).items;
+        let items = render_list(&[view], None, row::ColumnWidths::default(), 0, 120, &theme).items;
         // 1 header + 4 workspaces + 1 spacer
         assert_eq!(items.len(), 6);
     }
@@ -462,7 +480,7 @@ mod tests {
         let wsx = repos.iter().find(|r| r.name == "wsx").unwrap();
         let frontend = repos.iter().find(|r| r.name == "frontend").unwrap();
         let views = [make_view(wsx, 1, false), make_view(frontend, 2, false)];
-        let items = render_list(&views, row::ColumnWidths::default(), 0, 120, &theme).items;
+        let items = render_list(&views, None, row::ColumnWidths::default(), 0, 120, &theme).items;
         assert_eq!(
             items[0].height(),
             2,
@@ -520,7 +538,7 @@ mod tests {
         let views = [make_view(wsx, 1, true), make_view(wsx, 2, true)];
         let n = views[0].workspaces.len();
         assert!(n >= 3, "fixture needs a few rows");
-        let list = render_list(&views, row::ColumnWidths::default(), 0, 120, &theme);
+        let list = render_list(&views, None, row::ColumnWidths::default(), 0, 120, &theme);
         let rows: usize = list.items.iter().map(|i| i.height()).sum();
         let area = Rect::new(0, 0, 120, rows as u16);
         let mut buf = Buffer::empty(area);
@@ -566,7 +584,7 @@ mod tests {
             expanded: true,
             workspaces: hidden_rows,
         }];
-        let list = render_list(&[view], row::ColumnWidths::default(), 0, 120, &theme);
+        let list = render_list(&[view], None, row::ColumnWidths::default(), 0, 120, &theme);
         let rows: usize = list.items.iter().map(|i| i.height()).sum();
         let area = Rect::new(0, 0, 120, rows as u16);
         let mut buf = Buffer::empty(area);
@@ -593,7 +611,7 @@ mod tests {
         let repos = fixture::repos();
         let wsx = repos.iter().find(|r| r.name == "wsx").unwrap();
         let views = [make_view(wsx, 1, true)];
-        let list = render_list(&views, row::ColumnWidths::default(), 0, 120, &theme);
+        let list = render_list(&views, None, row::ColumnWidths::default(), 0, 120, &theme);
         let rows: usize = list.items.iter().map(|i| i.height()).sum();
         let area = Rect::new(0, 0, 120, rows as u16);
         let mut buf = Buffer::empty(area);

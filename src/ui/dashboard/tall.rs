@@ -1428,6 +1428,7 @@ mod tests {
             yolo: false,
             badge: None,
             undelivered_mail: false,
+            sync: None,
             shared: false,
             shared_active: false,
             has_multi_pane_layout: false,

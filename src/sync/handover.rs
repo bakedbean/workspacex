@@ -9,9 +9,9 @@
 
 use crate::config::Dirs;
 use crate::data::store::{Store, Workspace};
-use crate::data::sync::{Machine, PickupRequest, WorkspaceSync};
+use crate::data::sync::{Machine, PickupRequest, Presence, WorkspaceSync};
 use crate::error::{Error, Result};
-use crate::sync::host::{self, Claimed, Committed};
+use crate::sync::host::{self, Claimed, Committed, Hosted};
 use crate::sync::link::Link;
 use crate::sync::send::{self, Sent};
 use std::time::Duration;
@@ -43,6 +43,32 @@ pub async fn standing(
     sync: &mut WorkspaceSync,
 ) -> Result<Standing> {
     let row = link.poll(store, &sync.uuid).await?;
+    judge(store, dirs, link, sync, row).await
+}
+
+/// `standing`, for a dashboard: the host learns that one is running here,
+/// so that it can say so to a machine about to pick the workspace up.
+pub async fn check_in(
+    store: &Store,
+    dirs: &Dirs,
+    link: &Link,
+    sync: &mut WorkspaceSync,
+) -> Result<Standing> {
+    let from = Presence {
+        machine: store.machine_id()?,
+        agent: store.workspace_status(sync.workspace_id)?.map(|s| s.state),
+    };
+    let row = link.check_in(store, &sync.uuid, from).await?;
+    judge(store, dirs, link, sync, row).await
+}
+
+async fn judge(
+    store: &Store,
+    dirs: &Dirs,
+    link: &Link,
+    sync: &mut WorkspaceSync,
+    row: Hosted,
+) -> Result<Standing> {
     if row.archived_at.is_some() {
         return Ok(Standing::Archived);
     }

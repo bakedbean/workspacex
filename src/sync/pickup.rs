@@ -35,6 +35,9 @@ pub const WAIT: Duration = Duration::from_secs(30);
 pub struct Options {
     /// Where to look for the workspace: a name in `shared_hosts`.
     pub host: Option<String>,
+    /// The workspace the user picked from a list, instead of looking for one
+    /// by name. `host` is where it was listed, `None` for this machine.
+    pub uuid: Option<String>,
     /// Continue from the last sync, without the other machine's consent, if
     /// this is still the epoch: the user chose to when shown it.
     pub take_over: Option<i64>,
@@ -52,6 +55,7 @@ impl Default for Options {
     fn default() -> Self {
         Self {
             host: None,
+            uuid: None,
             take_over: None,
             replace_edits: false,
             wait_for_turn: false,
@@ -68,6 +72,108 @@ pub struct PickedUp {
     pub notes: Vec<String>,
 }
 
+/// A step that can take a while.
+#[derive(Debug, Clone, PartialEq, Eq)]
+pub enum Step {
+    /// Until it answers, a pickup can be cancelled without a trace.
+    Asking { machine: String, slug: String },
+    /// From here on the workspace belongs to this machine.
+    Fetching,
+    /// The workspace can be used already.
+    SettingUp,
+}
+
+impl std::fmt::Display for Step {
+    fn fmt(&self, f: &mut std::fmt::Formatter<'_>) -> std::fmt::Result {
+        match self {
+            Step::Asking { machine, slug } => write!(f, "asking {machine} to hand over {slug}"),
+            Step::Fetching => f.write_str("fetching its code and conversations"),
+            Step::SettingUp => f.write_str("running the setup script"),
+        }
+    }
+}
+
+/// Why a pickup stopped. The first two are for the user to decide, and the
+/// pickup is run again with their answer. As an `Error` each says how to
+/// give that answer on the command line.
+#[derive(Debug)]
+pub enum Stopped {
+    NoAnswer(NoAnswer),
+    Edited(Edited),
+    /// Archived on its host. A copy here can go too.
+    Archived {
+        slug: String,
+    },
+    Other(Error),
+}
+
+/// The active machine did not hand over in time.
+#[derive(Debug, Clone, PartialEq, Eq)]
+pub struct NoAnswer {
+    pub machine: String,
+    pub slug: String,
+    /// What to take over at, if the user chooses to.
+    pub epoch: i64,
+    /// Epoch ms on the host.
+    pub synced_at: Option<i64>,
+    pub waited: Duration,
+}
+
+impl NoAnswer {
+    /// Age of the state that taking over would continue from.
+    pub fn sync_age(&self) -> String {
+        self.synced_at.map_or("an unknown time".into(), |at| {
+            crate::util::time::format_age(now_ms() - at)
+        })
+    }
+}
+
+/// The inactive copy here was changed. The changes are saved and nothing was
+/// replaced.
+#[derive(Debug, Clone, PartialEq, Eq)]
+pub struct Edited {
+    pub slug: String,
+    pub path: PathBuf,
+    /// The ref that holds them.
+    pub saved: String,
+}
+
+impl From<Error> for Stopped {
+    fn from(e: Error) -> Self {
+        Stopped::Other(e)
+    }
+}
+
+impl From<Stopped> for Error {
+    fn from(s: Stopped) -> Self {
+        Error::UserInput(match s {
+            Stopped::Other(e) => return e,
+            Stopped::NoAnswer(n) => format!(
+                "{other} did not hand over {slug} within {}s; is wsx running there?\n\
+                 Its last sync was {} ago. Run this again to keep waiting, or add \
+                 `--take-over {}` to continue from that sync. What was done on {other} since \
+                 then is kept there, but won't be part of the workspace.",
+                n.waited.as_secs(),
+                n.sync_age(),
+                n.epoch,
+                other = n.machine,
+                slug = n.slug,
+            ),
+            Stopped::Edited(e) => format!(
+                "{} was edited while {} was active on another machine. Nothing was replaced, \
+                 and the edits are saved as {saved} (see `git diff HEAD {saved}` there).\n\
+                 Add `--replace-edits` to put the workspace's current state in their place.",
+                e.path.display(),
+                e.slug,
+                saved = e.saved,
+            ),
+            Stopped::Archived { slug } => {
+                format!("{slug} was archived on its host; a copy left here can be archived too")
+            }
+        })
+    }
+}
+
 /// What to pick up.
 struct Target {
     link: Link,
@@ -75,17 +181,20 @@ struct Target {
     slug: String,
 }
 
-/// Continue the workspace `slug` of `repo` on this machine. `say` gets a line
-/// for each step that can take a while.
+/// Continue the workspace `slug` of `repo` on this machine. `say` is told of
+/// each step that can take a while.
 pub async fn pickup(
     store: &Store,
     dirs: &Dirs,
     repo: &Repo,
     slug: &str,
     opts: &Options,
-    say: &dyn Fn(&str),
-) -> Result<PickedUp> {
-    let target = find(store, repo, slug, opts.host.as_deref()).await?;
+    say: &dyn Fn(Step),
+) -> std::result::Result<PickedUp, Stopped> {
+    let target = match &opts.uuid {
+        Some(uuid) => listed(store, repo, slug, uuid, opts.host.as_deref()).await?,
+        None => find(store, repo, slug, opts.host.as_deref()).await?,
+    };
     let lock = lock::acquire(dirs, &target.uuid, lock::WAIT).await?;
     // Now that nothing else changes it.
     let copy = find_copy(store, &target.uuid)?;
@@ -98,10 +207,8 @@ pub async fn pickup(
             store.set_sync_leaving(ws.id, false)?;
             match handover::standing(store, dirs, &target.link, &mut sync).await? {
                 Standing::Active { .. } => {
-                    return Err(Error::UserInput(format!(
-                        "{} is already active here",
-                        ws.name
-                    )));
+                    let why = format!("{} is already active here", ws.name);
+                    return Err(Error::UserInput(why).into());
                 }
                 Standing::Archived => return Err(archived(slug)),
                 Standing::Lost { .. } => {
@@ -126,7 +233,7 @@ pub async fn pickup(
     }
 
     let (from, to, epoch) = take(store, dirs, &target, row, opts, say).await?;
-    say("fetching its code and conversations");
+    say(Step::Fetching);
     target
         .link
         .fetch(&repo.path, &from, &target.uuid, &to)
@@ -193,7 +300,7 @@ pub async fn pickup(
     drop(lock);
 
     if ws.setup_status == SetupStatus::NotRun {
-        say("running the setup script");
+        say(Step::SettingUp);
         if let Some(note) = set_up(store, dirs, repo, &ws, &opts.cancel).await? {
             notes.push(note);
         }
@@ -204,10 +311,8 @@ pub async fn pickup(
     Ok(PickedUp { workspace, notes })
 }
 
-fn archived(slug: &str) -> Error {
-    Error::UserInput(format!(
-        "{slug} was archived on its host; a copy left here can be archived too"
-    ))
+fn archived(slug: &str) -> Stopped {
+    Stopped::Archived { slug: slug.into() }
 }
 
 fn find_copy(store: &Store, uuid: &str) -> Result<Option<(Workspace, WorkspaceSync)>> {
@@ -221,6 +326,28 @@ fn find_copy(store: &Store, uuid: &str) -> Result<Option<(Workspace, WorkspaceSy
     Ok(store
         .workspace_by_id(sync.workspace_id)?
         .map(|ws| (ws, sync)))
+}
+
+/// The workspace `uuid` that `host` was seen to have for `repo`.
+async fn listed(
+    store: &Store,
+    repo: &Repo,
+    slug: &str,
+    uuid: &str,
+    host: Option<&str>,
+) -> Result<Target> {
+    if find_copy(store, uuid)?.is_none() {
+        // It was matched by origin, which another registered repo can have.
+        let url = origin::of(&repo.path)
+            .await
+            .ok_or_else(|| Error::UserInput(format!("{} has no `origin` remote", repo.name)))?;
+        origin::find_repo(store, &url).await?;
+    }
+    Ok(Target {
+        link: Link::new(store, host)?,
+        uuid: uuid.into(),
+        slug: slug.into(),
+    })
 }
 
 /// Find the workspace called `slug`: a copy of that name here, or else one
@@ -288,23 +415,27 @@ async fn take(
     target: &Target,
     row: Hosted,
     opts: &Options,
-    say: &dyn Fn(&str),
-) -> Result<(PathBuf, Snapshot, i64)> {
+    say: &dyn Fn(Step),
+) -> std::result::Result<(PathBuf, Snapshot, i64), Stopped> {
     let me = host::this_machine(store)?;
     if let Some(other) = row.active.as_ref().filter(|m| m.id != me.id) {
         if row.synced_at.is_none() {
-            return Err(Error::UserInput(format!(
+            return Err(Stopped::Other(Error::UserInput(format!(
                 "{} has never finished a sync, so there is nothing to pick up",
                 target.slug
-            )));
+            ))));
         }
         if opts.take_over.is_none() {
-            say(&format!(
-                "asking {} to hand over {}",
-                other.name, target.slug
-            ));
+            say(Step::Asking {
+                machine: other.name.clone(),
+                slug: target.slug.clone(),
+            });
             wait_for_release(store, target, opts).await?;
         }
+    }
+    // The last moment at which nothing has changed yet.
+    if opts.cancel.is_cancelled() {
+        return Err(Error::Cancelled.into());
     }
     let claimed = target
         .link
@@ -319,7 +450,7 @@ async fn take(
         } => Ok((repo, Snapshot { head, work }, epoch)),
         Claimed::Held { by } => {
             let row = target.link.poll(store, &target.uuid).await?;
-            Err(Error::UserInput(format!(
+            Err(Stopped::Other(Error::UserInput(format!(
                 "{} is active on {} now{}",
                 target.slug,
                 by.name,
@@ -330,7 +461,7 @@ async fn take(
                     ),
                     None => String::new(),
                 }
-            )))
+            ))))
         }
     }
 }
@@ -338,14 +469,21 @@ async fn take(
 /// Ask the active machine to hand over and wait until it did. When it doesn't
 /// in time, or the user gives up, the request is withdrawn, so that it
 /// doesn't stop its agents for nobody.
-async fn wait_for_release(store: &Store, target: &Target, opts: &Options) -> Result<()> {
+///
+/// A dashboard that says its agent is still in its turn, when that is what
+/// was to be waited for, is answering: only silence counts against the time.
+async fn wait_for_release(
+    store: &Store,
+    target: &Target,
+    opts: &Options,
+) -> std::result::Result<(), Stopped> {
     let link = &target.link;
     let request = PickupRequest {
         by: host::this_machine(store)?,
         wait_for_turn: opts.wait_for_turn,
     };
-    let deadline = Instant::now() + opts.wait;
     let wait = async {
+        let mut deadline = Instant::now() + opts.wait;
         loop {
             let row = link.poll(store, &target.uuid).await?;
             if row.active.is_none() || row.archived_at.is_some() {
@@ -354,6 +492,9 @@ async fn wait_for_release(store: &Store, target: &Target, opts: &Options) -> Res
             // Again if it is gone: another machine asked too, or was faster.
             if row.request.as_ref() != Some(&request) {
                 link.request(store, &target.uuid, &request).await?;
+            }
+            if opts.wait_for_turn && row.mid_turn() {
+                deadline = Instant::now() + opts.wait;
             }
             if Instant::now() >= deadline {
                 return Ok(Some(row));
@@ -378,19 +519,13 @@ async fn wait_for_release(store: &Store, target: &Target, opts: &Options) -> Res
     if link.poll(store, &target.uuid).await?.active.is_none() {
         return Ok(());
     }
-    let other = row.active.map_or("the other machine".into(), |m| m.name);
-    let age = row.synced_at.map_or(String::new(), |at| {
-        crate::util::time::format_age(now_ms() - at)
-    });
-    Err(Error::UserInput(format!(
-        "{other} did not hand over {slug} within {}s; is wsx running there?\n\
-         Its last sync was {age} ago. Run this again to keep waiting, or add \
-         `--take-over {}` to continue from that sync. What was done on {other} since \
-         then is kept there, but won't be part of the workspace.",
-        opts.wait.as_secs(),
-        row.epoch,
-        slug = target.slug,
-    )))
+    Err(Stopped::NoAnswer(NoAnswer {
+        machine: row.active.map_or("the other machine".into(), |m| m.name),
+        slug: target.slug.clone(),
+        epoch: row.epoch,
+        synced_at: row.synced_at,
+        waited: opts.wait,
+    }))
 }
 
 /// A bundle, unpacked where only the user can read it, for as long as this
@@ -467,7 +602,7 @@ async fn expected_state(
     sync: &WorkspaceSync,
     to: Option<&Snapshot>,
     replace: bool,
-) -> Result<Snapshot> {
+) -> std::result::Result<Snapshot, Stopped> {
     let path = &ws.worktree_path;
     let now = snapshot::take(path).await?;
     if sync.left.as_ref() == Some(&now) || to == Some(&now) {
@@ -499,13 +634,11 @@ async fn expected_state(
     if replace {
         return Ok(now);
     }
-    Err(Error::UserInput(format!(
-        "{} was edited while {} was active on another machine. Nothing was replaced, and \
-         the edits are saved as {saved} (see `git diff HEAD {saved}` there).\n\
-         Add `--replace-edits` to put the workspace's current state in their place.",
-        path.display(),
-        ws.name
-    )))
+    Err(Stopped::Edited(Edited {
+        slug: ws.name.clone(),
+        path: path.clone(),
+        saved,
+    }))
 }
 
 /// `name`, or `name-2` and so on, whichever is the first that `free` accepts.
@@ -871,12 +1004,49 @@ mod tests {
             ..Options::default()
         };
         let e = wait_for_release(&store, &target, &opts).await.unwrap_err();
-        let e = e.to_string();
+        let Stopped::NoAnswer(n) = &e else {
+            panic!("{e:?}");
+        };
+        assert_eq!((n.machine.as_str(), n.epoch), ("laptop", 1));
+        let e = Error::from(e).to_string();
         assert!(e.contains("laptop did not hand over feat"), "{e}");
         assert!(e.contains("`--take-over 1`"), "{e}");
         let row = store.hosted_sync(&target.uuid).unwrap().unwrap();
         assert_eq!((row.request, row.epoch), (None, 1));
         assert_eq!(row.active.unwrap().id, OTHER);
+    }
+
+    /// Waiting for a turn to end is not cut short while the other dashboard
+    /// says that it goes on. Once that falls silent, it is.
+    #[tokio::test]
+    async fn a_turn_that_goes_on_is_an_answer() {
+        let (store, target) = held();
+        let seen = |ago: i64| {
+            store
+                .conn()
+                .execute(
+                    "UPDATE sync_host SET agent_state = 'working', seen_at = ?1",
+                    [now_ms() - ago],
+                )
+                .unwrap();
+        };
+        seen(0);
+        let opts = |wait_for_turn| Options {
+            wait: Duration::from_millis(50),
+            wait_for_turn,
+            ..Options::default()
+        };
+        let at_once = wait_for_release(&store, &target, &opts(false)).await;
+        assert!(matches!(at_once, Err(Stopped::NoAnswer(_))));
+        let mine = opts(true);
+        let mut waiting = std::pin::pin!(wait_for_release(&store, &target, &mine));
+        // It looks once a second: past the second look.
+        tokio::select! {
+            done = &mut waiting => panic!("stopped waiting: {done:?}"),
+            _ = tokio::time::sleep(Duration::from_millis(1300)) => {}
+        }
+        seen(10 * 60_000);
+        assert!(matches!(waiting.await, Err(Stopped::NoAnswer(_))));
     }
 
     #[tokio::test]
@@ -896,7 +1066,7 @@ mod tests {
             opts.cancel.cancel();
         };
         let (waited, ()) = tokio::join!(wait_for_release(&store, &target, &opts), give_up);
-        assert!(matches!(waited, Err(Error::Cancelled)));
+        assert!(matches!(waited, Err(Stopped::Other(Error::Cancelled))));
         let row = store.hosted_sync(&target.uuid).unwrap().unwrap();
         assert_eq!(row.request, None);
     }

@@ -9,7 +9,7 @@
 //! `workspace_sync` is each machine's own view, for a workspace it has a copy
 //! of.
 
-use crate::data::store::{RepoId, Store, WorkspaceId, now_ms};
+use crate::data::store::{RepoId, ReportedState, Store, WorkspaceId, now_ms};
 use crate::error::{Error, Result};
 use crate::git::snapshot::Snapshot;
 use rusqlite::{OptionalExtension, Transaction, TransactionBehavior, params};
@@ -81,6 +81,25 @@ pub struct PickupRequest {
     pub wait_for_turn: bool,
 }
 
+/// A dashboard on the active machine, telling the host that it is there. Only
+/// a running one can answer a pickup request.
+#[derive(Debug, Clone, PartialEq, Eq)]
+pub struct Presence {
+    /// Id of the machine.
+    pub machine: String,
+    /// What the workspace's agents reported last.
+    pub agent: Option<ReportedState>,
+}
+
+/// When the host last heard from the active machine's dashboard, and what
+/// the agents there were doing.
+#[derive(Debug, Clone, Copy, PartialEq, Eq)]
+pub struct Seen {
+    /// Epoch ms on the host.
+    pub at: i64,
+    pub agent: Option<ReportedState>,
+}
+
 /// The host's record of a workspace.
 #[derive(Debug, Clone, PartialEq, Eq)]
 pub struct HostedSync {
@@ -95,6 +114,8 @@ pub struct HostedSync {
     /// Epoch ms. The row stays behind so that other machines can tell that
     /// their copy is of an archived workspace.
     pub archived_at: Option<i64>,
+    /// `None` until the active machine's dashboard first asks for requests.
+    pub seen: Option<Seen>,
 }
 
 #[derive(Debug, Clone, PartialEq, Eq)]
@@ -155,7 +176,8 @@ pub fn is_uuid(s: &str) -> bool {
 }
 
 const HOSTED: &str = "SELECT uuid, origin, slug, epoch, active_id, active_name, head, work, \
-     bundle, synced_at, requested_id, requested_name, requested_wait, archived_at FROM sync_host";
+     bundle, synced_at, requested_id, requested_name, requested_wait, archived_at, \
+     seen_at, agent_state FROM sync_host";
 
 fn machine(id: Option<String>, name: Option<String>) -> Option<Machine> {
     id.map(|id| Machine {
@@ -178,6 +200,7 @@ fn row_to_hosted(r: &rusqlite::Row<'_>) -> rusqlite::Result<HostedSync> {
             synced_at,
         });
     let wait_for_turn = r.get(12)?;
+    let agent: Option<String> = r.get(15)?;
     Ok(HostedSync {
         uuid: r.get(0)?,
         origin: r.get(1)?,
@@ -187,6 +210,10 @@ fn row_to_hosted(r: &rusqlite::Row<'_>) -> rusqlite::Result<HostedSync> {
         last,
         request: machine(r.get(10)?, r.get(11)?).map(|by| PickupRequest { by, wait_for_turn }),
         archived_at: r.get(13)?,
+        seen: r.get::<_, Option<i64>>(14)?.map(|at| Seen {
+            at,
+            agent: agent.as_deref().and_then(ReportedState::from_stored),
+        }),
     })
 }
 
@@ -507,12 +534,24 @@ impl Store {
             )?;
             if release {
                 self.conn().execute(
-                    "UPDATE sync_host SET active_id = NULL, active_name = NULL WHERE uuid = ?1",
+                    "UPDATE sync_host SET active_id = NULL, active_name = NULL, \
+                         seen_at = NULL, agent_state = NULL WHERE uuid = ?1",
                     [uuid],
                 )?;
             }
             Ok(CommitOutcome::Accepted)
         })
+    }
+
+    /// Note that a dashboard on the active machine was just heard from.
+    /// Nothing happens for a machine that isn't active.
+    pub fn saw_active(&self, uuid: &str, who: &Presence) -> Result<()> {
+        self.conn().execute(
+            "UPDATE sync_host SET seen_at = ?3, agent_state = ?4 \
+             WHERE uuid = ?1 AND active_id = ?2 AND archived_at IS NULL",
+            params![uuid, who.machine, now_ms(), who.agent.map(|a| a.as_str())],
+        )?;
+        Ok(())
     }
 
     /// Ask the active machine to hand over. A later request replaces an
@@ -565,7 +604,8 @@ impl Store {
             }
             self.conn().execute(
                 "UPDATE sync_host SET epoch = epoch + 1, active_id = ?2, active_name = ?3, \
-                     requested_id = NULL, requested_name = NULL, requested_wait = 0 \
+                     requested_id = NULL, requested_name = NULL, requested_wait = 0, \
+                     seen_at = NULL, agent_state = NULL \
                  WHERE uuid = ?1",
                 params![uuid, by.id, by.name],
             )?;
@@ -661,6 +701,28 @@ mod tests {
         let row = s.hosted_sync("u").unwrap().unwrap();
         assert_eq!((row.active, row.request), (Some(m("b")), None));
         assert_eq!(row.last.unwrap().snapshot, snap("2"));
+    }
+
+    #[test]
+    fn only_the_active_machine_is_seen_and_only_while_active() {
+        let s = hosted();
+        let seen = || s.hosted_sync("u").unwrap().unwrap().seen;
+        let who = |machine: &str| Presence {
+            machine: machine.into(),
+            agent: Some(ReportedState::Working),
+        };
+        assert_eq!(seen(), None);
+        s.saw_active("u", &who("b")).unwrap();
+        assert_eq!(seen(), None, "b isn't active");
+        s.saw_active("u", &who("a")).unwrap();
+        assert_eq!(seen().unwrap().agent, Some(ReportedState::Working));
+        commit(&s, "a", 1, "1", false);
+        assert!(seen().is_some());
+        s.claim_sync("u", &m("b"), Some(1)).unwrap();
+        assert_eq!(seen(), None, "taken over");
+        s.saw_active("u", &who("b")).unwrap();
+        commit(&s, "b", 2, "2", true);
+        assert_eq!(seen(), None, "released");
     }
 
     #[test]

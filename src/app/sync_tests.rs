@@ -117,7 +117,7 @@ impl Fx {
         g.store.request_pickup(&self.link.uuid, &req).unwrap();
     }
 
-    async fn look(&self, sync: bool, working: bool) -> Result<()> {
+    async fn look(&self, sync: bool, working: bool) -> Result<bool> {
         look_after(&self.app, &self.dirs, self.ws, sync, working).await
     }
 

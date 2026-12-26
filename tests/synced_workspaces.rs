@@ -2,9 +2,11 @@
 //! is a state directory, a home and a clone of the same origin, and `ssh`
 //! is a script that runs the command as the machine its destination names.
 
+use std::io::{Read, Write};
 use std::os::unix::fs::PermissionsExt;
 use std::path::{Path, PathBuf};
 use std::process::Command;
+use std::sync::{Arc, Mutex};
 use wsx::data::messages::MessageScope;
 use wsx::data::store::{Store, Workspace};
 use wsx::data::sync::WorkspaceSync;
@@ -148,8 +150,25 @@ impl Net {
         }
         let child = pty.slave.spawn_command(cmd).unwrap();
         let mut out = pty.master.try_clone_reader().unwrap();
-        std::thread::spawn(move || std::io::copy(&mut out, &mut std::io::sink()));
-        let keys = pty.master.take_writer().unwrap();
+        let keys = Arc::new(Mutex::new(pty.master.take_writer().unwrap()));
+        // Like any terminal, answer the query for its attributes. wsx sends
+        // one as it starts, and on macOS its timeout doesn't work on a tty.
+        let terminal = keys.clone();
+        std::thread::spawn(move || {
+            const QUERY: &[u8] = b"\x1b[c";
+            let (mut seen, mut chunk) = (Vec::new(), [0; 4096]);
+            while let Ok(n @ 1..) = out.read(&mut chunk) {
+                seen.extend_from_slice(&chunk[..n]);
+                if seen.windows(QUERY.len()).any(|w| w == QUERY) {
+                    let mut terminal = terminal.lock().unwrap();
+                    let _ = terminal.write_all(b"\x1b[?62c");
+                    let _ = terminal.flush();
+                    seen.clear();
+                }
+                // Only the start of a query cut in two still matters.
+                seen.drain(..seen.len().saturating_sub(QUERY.len() - 1));
+            }
+        });
         let dash = Dashboard {
             child,
             keys,
@@ -308,15 +327,18 @@ impl Net {
 
 struct Dashboard {
     child: Box<dyn portable_pty::Child + Send + Sync>,
-    keys: Box<dyn std::io::Write + Send>,
+    keys: Arc<Mutex<Box<dyn Write + Send>>>,
     _pty: Box<dyn portable_pty::MasterPty + Send>,
 }
 
 impl Dashboard {
     /// Quit as a user does, letting it finish.
     fn quit(mut self) {
-        self.keys.write_all(b"q").unwrap();
-        self.keys.flush().unwrap();
+        {
+            let mut keys = self.keys.lock().unwrap();
+            keys.write_all(b"q").unwrap();
+            keys.flush().unwrap();
+        }
         until("wsx to quit", || self.child.try_wait().unwrap().is_some());
     }
 }

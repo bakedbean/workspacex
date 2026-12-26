@@ -554,6 +554,7 @@ pub async fn run_cli(action: CliAction, dirs: &Dirs) -> Result<()> {
             continues,
             stack_on,
             at,
+            sync,
         } => {
             // With `--json`, stdout carries only the record, so the remote
             // picker can parse it; the human report moves to stderr.
@@ -762,6 +763,18 @@ pub async fn run_cli(action: CliAction, dirs: &Dirs) -> Result<()> {
                     ),
                 }
             }
+            // The workspace is there either way, so a failure only warns.
+            if sync {
+                match crate::commands::sync::on(&store, dirs, &created.workspace).await {
+                    Ok(report) => say!("{report}"),
+                    Err(e) => eprintln!(
+                        "warning: workspace created but sync is not on: {e}\n\
+                         retry with: wsx workspace sync on {} {}",
+                        shell_quote(&r.name),
+                        created.workspace.name
+                    ),
+                }
+            }
             // Last of all: the starter prompt is queued before the agent
             // starts, so it is the first thing the agent sees.
             if start {
@@ -797,6 +810,27 @@ pub async fn run_cli(action: CliAction, dirs: &Dirs) -> Result<()> {
                         "workspace {}/{} was created, but its agents didn't start: {e}",
                         r.name, created.workspace.name
                     )));
+                }
+            }
+        }
+        CliAction::WorkspaceSync { repo, name, on } => {
+            let r = lookup_repo(&store, &repo)?;
+            let w = lookup_workspace(&store, &r, &name)?;
+            let report = if on {
+                crate::commands::sync::on(&store, dirs, &w).await?
+            } else {
+                crate::commands::sync::off(&store, dirs, &w).await?
+            };
+            println!("{report}");
+        }
+        CliAction::WorkspaceSyncList { json } => {
+            let list = crate::commands::sync::list(&store).await?;
+            if json {
+                println!("{}", serde_json::to_string_pretty(&list)?);
+            } else {
+                print!("{}", crate::commands::sync::render(&list));
+                for f in &list.failed {
+                    eprintln!("warning: {}", f.error);
                 }
             }
         }

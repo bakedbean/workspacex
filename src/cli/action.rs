@@ -181,6 +181,16 @@ pub enum CliAction {
         stack_on: Option<String>,
         /// With `stack_on`: start from this commit instead of the tip.
         at: Option<String>,
+        /// Turn sync on for the new workspace.
+        sync: bool,
+    },
+    WorkspaceSync {
+        repo: String,
+        name: String,
+        on: bool,
+    },
+    WorkspaceSyncList {
+        json: bool,
     },
     /// Hidden: what other machines run here over ssh to sync a workspace.
     SyncHost {

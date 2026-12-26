@@ -37,7 +37,7 @@ pub static GROUPS: &[GroupInfo] = &[
         usage: None,
         commands: &[
             CmdInfo {
-                usage: "create <repo> [--name <slug>] [--yolo] [--shared] [--start [--json]] [--agent <kind>] [--prompt <text>] [--continues <slug>] [--stack-on <slug> [--at <rev>]] [--host <name>]",
+                usage: "create <repo> [--name <slug>] [--yolo] [--shared] [--start [--json]] [--agent <kind>] [--prompt <text>] [--continues <slug>] [--stack-on <slug> [--at <rev>]] [--sync] [--host <name>]",
                 blurb: "Create a workspace (branch + worktree), optionally seeding its agent; --host creates it on a shared_hosts machine",
             },
             CmdInfo {
@@ -63,6 +63,14 @@ pub static GROUPS: &[GroupInfo] = &[
             CmdInfo {
                 usage: "unshare <repo> <slug>",
                 blurb: "Convert a workspace to direct (not tmux)",
+            },
+            CmdInfo {
+                usage: "sync on|off <repo> <slug>",
+                blurb: "Keep a workspace ready to pick up on another machine; this one becomes its host",
+            },
+            CmdInfo {
+                usage: "sync list [--json]",
+                blurb: "List synced workspaces hosted here and on every shared host",
             },
             CmdInfo {
                 usage: "tag add|rm <tag>... [--workspace <repo>/<slug>]",

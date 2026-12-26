@@ -101,6 +101,23 @@ fn symlinked_parent(root: &Path, rel: &Path) -> Option<PathBuf> {
     })
 }
 
+/// The paths of a `sync_include` value, separated by commas or newlines.
+pub fn parse_include(text: &str) -> Result<Vec<String>> {
+    let paths = text.split([',', '\n']).map(str::trim);
+    let paths: Vec<String> = paths.filter(|p| !p.is_empty()).map(String::from).collect();
+    paths.iter().try_for_each(|p| check_include(p))?;
+    Ok(paths)
+}
+
+fn check_include(path: &str) -> Result<()> {
+    if is_plain(Path::new(path)) {
+        return Ok(());
+    }
+    Err(Error::UserInput(format!(
+        "sync_include: {path:?} is not a path inside the worktree"
+    )))
+}
+
 /// Every regular file under `root/rel`, or `rel` itself, as paths below
 /// `root`. Symlinks are skipped, not followed.
 fn files_under(root: &Path, rel: &Path, out: &mut Vec<PathBuf>) -> Result<()> {
@@ -159,11 +176,7 @@ pub fn write(
     }
     files.clear();
     for path in include {
-        if !is_plain(Path::new(path)) {
-            return Err(Error::UserInput(format!(
-                "sync_include: {path:?} is not a path inside the worktree"
-            )));
-        }
+        check_include(path)?;
         // Symlinks inside an included directory are skipped below; one on the
         // way to it would lead out of the worktree.
         if let Some(link) = symlinked_parent(worktree, Path::new(path)) {

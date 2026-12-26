@@ -9,7 +9,7 @@
 //! `workspace_sync` is each machine's own view, for a workspace it has a copy
 //! of.
 
-use crate::data::store::{Store, WorkspaceId, now_ms};
+use crate::data::store::{RepoId, Store, WorkspaceId, now_ms};
 use crate::error::{Error, Result};
 use crate::git::snapshot::Snapshot;
 use rusqlite::{OptionalExtension, Transaction, TransactionBehavior, params};
@@ -180,6 +180,29 @@ impl Store {
             .ok_or_else(|| Error::UserInput("could not store this machine's id".into()))
     }
 
+    /// Ignored paths a synced workspace of this repo carries along.
+    pub fn repo_sync_include(&self, id: RepoId) -> Result<Vec<String>> {
+        let text: Option<String> = self.conn().query_row(
+            "SELECT sync_include FROM repos WHERE id = ?1",
+            [id.0],
+            |r| r.get(0),
+        )?;
+        Ok(text
+            .unwrap_or_default()
+            .lines()
+            .map(str::to_string)
+            .collect())
+    }
+
+    pub fn set_repo_sync_include(&self, id: RepoId, paths: &[String]) -> Result<()> {
+        let text = (!paths.is_empty()).then(|| paths.join("\n"));
+        self.conn().execute(
+            "UPDATE repos SET sync_include = ?2 WHERE id = ?1",
+            params![id.0, text],
+        )?;
+        Ok(())
+    }
+
     // --- this machine's side ---
 
     pub fn workspace_sync(&self, id: WorkspaceId) -> Result<Option<WorkspaceSync>> {
@@ -256,6 +279,16 @@ impl Store {
         self.conn()
             .execute("DELETE FROM sync_host WHERE uuid = ?1", [uuid])?;
         Ok(())
+    }
+
+    /// Stop hosting a workspace, unless it is active on a machine other than
+    /// `by` (or on none, between a release and the next claim). Returns
+    /// whether it stopped.
+    pub fn unhost_active(&self, uuid: &str, by: &str) -> Result<bool> {
+        Ok(self.conn().execute(
+            "DELETE FROM sync_host WHERE uuid = ?1 AND active_id = ?2",
+            [uuid, by],
+        )? > 0)
     }
 
     /// Run `f` on the current row in one immediate transaction, so that two
@@ -542,5 +575,28 @@ mod tests {
         s.remigrate_from(37).unwrap();
         assert!(s.hosted_syncs().unwrap().is_empty());
         assert!(s.workspace_syncs().unwrap().is_empty());
+    }
+
+    #[test]
+    fn sync_include_round_trips_per_repo() {
+        let s = Store::open_in_memory().unwrap();
+        let id = s.add_repo(std::path::Path::new("/tmp/r"), "r", "").unwrap();
+        assert!(s.repo_sync_include(id).unwrap().is_empty());
+        let paths = vec![".env".to_string(), "my conf/local".to_string()];
+        s.set_repo_sync_include(id, &paths).unwrap();
+        assert_eq!(s.repo_sync_include(id).unwrap(), paths);
+        s.set_repo_sync_include(id, &[]).unwrap();
+        assert!(s.repo_sync_include(id).unwrap().is_empty());
+    }
+
+    #[test]
+    fn only_the_active_machine_can_end_hosting() {
+        let s = hosted();
+        commit(&s, "a", 1, "1", true);
+        assert!(!s.unhost_active("u", "a").unwrap(), "released");
+        s.claim_sync("u", &m("b"), None).unwrap();
+        assert!(!s.unhost_active("u", "a").unwrap(), "active on b");
+        assert!(s.unhost_active("u", "b").unwrap());
+        assert!(s.hosted_syncs().unwrap().is_empty());
     }
 }

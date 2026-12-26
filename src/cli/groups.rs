@@ -184,6 +184,10 @@ pub static GROUPS: &[GroupInfo] = &[
                 usage: "edit-related-repos <name>",
                 blurb: "Edit related repos in $EDITOR",
             },
+            CmdInfo {
+                usage: "set-sync-include <name> <paths-or-@file>",
+                blurb: "Set the ignored files (comma-separated, e.g. .env) that synced workspaces carry",
+            },
         ],
     },
     GroupInfo {

@@ -112,6 +112,10 @@ pub enum CliAction {
     RepoEditRelatedRepos {
         name: String,
     },
+    RepoSetSyncInclude {
+        name: String,
+        source: ValueSource,
+    },
     ConfigGet {
         key: String,
     },

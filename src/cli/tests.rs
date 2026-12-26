@@ -1666,6 +1666,24 @@ fn parses_repo_set_path() {
     }
 }
 
+#[tokio::test]
+async fn repo_set_sync_include_stores_paths_and_refuses_ones_outside() {
+    let tmp = tempfile::tempdir().unwrap();
+    let dirs = crate::config::Dirs::for_test(tmp.path());
+    let store = crate::data::store::Store::open(&dirs.db_path()).unwrap();
+    let id = store
+        .add_repo(std::path::Path::new("/tmp/r"), "demo", "")
+        .unwrap();
+    let set = |v: &str| parse(&["repo", "set-sync-include", "demo", v]).unwrap();
+    run_cli(set(".env, conf/local"), &dirs).await.unwrap();
+    assert_eq!(store.repo_sync_include(id).unwrap(), [".env", "conf/local"]);
+    for bad in ["../x", "/etc/passwd", ".git/config"] {
+        assert!(run_cli(set(bad), &dirs).await.is_err(), "{bad}");
+    }
+    run_cli(set(""), &dirs).await.unwrap();
+    assert!(store.repo_sync_include(id).unwrap().is_empty());
+}
+
 #[test]
 fn parse_repo_set_path_requires_path() {
     assert!(parse(&["repo", "set-path", "myrepo"]).is_err());

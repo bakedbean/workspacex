@@ -306,6 +306,16 @@ pub async fn run_cli(action: CliAction, dirs: &Dirs) -> Result<()> {
                 println!("set related repos for {name} ({} chars)", new_value.len());
             }
         }
+        CliAction::RepoSetSyncInclude { name, source } => {
+            let r = lookup_repo(&store, &name)?;
+            let paths = crate::sync::bundle::parse_include(&source.resolve()?)?;
+            store.set_repo_sync_include(r.id, &paths)?;
+            if paths.is_empty() {
+                println!("cleared sync include for {name}");
+            } else {
+                println!("set sync include for {name}: {}", paths.join(", "));
+            }
+        }
         CliAction::ConfigGet { key } => match store.get_setting(&key)? {
             Some(v) => println!("{v}"),
             None => println!("(unset)"),

@@ -53,14 +53,7 @@ pub async fn on(store: &Store, dirs: &Dirs, ws: &Workspace) -> Result<String> {
     origin::find_repo(store, &url).await?;
 
     let me = host::this_machine(store)?;
-    let sync = WorkspaceSync {
-        workspace_id: ws.id,
-        uuid: new_uuid(),
-        host: None,
-        epoch: 1,
-        active: true,
-        left: None,
-    };
+    let sync = WorkspaceSync::active(ws.id, new_uuid(), None, 1);
     store.start_hosting(&sync, before.as_ref(), &url, &ws.name, &me)?;
     if let Err(e) = send::send(store, dirs, ws, &sync).await {
         // The first error is the one to report.

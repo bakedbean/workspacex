@@ -179,14 +179,12 @@ impl Net {
         let claimed: serde_json::Value = serde_json::from_str(&claimed).unwrap();
         assert_eq!(claimed["outcome"], "claimed");
         self.create(m, slug, &[]);
-        let sync = WorkspaceSync {
-            workspace_id: self.workspace(m, slug).id,
+        let sync = WorkspaceSync::active(
+            self.workspace(m, slug).id,
             uuid,
-            host: Some(host.into()),
-            epoch: claimed["epoch"].as_i64().unwrap(),
-            active: true,
-            left: None,
-        };
+            Some(host.into()),
+            claimed["epoch"].as_i64().unwrap(),
+        );
         store.put_workspace_sync(&sync).unwrap();
         sync
     }

@@ -31,8 +31,46 @@ pub struct WorkspaceSync {
     pub host: Option<String>,
     pub epoch: i64,
     pub active: bool,
-    /// The state handed over when the workspace last left this machine.
+    /// The state handed over when the workspace last left this machine. Set
+    /// just before the host is told, so also after an attempt that failed.
     pub left: Option<Snapshot>,
+    /// Being handed over right now: its agents must stop and stay stopped,
+    /// in every dashboard. Left behind by one that died doing it, which the
+    /// next holder of `sync::lock` notices.
+    pub leaving: bool,
+    /// What the last accepted sync held (`sync::send::Fingerprint`).
+    pub sent: Option<String>,
+    /// Where work done here after another machine took over is kept
+    /// (`sync::handover::Gone::saved`), until it is picked up here again.
+    pub diverged: Option<String>,
+    /// The workspace's name and branch on the other machines, where they
+    /// were taken here and this copy got a numbered one.
+    pub alias_slug: Option<String>,
+    pub alias_branch: Option<String>,
+}
+
+impl WorkspaceSync {
+    /// A link to a workspace that was just turned on or claimed here.
+    pub fn active(id: WorkspaceId, uuid: String, host: Option<String>, epoch: i64) -> Self {
+        Self {
+            workspace_id: id,
+            uuid,
+            host,
+            epoch,
+            active: true,
+            left: None,
+            leaving: false,
+            sent: None,
+            diverged: None,
+            alias_slug: None,
+            alias_branch: None,
+        }
+    }
+
+    /// Whether agents may run here.
+    pub fn usable(&self) -> bool {
+        self.active && !self.leaving
+    }
 }
 
 /// A machine asking to pick the workspace up.
@@ -54,6 +92,9 @@ pub struct HostedSync {
     pub active: Option<Machine>,
     pub last: Option<LastSync>,
     pub request: Option<PickupRequest>,
+    /// Epoch ms. The row stays behind so that other machines can tell that
+    /// their copy is of an archived workspace.
+    pub archived_at: Option<i64>,
 }
 
 #[derive(Debug, Clone, PartialEq, Eq)]
@@ -114,7 +155,7 @@ pub fn is_uuid(s: &str) -> bool {
 }
 
 const HOSTED: &str = "SELECT uuid, origin, slug, epoch, active_id, active_name, head, work, \
-     bundle, synced_at, requested_id, requested_name, requested_wait FROM sync_host";
+     bundle, synced_at, requested_id, requested_name, requested_wait, archived_at FROM sync_host";
 
 fn machine(id: Option<String>, name: Option<String>) -> Option<Machine> {
     id.map(|id| Machine {
@@ -145,6 +186,7 @@ fn row_to_hosted(r: &rusqlite::Row<'_>) -> rusqlite::Result<HostedSync> {
         active: machine(r.get(4)?, r.get(5)?),
         last,
         request: machine(r.get(10)?, r.get(11)?).map(|by| PickupRequest { by, wait_for_turn }),
+        archived_at: r.get(13)?,
     })
 }
 
@@ -159,11 +201,16 @@ fn row_to_sync(r: &rusqlite::Row<'_>) -> rusqlite::Result<WorkspaceSync> {
             .get::<_, Option<String>>(5)?
             .zip(r.get::<_, Option<String>>(6)?)
             .map(|(head, work)| Snapshot { head, work }),
+        leaving: r.get(7)?,
+        sent: r.get(8)?,
+        diverged: r.get(9)?,
+        alias_slug: r.get(10)?,
+        alias_branch: r.get(11)?,
     })
 }
 
-const SYNC: &str = "SELECT workspace_id, uuid, host, epoch, active, left_head, left_work \
-     FROM workspace_sync";
+const SYNC: &str = "SELECT workspace_id, uuid, host, epoch, active, left_head, left_work, \
+     leaving, sent, diverged, alias_slug, alias_branch FROM workspace_sync";
 
 impl Store {
     /// This install's id, created on first use.
@@ -228,8 +275,9 @@ impl Store {
     pub fn put_workspace_sync(&self, s: &WorkspaceSync) -> Result<()> {
         self.conn().execute(
             "INSERT OR REPLACE INTO workspace_sync \
-                 (workspace_id, uuid, host, epoch, active, left_head, left_work) \
-             VALUES (?1, ?2, ?3, ?4, ?5, ?6, ?7)",
+                 (workspace_id, uuid, host, epoch, active, left_head, left_work, \
+                  leaving, sent, diverged, alias_slug, alias_branch) \
+             VALUES (?1, ?2, ?3, ?4, ?5, ?6, ?7, ?8, ?9, ?10, ?11, ?12)",
             params![
                 s.workspace_id.0,
                 s.uuid,
@@ -238,8 +286,65 @@ impl Store {
                 s.active,
                 s.left.as_ref().map(|l| &l.head),
                 s.left.as_ref().map(|l| &l.work),
+                s.leaving,
+                s.sent,
+                s.diverged,
+                s.alias_slug,
+                s.alias_branch,
             ],
         )?;
+        Ok(())
+    }
+
+    fn set_sync(&self, id: WorkspaceId, column: &str, value: &dyn rusqlite::ToSql) -> Result<()> {
+        self.conn().execute(
+            &format!("UPDATE workspace_sync SET {column} = ?2 WHERE workspace_id = ?1"),
+            params![id.0, value],
+        )?;
+        Ok(())
+    }
+
+    pub fn set_sync_leaving(&self, id: WorkspaceId, leaving: bool) -> Result<()> {
+        self.set_sync(id, "leaving", &leaving)
+    }
+
+    pub fn set_sync_epoch(&self, id: WorkspaceId, epoch: i64) -> Result<()> {
+        self.set_sync(id, "epoch", &epoch)
+    }
+
+    pub fn set_sync_sent(&self, id: WorkspaceId, sent: &str) -> Result<()> {
+        self.set_sync(id, "sent", &sent)
+    }
+
+    pub fn set_sync_left(&self, id: WorkspaceId, left: &Snapshot) -> Result<()> {
+        self.conn().execute(
+            "UPDATE workspace_sync SET left_head = ?2, left_work = ?3 WHERE workspace_id = ?1",
+            params![id.0, left.head, left.work],
+        )?;
+        Ok(())
+    }
+
+    /// Record that the workspace is no longer active here, with `sync` as
+    /// its new link. The queued messages `moved` went with it, so they must
+    /// not reach an agent here as well, and no agent is at work anymore.
+    pub fn leave_workspace(&self, sync: &WorkspaceSync, moved: &[i64]) -> Result<()> {
+        let sync = WorkspaceSync {
+            active: false,
+            leaving: false,
+            ..sync.clone()
+        };
+        let tx = Transaction::new_unchecked(self.conn(), TransactionBehavior::Immediate)?;
+        self.put_workspace_sync(&sync)?;
+        for id in moved {
+            self.mark_dropped(*id, "moved to another machine with the workspace")?;
+        }
+        for table in ["agent_status", "workspace_status"] {
+            self.conn().execute(
+                &format!("DELETE FROM {table} WHERE workspace_id = ?1"),
+                [sync.workspace_id.0],
+            )?;
+        }
+        tx.commit()?;
         Ok(())
     }
 
@@ -327,6 +432,38 @@ impl Store {
         Ok(true)
     }
 
+    /// Mark `uuid`, active on `owner`, as archived: nobody can sync it or
+    /// pick it up anymore. `false`, changing nothing, when it is active
+    /// elsewhere or between two machines. Marking it again is fine.
+    pub fn archive_hosted(&self, uuid: &str, owner: &str) -> Result<bool> {
+        Ok(self.conn().execute(
+            "UPDATE sync_host SET archived_at = COALESCE(archived_at, ?3) \
+             WHERE uuid = ?1 AND active_id = ?2",
+            params![uuid, owner, now_ms()],
+        )? > 0)
+    }
+
+    /// Undo `archive_hosted`, for an archive that failed.
+    pub fn unarchive_hosted(&self, uuid: &str) -> Result<()> {
+        self.conn().execute(
+            "UPDATE sync_host SET archived_at = NULL WHERE uuid = ?1",
+            [uuid],
+        )?;
+        Ok(())
+    }
+
+    /// Forget the last sync of an archived workspace, whose refs and bundle
+    /// are about to go.
+    pub fn clear_archived_sync(&self, uuid: &str) -> Result<()> {
+        self.conn().execute(
+            "UPDATE sync_host SET head = NULL, work = NULL, bundle = NULL, \
+                 requested_id = NULL, requested_name = NULL, requested_wait = 0 \
+             WHERE uuid = ?1 AND archived_at IS NOT NULL",
+            [uuid],
+        )?;
+        Ok(())
+    }
+
     /// Run `f` on the current row in one immediate transaction, so that two
     /// machines asking at once are answered one after the other.
     fn with_hosted<T>(&self, uuid: &str, f: impl FnOnce(&HostedSync) -> Result<T>) -> Result<T> {
@@ -334,6 +471,9 @@ impl Store {
         let row = self
             .hosted_sync(uuid)?
             .ok_or_else(|| Error::UserInput("this machine doesn't host that workspace".into()))?;
+        if row.archived_at.is_some() {
+            return Err(Error::UserInput("that workspace was archived".into()));
+        }
         let out = f(&row)?;
         tx.commit()?;
         Ok(out)
@@ -580,17 +720,15 @@ mod tests {
     #[test]
     fn this_machines_side_round_trips_and_goes_with_the_workspace() {
         let s = Store::open_in_memory().unwrap();
-        let mut sync = WorkspaceSync {
-            workspace_id: WorkspaceId(7),
-            uuid: "u".into(),
-            host: Some("other".into()),
-            epoch: 3,
-            active: true,
-            left: None,
-        };
+        let mut sync = WorkspaceSync::active(WorkspaceId(7), "u".into(), Some("other".into()), 3);
         s.put_workspace_sync(&sync).unwrap();
         sync.active = false;
         sync.left = Some(snap("1"));
+        sync.leaving = true;
+        sync.sent = Some("s".into());
+        sync.diverged = Some("d".into());
+        sync.alias_slug = Some("as".into());
+        sync.alias_branch = Some("ab".into());
         s.put_workspace_sync(&sync).unwrap();
         assert_eq!(
             s.workspace_sync(WorkspaceId(7)).unwrap(),
@@ -626,14 +764,7 @@ mod tests {
     }
 
     fn link(uuid: &str) -> WorkspaceSync {
-        WorkspaceSync {
-            workspace_id: WorkspaceId(7),
-            uuid: uuid.into(),
-            host: None,
-            epoch: 1,
-            active: true,
-            left: None,
-        }
+        WorkspaceSync::active(WorkspaceId(7), uuid.into(), None, 1)
     }
 
     #[test]
@@ -667,5 +798,25 @@ mod tests {
         assert!(!stop("a"), "active on b");
         assert!(s.workspace_sync(WorkspaceId(7)).unwrap().is_some());
         assert!(stop("b"));
+    }
+
+    #[test]
+    fn an_archived_workspace_stays_known_but_unclaimable() {
+        let s = hosted();
+        commit(&s, "a", 1, "1", false);
+        assert!(!s.archive_hosted("u", "b").unwrap(), "active on a");
+        assert!(s.archive_hosted("u", "a").unwrap());
+        assert!(s.archive_hosted("u", "a").unwrap(), "again after a crash");
+        for over in [None, Some(1)] {
+            assert!(s.claim_sync("u", &m("b"), over).is_err());
+        }
+        s.unarchive_hosted("u").unwrap();
+        assert_eq!(commit(&s, "a", 1, "2", true), CommitOutcome::Accepted);
+        assert!(!s.archive_hosted("u", "a").unwrap(), "released");
+        s.claim_sync("u", &m("a"), None).unwrap();
+        assert!(s.archive_hosted("u", "a").unwrap());
+        s.clear_archived_sync("u").unwrap();
+        let row = s.hosted_sync("u").unwrap().unwrap();
+        assert!(row.archived_at.is_some() && row.last.is_none());
     }
 }

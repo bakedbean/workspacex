@@ -16,6 +16,7 @@ pub(crate) mod repo;
 pub(crate) mod reporting;
 pub(crate) mod series;
 pub(crate) mod stack;
+pub(crate) mod sync_host;
 pub(crate) mod theme;
 pub(crate) mod workspace;
 
@@ -167,6 +168,7 @@ pub fn parse_args(args: Vec<String>) -> Result<CliAction> {
         "waybar" => parse_waybar(&mut it).map_err(|e| tag_group(e, group)),
         "desktop" => parse_desktop(&mut it).map_err(|e| tag_group(e, group)),
         "menubar" => parse_menubar(&mut it).map_err(|e| tag_group(e, group)),
+        "sync-host" => sync_host::parse_sync_host(&mut it),
         "mobile" => match it.next() {
             None => Ok(CliAction::Mobile),
             Some(other) => Err(Error::Usage {

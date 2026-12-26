@@ -329,7 +329,7 @@ pub async fn agent_send_remote(
         remote_arg(workspace)?,
         remote_arg(target)?
     );
-    let out = run_remote_wsx_output(dest, &args, Some(body), REMOTE_TIMEOUT)
+    let out = run_remote_wsx_output(dest, &args, Some(body.as_bytes()), REMOTE_TIMEOUT)
         .await
         .map_err(|e| {
             crate::error::Error::UserInput(format!(
@@ -355,7 +355,7 @@ fn too_old(dest: &str) -> crate::error::Error {
 /// parses. `run_remote_wsx_output` quotes that whole line again for the login
 /// shell. Refuses what the host's wsx would misread: an empty name, a
 /// flag, or control characters.
-fn remote_arg(s: &str) -> crate::error::Result<String> {
+pub(crate) fn remote_arg(s: &str) -> crate::error::Result<String> {
     if s.is_empty() || s.starts_with('-') || s.chars().any(char::is_control) {
         return Err(crate::error::Error::UserInput(format!(
             "can't use {s:?} as a name on a remote host"
@@ -414,11 +414,11 @@ fn remote_failure(dest: &str, out: &std::process::Output) -> crate::error::Error
 
 /// `run_remote_wsx` without the exit-status check, for a caller that reads
 /// stdout from a failed command too. `stdin` is fed to the remote command,
-/// which is how arbitrary text travels without any shell quoting.
+/// which is how arbitrary text and bundles travel without any shell quoting.
 async fn run_remote_wsx_output(
     dest: &str,
     args: &str,
-    stdin: Option<&str>,
+    stdin: Option<&[u8]>,
     timeout: std::time::Duration,
 ) -> crate::error::Result<std::process::Output> {
     let mut cmd = tokio::process::Command::new(ssh_bin());
@@ -452,9 +452,9 @@ async fn run_remote_wsx_output(
         let mut child = cmd.spawn().map_err(spawn_failed)?;
         let pipe = child.stdin.take();
         let write = async {
-            if let (Some(text), Some(mut pipe)) = (stdin, pipe) {
+            if let (Some(input), Some(mut pipe)) = (stdin, pipe) {
                 use tokio::io::AsyncWriteExt;
-                pipe.write_all(text.as_bytes()).await?;
+                pipe.write_all(input).await?;
                 pipe.shutdown().await?;
             }
             Ok::<_, std::io::Error>(())

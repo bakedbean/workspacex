@@ -72,6 +72,12 @@ async fn git(cwd: &Path, index: Option<&TempIndex>, args: &[&str]) -> Result<Str
     Ok(String::from_utf8_lossy(&out.stdout).into_owned())
 }
 
+/// Run git in `cwd` the way snapshots do, with the repo's hooks off, and
+/// return its trimmed stdout.
+pub(crate) async fn plumbing(cwd: &Path, args: &[&str]) -> Result<String> {
+    git_line(cwd, None, args).await
+}
+
 async fn git_line(cwd: &Path, index: Option<&TempIndex>, args: &[&str]) -> Result<String> {
     Ok(git(cwd, index, args).await?.trim().to_string())
 }

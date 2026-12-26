@@ -182,6 +182,11 @@ pub enum CliAction {
         /// With `stack_on`: start from this commit instead of the tip.
         at: Option<String>,
     },
+    /// Hidden: what other machines run here over ssh to sync a workspace.
+    SyncHost {
+        protocol: u32,
+        verb: crate::sync::host::Verb,
+    },
     WorkspaceList {
         repo: Option<String>,
         json: bool,

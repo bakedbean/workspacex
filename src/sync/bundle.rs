@@ -203,7 +203,7 @@ pub fn write(
     Ok(())
 }
 
-fn create_dirs(dir: &Path) -> Result<()> {
+pub(super) fn create_dirs(dir: &Path) -> Result<()> {
     std::fs::DirBuilder::new()
         .recursive(true)
         .mode(0o700)
@@ -243,13 +243,28 @@ pub fn read(input: impl Read, staging: &Path) -> Result<Manifest> {
         std::io::copy(&mut entry, &mut file)?;
         file.set_permissions(std::fs::Permissions::from_mode(mode | 0o600))?;
     }
-    let manifest = std::fs::read(staging.join(MANIFEST)).map_err(|_| bad("it has no manifest"))?;
+    parse_manifest(&std::fs::read(staging.join(MANIFEST)).map_err(|_| bad("it has no manifest"))?)
+}
+
+/// A bundle's manifest, without unpacking the rest. [`write`] puts it first.
+pub fn read_manifest(input: impl Read) -> Result<Manifest> {
+    let mut tar = tar::Archive::new(input);
+    let mut entry = tar.entries()?.next().ok_or_else(|| bad("it is empty"))??;
+    if entry.path()? != Path::new(MANIFEST) {
+        return Err(bad("it doesn't start with a manifest"));
+    }
+    let mut text = Vec::new();
+    entry.read_to_end(&mut text)?;
+    parse_manifest(&text)
+}
+
+fn parse_manifest(manifest: &[u8]) -> Result<Manifest> {
     // The version first: a newer manifest may not parse as ours.
     #[derive(Deserialize)]
     struct Versioned {
         version: u32,
     }
-    let v: Versioned = serde_json::from_slice(&manifest)?;
+    let v: Versioned = serde_json::from_slice(manifest)?;
     if v.version != VERSION {
         return Err(bad(format!(
             "it has version {} and this wsx reads version {VERSION}; \
@@ -257,7 +272,7 @@ pub fn read(input: impl Read, staging: &Path) -> Result<Manifest> {
             v.version
         )));
     }
-    let manifest: Manifest = serde_json::from_slice(&manifest)?;
+    let manifest: Manifest = serde_json::from_slice(manifest)?;
     for id in manifest.agents.iter().filter_map(|a| a.session_id.as_ref()) {
         check_session_id(id)?;
     }

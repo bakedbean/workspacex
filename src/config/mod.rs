@@ -85,6 +85,12 @@ impl Dirs {
         self.app_dir().join("context")
     }
 
+    /// State bundles of the synced workspaces this machine hosts:
+    /// `<app_dir>/sync/<uuid>/`.
+    pub fn sync_dir(&self) -> PathBuf {
+        self.app_dir().join("sync")
+    }
+
     pub fn ensure(&self) -> std::io::Result<()> {
         std::fs::create_dir_all(self.log_dir())
     }

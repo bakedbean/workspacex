@@ -800,6 +800,10 @@ pub async fn run_cli(action: CliAction, dirs: &Dirs) -> Result<()> {
                 }
             }
         }
+        CliAction::SyncHost { protocol, verb } => {
+            let (stdin, stdout) = (std::io::stdin(), std::io::stdout());
+            crate::sync::host::run(&store, dirs, protocol, verb, stdin, stdout).await?;
+        }
         CliAction::WorkspaceList { repo, json } => {
             let filtered = match repo {
                 Some(name) => vec![lookup_repo(&store, &name)?],

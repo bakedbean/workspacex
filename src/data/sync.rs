@@ -13,9 +13,10 @@ use crate::data::store::{RepoId, Store, WorkspaceId, now_ms};
 use crate::error::{Error, Result};
 use crate::git::snapshot::Snapshot;
 use rusqlite::{OptionalExtension, Transaction, TransactionBehavior, params};
+use serde::{Deserialize, Serialize};
 
 /// A wsx install. `id` is stable; `name` is only for showing to people.
-#[derive(Debug, Clone, PartialEq, Eq)]
+#[derive(Debug, Clone, PartialEq, Eq, Serialize, Deserialize)]
 pub struct Machine {
     pub id: String,
     pub name: String,
@@ -35,7 +36,7 @@ pub struct WorkspaceSync {
 }
 
 /// A machine asking to pick the workspace up.
-#[derive(Debug, Clone, PartialEq, Eq)]
+#[derive(Debug, Clone, PartialEq, Eq, Serialize, Deserialize)]
 pub struct PickupRequest {
     pub by: Machine,
     /// Hand over when the agent's turn ends rather than at once.

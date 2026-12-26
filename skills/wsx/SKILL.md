@@ -28,13 +28,21 @@ wsx workspace list --json      # + status, recap, agents, cached PR per workspac
 ## CLI surface
 
 ```
-wsx workspace create <repo> [--name <slug>] [--yolo] [--shared] [--start [--json]] [--agent claude|pi|hermes|codex|omp|agy] [--prompt <text>] [--continues <slug>] [--stack-on <slug> [--at <rev>]] [--host <name>]
+wsx workspace create <repo> [--name <slug>] [--yolo] [--shared] [--start [--json]] [--agent claude|pi|hermes|codex|omp|agy] [--prompt <text>] [--continues <slug>] [--stack-on <slug> [--at <rev>]] [--sync] [--host <name>]
 wsx new [--no-yolo] [--agent <kind>] [<repo> [task...]]
                                             # one step, for a person: create, start, send the task (yolo)
 wsx workspace path <repo> <slug>            # prints just the worktree path (script-friendly)
 wsx workspace rename <repo> <old> <new>     # renames slug AND git branch in sync;
                                             # the worktree directory does NOT move
 wsx workspace archive <repo> <slug> [--keep-worktree] [--force-delete-branch]
+wsx workspace sync on|off <repo> <slug>     # let the user continue it on another machine;
+                                            # `on` again syncs now and says what's wrong
+wsx workspace sync list [--json]            # synced workspaces, here and on every shared host
+wsx workspace pickup <repo> <slug> [--host <name>] [--take-over <epoch>] [--replace-edits]
+                                            # continue a synced workspace on this machine.
+                                            # Stops its agents on the other one: only when
+                                            # the user asks. --take-over leaves behind work
+                                            # done there since the last sync: ask first
 wsx stack restack [--workspace <repo>/<slug>]
                                             # rebase this stacked layer onto its new base
 wsx series show [--workspace <repo>/<slug>] [--json]
@@ -43,6 +51,8 @@ wsx series show [--workspace <repo>/<slug>] [--json]
 wsx repo list
 wsx repo set-prefix <repo> <prefix>
 wsx repo set-related-repos <repo> <comma-separated-names>
+wsx repo set-sync-include <repo> <paths>    # ignored files (.env) synced workspaces carry;
+                                            # set it on every machine
 
 # Multi-agent: these operate on the CURRENT workspace — resolved from
 # $WSX_WORKSPACE_ID, else the cwd's worktree. `list` and `send` can target

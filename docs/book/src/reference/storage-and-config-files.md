@@ -10,6 +10,7 @@ wsx keeps its state under `$XDG_STATE_HOME/wsx/` (default `~/.local/state/wsx/`)
 | `~/.local/state/wsx/state.db` | SQLite database of repos, workspaces, agents and settings. |
 | `~/.local/state/wsx/worktrees/<repo>/<workspace>/` | Workspace worktrees. |
 | `~/.local/state/wsx/context/<repo>/<workspace>.md` | Context digest from `wsx context write`. See [Editor-hosted agents](../integrations/editor-agent-context.md). |
+| `~/.local/state/wsx/sync/` | Last synced state of the [synced workspaces](../integrations/synced-workspaces.md) hosted here, conversations and `sync_include` files included, and files a pickup put aside. |
 | `~/.local/state/wsx/logs/wsx.log.<date>` | The dashboard's log, one file per day. |
 | `~/.local/state/wsx/logs/setup-<repo>-<workspace>.log` | The last setup script run for a workspace. |
 | `~/.local/state/wsx/logs/ws<id>-<time>.log` | Output of a command run in the background. |

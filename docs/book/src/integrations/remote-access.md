@@ -9,6 +9,7 @@ Reach wsx from another machine or your phone. Run the whole dashboard in tmux an
 | One reconnect command per machine | [Named remotes](#named-remotes) |
 | A Claude Code session from your phone or browser | [Remote control](#remote-control) |
 | One agent from another machine, or from the dashboard's host picker | [Shared workspaces](shared-workspaces.md) |
+| To continue a workspace on another machine, files and all | [Synced workspaces](synced-workspaces.md) |
 
 ## tmux and ssh
 

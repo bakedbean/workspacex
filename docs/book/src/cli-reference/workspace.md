@@ -5,7 +5,7 @@ Commands that create, inspect and retire workspaces. Each workspace is a git wor
 ## wsx workspace create
 
 ```
-wsx workspace create <repo> [--name <slug>] [--yolo] [--shared] [--start [--json]] [--agent <kind>] [--prompt <text>] [--continues <slug>] [--stack-on <slug> [--at <rev>]] [--host <name>]
+wsx workspace create <repo> [--name <slug>] [--yolo] [--shared] [--start [--json]] [--agent <kind>] [--prompt <text>] [--continues <slug>] [--stack-on <slug> [--at <rev>]] [--sync] [--host <name>]
 ```
 
 Creates a branch and worktree in `<repo>`, like `n` on the dashboard.
@@ -22,7 +22,8 @@ Creates a branch and worktree in `<repo>`, like `n` on the dashboard.
 | `--continues <slug>` | Join `<slug>`'s [series](#wsx-series-show) as its next part, starting a series if `<slug>` isn't in one. `<slug>` must be a workspace in the same repo. |
 | `--stack-on <slug>` | Start a stacked-PR layer: the new branch begins at `<slug>`'s branch tip, and the workspace joins `<slug>`'s series as its next part, recording `<slug>`'s part as its stack parent. Not combinable with `--continues`. `<slug>` must be a workspace in the same repo. |
 | `--at <rev>` | With `--stack-on` only: start from `<rev>` instead of the tip, to split a branch. `<rev>` must build on `<slug>`'s branch tip, or `create` refuses and makes nothing; trim `<slug>`'s branch to its layer first with `git reset --hard`. `<rev>` resolves in the repo's main checkout, not the workspace you run from, so pass a SHA or branch name rather than a `HEAD`-relative rev. |
-| `--host <name>` | Create the workspace on a [`shared_hosts`](../integrations/shared-workspaces.md#from-the-command-line) machine over ssh, and start its agents there. Implies `--shared --start`. Not combinable with `--continues`, `--stack-on`, `--prompt` or `--json`. |
+| `--sync` | Turn sync on for the new workspace, hosted on this machine. See [Synced workspaces](../integrations/synced-workspaces.md). If that fails, `create` warns and still succeeds. |
+| `--host <name>` | Create the workspace on a [`shared_hosts`](../integrations/shared-workspaces.md#from-the-command-line) machine over ssh, and start its agents there. Implies `--shared --start`. Not combinable with `--continues`, `--stack-on`, `--prompt`, `--sync` or `--json`. |
 
 - Run from inside a workspace, `create` inherits that workspace's yolo mode and agent kind unless you pass `--yolo` or `--agent`. It prints what it inherited.
 - wsx refuses a slug that git can't use in a branch name, or whose branch already exists or clashes with an existing branch path (`wsx/foo` blocks `wsx/foo/bar`).
@@ -102,6 +103,8 @@ Retires a workspace, like the dashboard's archive action. In order, it:
 | `--keep-worktree` | Keep the worktree directory and leave its processes running. |
 | `--force-delete-branch` | Delete the branch even if it isn't merged. Without it, an unmerged branch is kept. |
 
+- A [synced workspace](../integrations/synced-workspaces.md#archive) can be archived only on its host, while it's active there. Archiving a copy that isn't active removes only that copy.
+
 ## wsx workspace share
 
 ```
@@ -124,6 +127,55 @@ wsx workspace unshare <repo> <slug>
 ```
 
 Switches a workspace back to direct (non-tmux) agent sessions. Running sessions change on their next restart.
+
+## wsx workspace sync
+
+```
+wsx workspace sync on|off <repo> <slug>
+wsx workspace sync list [--json]
+```
+
+Turns sync on or off for a workspace, or lists synced workspaces. See [Synced workspaces](../integrations/synced-workspaces.md).
+
+- `on` makes this machine the workspace's host and does the first sync. If sync is already on, it syncs now and prints what's wrong if it can't.
+- `off` works on the host, while the workspace is active there. On another machine, it's refused unless the host no longer has the workspace. The copy there then becomes a workspace of its own.
+- `list` asks every host in `shared_hosts`, and prints one tab-separated line per workspace: repo, name, host, where it's active, epoch, and age of the last sync. The repo is its `origin` URL if it isn't registered here. A host that can't be reached gets a warning on stderr.
+
+```
+backend	fix-login	hosted here	active here	epoch 3	synced 12s ago
+backend	add-widgets	hosted mini	active on studio	epoch 1	synced 4m ago
+```
+
+The epoch goes up by one with every pickup.
+
+`--json` prints `{"workspaces": [...], "failed": [...]}`. `failed` has a `host` and an `error` for each host that couldn't be asked. Among a workspace's fields:
+
+| Field | Meaning |
+| --- | --- |
+| `host` | The host's name in `shared_hosts`, or `null` if it's hosted here. |
+| `repo` | The repo's name here, or `null` if it isn't registered. |
+| `slug`, `origin`, `epoch` | The workspace's name, its repo's `origin`, and the epoch. |
+| `active` | `id` and `name` of the machine it's active on, or `null` while it's between two. |
+| `active_here` | Whether that's this machine. |
+| `synced_at` | When it last synced, or `null`. |
+
+## wsx workspace pickup
+
+```
+wsx workspace pickup <repo> <slug> [--host <name>] [--take-over <epoch>] [--replace-edits]
+```
+
+Continues a synced workspace on this machine, like `Enter` on its dashboard row. `<repo>` is the repo's name here. It asks the machine where the workspace is active to hand it over, waits up to 30 seconds, restores the code and conversations, and prints the worktree path. The agents start when you attach.
+
+| Flag | Effect |
+| --- | --- |
+| `--host <name>` | Look only on this `shared_hosts` machine. Needed when several hosts have a workspace of that name. |
+| `--take-over <epoch>` | Don't ask the other machine: continue from the last sync. Work done there since stays there as [diverged work](../integrations/synced-workspaces.md#diverged-work). |
+| `--replace-edits` | Replace edits made to this machine's copy while the workspace was active elsewhere. They're saved first. |
+
+- If the other machine doesn't answer, the error gives the `--take-over` command and the epoch. If another machine picked the workspace up since, the epoch no longer matches and the take-over is refused.
+- `Ctrl-c` while it waits withdraws the request.
+- A pickup that was cut short can be run again.
 
 ## wsx workspace tag
 

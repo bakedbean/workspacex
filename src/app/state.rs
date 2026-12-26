@@ -164,6 +164,7 @@ impl App {
             next_create_gen: 0,
             pending_create_gen: None,
             in_flight: std::collections::HashMap::new(),
+            sync_errors: std::collections::HashMap::new(),
             next_archive_gen: 0,
             pending_archive_gen: None,
             remote_list: None,
@@ -671,6 +672,8 @@ pub struct App {
     /// Used by the reconcile step to detect stale completions (user cancelled,
     /// new create started, etc.).
     pub pending_create_gen: Option<u64>,
+    /// Why a synced workspace's last sync or handover failed, until one works.
+    pub sync_errors: std::collections::HashMap<WorkspaceId, String>,
     /// Background create/archive work, keyed by the workspace it targets.
     /// Sole source of truth for the dashboard's in-flight badges. An entry is
     /// inserted when the task is spawned and removed by the reconciler on

@@ -125,6 +125,8 @@ async fn async_main() -> Result<()> {
     tokio::spawn(app::branch_drift_poll(app.clone()));
     // Keep an ssh-attached remote pane's bars in step with its host.
     tokio::spawn(app::remote_record_poll(app.clone()));
+    // Keep synced workspaces' hosts up to date, and hand workspaces over.
+    let syncing = tokio::spawn(app::sync::poll(app.clone(), dirs.clone()));
 
     #[cfg(unix)]
     let ipc_socket = {
@@ -155,6 +157,9 @@ async fn async_main() -> Result<()> {
         wsx::ui::term_modes::bell_urgency_on_entry(),
     )?;
     terminal.show_cursor()?;
+
+    syncing.abort();
+    app::sync::on_quit(&app, &dirs).await;
 
     // Drop SessionManager (kills all children).
     drop(app);

@@ -260,7 +260,21 @@ pub async fn hand_over(
 /// tmux directly, those of other dashboards by giving them time to see
 /// `WorkspaceSync::leaving`.
 pub async fn stop_other_agents(store: &Store, ws: &Workspace) {
+    let agents = store.workspace_agents(ws.id).unwrap_or_default();
+    let names = agents.into_iter().filter_map(|a| a.session_ref);
+    let running: Vec<i32> = names
+        .filter_map(|name| crate::pty::tmux::pane_pid(&name))
+        .collect();
     crate::data::workspace::kill_tmux_sessions_for(store, ws);
+    // tmux only signals them. What they still write must be in the sync.
+    // SAFETY: signal 0 only asks whether the process exists.
+    let alive = |pid: &i32| unsafe { libc::kill(*pid, 0) } == 0;
+    for _ in 0..50 {
+        if !running.iter().any(alive) {
+            break;
+        }
+        tokio::time::sleep(Duration::from_millis(100)).await;
+    }
     if crate::app::ipc::any_other_live_tui() {
         tokio::time::sleep(OTHERS_STOP).await;
     }

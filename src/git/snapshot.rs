@@ -306,9 +306,16 @@ async fn tree_of(cwd: &Path, rev: &str) -> Result<String> {
     .await
 }
 
+/// Whether nothing in `s` is staged, changed or untracked.
+pub(crate) async fn is_clean(cwd: &Path, s: &Snapshot) -> Result<bool> {
+    let head = tree_of(cwd, &s.head).await?;
+    Ok(tree_of(cwd, &s.work).await? == head
+        && tree_of(cwd, &format!("{}^2", s.work)).await? == head)
+}
+
 /// Whether `now` is `expected`, or a restore from `expected` to `to` that was
 /// cut short after replacing the files.
-async fn restorable(
+pub(crate) async fn restorable(
     cwd: &Path,
     now: &Snapshot,
     expected: &Snapshot,

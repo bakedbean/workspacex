@@ -74,7 +74,7 @@ fn bad(why: impl std::fmt::Display) -> Error {
 
 /// Whether `path` only goes down from where it starts, and not into a `.git`
 /// (whose hooks and config would run code).
-fn is_plain(path: &Path) -> bool {
+pub(super) fn is_plain(path: &Path) -> bool {
     path.components().next().is_some()
         && path
             .components()
@@ -145,6 +145,62 @@ fn append<W: Write>(tar: &mut tar::Builder<W>, name: &Path, mode: u32, data: &[u
     Ok(())
 }
 
+/// What a bundle holds besides its manifest: transcript files, below
+/// `transcripts`, and included ones, below `worktree`.
+fn files(
+    manifest: &Manifest,
+    transcripts: &Path,
+    worktree: &Path,
+    include: &[String],
+) -> Result<(Vec<PathBuf>, Vec<PathBuf>)> {
+    let mut talks = Vec::new();
+    for id in manifest.agents.iter().filter_map(|a| a.session_id.as_ref()) {
+        check_session_id(id)?;
+        files_under(transcripts, Path::new(&format!("{id}.jsonl")), &mut talks)?;
+        files_under(transcripts, Path::new(id), &mut talks)?;
+    }
+    let mut included = Vec::new();
+    for path in include {
+        check_include(path)?;
+        // Symlinks inside an included directory are skipped below; one on the
+        // way to it would lead out of the worktree.
+        if let Some(link) = symlinked_parent(worktree, Path::new(path)) {
+            return Err(Error::UserInput(format!(
+                "sync_include: {path:?} goes through the symlink {}",
+                link.display()
+            )));
+        }
+        files_under(worktree, Path::new(path), &mut included)?;
+    }
+    included.retain(|f| is_plain(f));
+    for list in [&mut talks, &mut included] {
+        list.sort();
+        list.dedup();
+    }
+    Ok((talks, included))
+}
+
+/// A number that changes when a file the bundle would hold does, going by
+/// size and time, without reading any.
+pub fn files_stamp(
+    manifest: &Manifest,
+    transcripts: &Path,
+    worktree: &Path,
+    include: &[String],
+) -> Result<u64> {
+    use std::hash::{Hash, Hasher};
+    let (talks, included) = files(manifest, transcripts, worktree, include)?;
+    let mut hash = std::hash::DefaultHasher::new();
+    let all = talks.iter().map(|f| (transcripts, f));
+    for (root, f) in all.chain(included.iter().map(|f| (worktree, f))) {
+        f.hash(&mut hash);
+        if let Ok(m) = std::fs::metadata(root.join(f)) {
+            (m.len(), m.modified().ok()).hash(&mut hash);
+        }
+    }
+    Ok(hash.finish())
+}
+
 /// Write a bundle. `transcripts` is the directory holding the agents'
 /// `<session id>.jsonl` files; `include` lists paths in `worktree`. What
 /// doesn't exist is left out: a new session has no transcript yet.
@@ -162,34 +218,14 @@ pub fn write(
         0o600,
         &serde_json::to_vec(manifest)?,
     )?;
-    let mut files = Vec::new();
-    for id in manifest.agents.iter().filter_map(|a| a.session_id.as_ref()) {
-        check_session_id(id)?;
-        files_under(transcripts, Path::new(&format!("{id}.jsonl")), &mut files)?;
-        files_under(transcripts, Path::new(id), &mut files)?;
-    }
+    let (talks, included) = files(manifest, transcripts, worktree, include)?;
     // Each file is read whole before its header is written, because a running
     // agent may still be appending to it.
-    for f in &files {
+    for f in &talks {
         let data = std::fs::read(transcripts.join(f))?;
         append(&mut tar, &Path::new(TRANSCRIPTS).join(f), 0o600, &data)?;
     }
-    files.clear();
-    for path in include {
-        check_include(path)?;
-        // Symlinks inside an included directory are skipped below; one on the
-        // way to it would lead out of the worktree.
-        if let Some(link) = symlinked_parent(worktree, Path::new(path)) {
-            return Err(Error::UserInput(format!(
-                "sync_include: {path:?} goes through the symlink {}",
-                link.display()
-            )));
-        }
-        files_under(worktree, Path::new(path), &mut files)?;
-    }
-    files.sort();
-    files.dedup();
-    for f in files.iter().filter(|f| is_plain(f)) {
+    for f in &included {
         let path = worktree.join(f);
         let mode = std::fs::metadata(&path)?.permissions().mode() & 0o777;
         append(
@@ -283,25 +319,62 @@ fn parse_manifest(manifest: &[u8]) -> Result<Manifest> {
 /// `transcripts`, included files in `worktree`, replacing older versions.
 /// Only paths in `include`, this machine's own list, are written to the
 /// worktree.
+///
+/// No snapshot has these files, so a version that would be lost is first
+/// copied to `aside`, below `transcripts` or `include`. One that the new
+/// version merely continues, as a transcript does, is not. Returns whether
+/// anything was put aside.
 pub fn install(
     staging: &Path,
     transcripts: &Path,
     worktree: &Path,
     include: &[String],
-) -> Result<()> {
+    aside: &Path,
+) -> Result<bool> {
+    let mut kept = false;
     let mut files = Vec::new();
     files_under(&staging.join(TRANSCRIPTS), Path::new(""), &mut files)?;
     for f in files.drain(..) {
-        place(&staging.join(TRANSCRIPTS).join(&f), transcripts, &f)?;
+        let from = staging.join(TRANSCRIPTS).join(&f);
+        kept |= put_aside(&from, transcripts, &f, &aside.join(TRANSCRIPTS))?;
+        place(&from, transcripts, &f)?;
     }
     files_under(&staging.join(INCLUDE), Path::new(""), &mut files)?;
     for f in files
         .iter()
         .filter(|f| include.iter().any(|i| f.starts_with(i)))
     {
-        place(&staging.join(INCLUDE).join(f), worktree, f)?;
+        let from = staging.join(INCLUDE).join(f);
+        kept |= put_aside(&from, worktree, f, &aside.join(INCLUDE))?;
+        place(&from, worktree, f)?;
     }
-    Ok(())
+    Ok(kept)
+}
+
+/// Copy `root/rel` to `aside/rel` unless `from`, about to replace it, starts
+/// with all of it.
+fn put_aside(from: &Path, root: &Path, rel: &Path, aside: &Path) -> Result<bool> {
+    let old = match std::fs::symlink_metadata(root.join(rel)) {
+        // `place` refuses the parents that are symlinks.
+        Ok(m) if m.is_file() => std::fs::read(root.join(rel))?,
+        _ => return Ok(false),
+    };
+    let mut start = Vec::new();
+    std::fs::File::open(from)?
+        .take(old.len() as u64)
+        .read_to_end(&mut start)?;
+    if start == old {
+        return Ok(false);
+    }
+    let to = aside.join(rel);
+    create_dirs(to.parent().unwrap_or(aside))?;
+    std::fs::File::options()
+        .write(true)
+        .create_new(true)
+        .mode(0o600)
+        .open(&to)?
+        .write_all(&old)?;
+    Ok(true)
 }
 
 /// Copy `from` to `root/rel` by way of a temporary file, so a reader never
@@ -391,7 +464,7 @@ mod tests {
         write(&mut buf, &manifest(), &d("tr"), &d("wt"), &include).unwrap();
         assert_eq!(read(&buf[..], &d("staging")).unwrap(), manifest());
         put(d("wt2/.env"), "OLD");
-        install(&d("staging"), &d("tr2"), &d("wt2"), &include).unwrap();
+        install(&d("staging"), &d("tr2"), &d("wt2"), &include, &d("aside")).unwrap();
 
         let text = |p: PathBuf| std::fs::read_to_string(p).unwrap();
         let transcript = d("tr2").join(format!("{ID}.jsonl"));
@@ -418,7 +491,7 @@ mod tests {
         let none = tmp.path().join("none");
         write(&mut buf, &manifest(), &none, &none, &[]).unwrap();
         read(&buf[..], &tmp.path().join("s")).unwrap();
-        install(&tmp.path().join("s"), &none, &none, &[]).unwrap();
+        install(&tmp.path().join("s"), &none, &none, &[], &none).unwrap();
     }
 
     /// An archive with a valid manifest and one entry named exactly `name`.
@@ -506,15 +579,42 @@ mod tests {
         let d = |s: &str| tmp.path().join(s);
         put(d("s/include/dir/x"), "x");
         std::fs::create_dir_all(d("wt")).unwrap();
-        install(&d("s"), &d("tr"), &d("wt"), &["other".into()]).unwrap();
+        install(&d("s"), &d("tr"), &d("wt"), &["other".into()], &d("aside")).unwrap();
         assert!(!d("wt/dir").exists(), "not in this machine's list");
         std::fs::create_dir_all(d("outside")).unwrap();
         std::os::unix::fs::symlink(d("outside"), d("wt/dir")).unwrap();
-        assert!(install(&d("s"), &d("tr"), &d("wt"), &["dir".into()]).is_err());
+        assert!(install(&d("s"), &d("tr"), &d("wt"), &["dir".into()], &d("aside")).is_err());
         assert!(!d("outside/x").exists());
         for path in ["../x", "/etc", "", ".git/config", "a/../b"] {
             let r = write(Vec::new(), &manifest(), &d("tr"), &d("wt"), &[path.into()]);
             assert!(r.is_err(), "{path:?}");
         }
+    }
+
+    #[test]
+    fn only_files_that_would_be_lost_are_put_aside() {
+        let tmp = tempfile::tempdir().unwrap();
+        let (from, root, aside) = (
+            tmp.path().join("from"),
+            tmp.path().join("root"),
+            tmp.path().join("aside"),
+        );
+        std::fs::create_dir(&root).unwrap();
+        std::fs::write(&from, "one\ntwo\n").unwrap();
+        let put = |old: &str| {
+            std::fs::write(root.join("f"), old).unwrap();
+            put_aside(&from, &root, Path::new("f"), &aside).unwrap()
+        };
+        assert!(!put("one\n"), "continued");
+        assert!(!put("one\ntwo\n"), "the same");
+        assert!(!put_aside(&from, &root, Path::new("none"), &aside).unwrap());
+        assert!(!aside.exists());
+        assert!(put("one\nother\n"));
+        let kept = std::fs::read_to_string(aside.join("f")).unwrap();
+        assert_eq!(kept, "one\nother\n");
+        assert!(
+            put_aside(&from, &root, Path::new("f"), &aside).is_err(),
+            "never over another"
+        );
     }
 }

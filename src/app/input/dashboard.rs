@@ -779,7 +779,7 @@ pub(in crate::app::input) async fn handle_key_dashboard(
             Some(SelectionTarget::FocusSection { repo, section }) => {
                 set_focus_section_fold(app, (repo, section), false)
             }
-            Some(SelectionTarget::Elsewhere { .. }) => {}
+            Some(SelectionTarget::Elsewhere { uuid, .. }) => app.offer_pickup_elsewhere(&uuid),
             None => {}
         },
         (KeyCode::Enter, _) | (KeyCode::Char('i'), _) => match app.selected_target() {
@@ -791,7 +791,7 @@ pub(in crate::app::input) async fn handle_key_dashboard(
             Some(SelectionTarget::FocusSection { repo, section }) => {
                 set_focus_section_fold(app, (repo, section), false)
             }
-            Some(SelectionTarget::Elsewhere { .. }) => {}
+            Some(SelectionTarget::Elsewhere { uuid, .. }) => app.offer_pickup_elsewhere(&uuid),
             None => {}
         },
         (KeyCode::Char('n'), _) | (KeyCode::Char('N'), _) => {
@@ -875,6 +875,8 @@ pub(in crate::app::input) async fn handle_key_dashboard(
                 move_selected_repo(app, false)?;
             }
         }
+        // Sync the workspace between machines, or stop.
+        (KeyCode::Char('Y'), _) => app.offer_sync_toggle(),
         (KeyCode::Char('s'), _) => Panel::RepoSettings.open(app, Surface::Dashboard)?,
         (KeyCode::Char(','), _) => Panel::GlobalSettings.open(app, Surface::Dashboard)?,
         (KeyCode::Char('b'), _) => Panel::DetailBarLayout.open(app, Surface::Dashboard)?,
@@ -889,6 +891,7 @@ pub(in crate::app::input) async fn handle_key_dashboard(
                 // cancel handle — becomes unreachable. Refuse silently, the
                 // same way `attach_is_blocked` refuses attach.
                 && !app.in_flight.contains_key(&id)
+                && !app.sync_job_on(id)
             {
                 let name = app
                     .workspaces

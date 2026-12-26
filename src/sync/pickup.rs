@@ -433,6 +433,10 @@ async fn take(
             wait_for_release(store, target, opts).await?;
         }
     }
+    // The last moment at which nothing has changed yet.
+    if opts.cancel.is_cancelled() {
+        return Err(Error::Cancelled.into());
+    }
     let claimed = target
         .link
         .claim(store, dirs, &target.uuid, &me, opts.take_over)

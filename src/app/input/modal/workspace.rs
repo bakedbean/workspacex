@@ -327,7 +327,7 @@ pub(super) async fn confirm_share(
                 });
             } else if !matches!(
                 app.modal,
-                Some(Modal::AgentMissing { .. } | Modal::Error { .. })
+                Some(Modal::AgentMissing { .. } | Modal::Error { .. } | Modal::Sync(_))
             ) {
                 // Only clear the modal if toggle_workspace_shared didn't
                 // leave an AgentMissing or missing-worktree modal up for the
@@ -424,6 +424,7 @@ pub(super) async fn workspace_actions(
         | KeyCode::Char('v')
         | KeyCode::Char('g')
         | KeyCode::Char('o')
+        | KeyCode::Char('Y')
         | KeyCode::Enter => {
             app.modal = None;
             handle_key_dashboard(app, k).await?;

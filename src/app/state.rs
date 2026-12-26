@@ -167,6 +167,8 @@ impl App {
             sync_errors: std::collections::HashMap::new(),
             synced: Default::default(),
             machine_id: String::new(),
+            sync_job: None,
+            dirs: None,
             stopping: Vec::new(),
             next_archive_gen: 0,
             pending_archive_gen: None,
@@ -682,6 +684,10 @@ pub struct App {
     pub synced: crate::app::synced::Synced,
     /// This install's id, once anything here is synced.
     pub machine_id: String,
+    /// The pickup, or change of sync, that is under way.
+    pub sync_job: Option<crate::app::pickup::Job>,
+    /// Set by `main`. Without it there is no picking up.
+    pub dirs: Option<crate::config::Dirs>,
     /// Agents killed because their workspace is leaving this machine, until
     /// they have exited. A handover must wait for them, whoever killed them.
     pub(crate) stopping: Vec<(WorkspaceId, std::sync::Arc<crate::pty::session::Session>)>,

@@ -558,7 +558,7 @@ fn truncate_to_chars(s: &str, max: usize) -> String {
 }
 
 /// Greedy word-wrap. Splits long words at the column boundary.
-fn wrap_lines(text: &str, width: usize) -> Vec<String> {
+pub(crate) fn wrap_lines(text: &str, width: usize) -> Vec<String> {
     if width == 0 {
         return vec![text.to_string()];
     }

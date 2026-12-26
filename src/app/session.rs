@@ -648,7 +648,7 @@ fn inactive_reason(app: &App, ws_id: crate::data::store::WorkspaceId) -> Option<
 
 /// `AttachReady::Refused`, telling a user who asked for the attach why.
 fn refused(app: &mut App, ws_id: crate::data::store::WorkspaceId, tell: bool) -> AttachReady {
-    if tell {
+    if tell && !app.offer_pickup(ws_id) {
         if let Some(why) = inactive_reason(app, ws_id) {
             app.modal = Some(crate::ui::modal::Modal::Error {
                 message: format!("No agent was started: {why}"),

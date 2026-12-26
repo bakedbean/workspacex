@@ -100,7 +100,9 @@ async fn keep_syncing(app: &SharedApp, dirs: &Dirs) {
 
 /// Run `job` on a thread with a runtime of its own. Nothing arrives if it
 /// panics.
-fn on_thread<T, F>(job: impl FnOnce() -> F + Send + 'static) -> oneshot::Receiver<Result<T>>
+pub(crate) fn on_thread<T, F>(
+    job: impl FnOnce() -> F + Send + 'static,
+) -> oneshot::Receiver<Result<T>>
 where
     T: Send + 'static,
     F: Future<Output = Result<T>>,
@@ -326,6 +328,8 @@ async fn look_after(
 /// over from the state wsx was quit in. Its direct agents are stopped first:
 /// they end with wsx anyway. Those in tmux work on.
 pub async fn on_quit(app: &SharedApp, dirs: &Dirs) {
+    let pickup = app.lock().await.sync_job.take();
+    crate::app::pickup::on_quit(pickup).await;
     let mut jobs = Vec::new();
     {
         let mut g = app.lock().await;

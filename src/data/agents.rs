@@ -124,6 +124,21 @@ impl Store {
         })
     }
 
+    /// Add a non-primary instance under the label it has on another machine.
+    pub fn add_agent_with_ordinal(
+        &self,
+        ws: WorkspaceId,
+        agent: AgentKind,
+        ordinal: i64,
+    ) -> Result<AgentInstanceId> {
+        self.conn().execute(
+            "INSERT INTO workspace_agents (workspace_id, agent, ordinal, is_primary, created_at)
+             VALUES (?1, ?2, ?3, 0, ?4)",
+            rusqlite::params![ws.0, agent.store_value(), ordinal, now_ms()],
+        )?;
+        Ok(AgentInstanceId(self.conn().last_insert_rowid()))
+    }
+
     /// Seed the primary instance for a freshly created workspace.
     pub fn add_primary_agent(
         &self,

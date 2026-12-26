@@ -138,7 +138,7 @@ pub async fn validate_name_with_prefix(repo_path: &Path, prefix: &str, name: &st
 }
 
 /// Map a setup run's outcome to the persisted setup status.
-fn setup_status_for(result: &SetupResult) -> SetupStatus {
+pub(crate) fn setup_status_for(result: &SetupResult) -> SetupStatus {
     match result {
         SetupResult::Ok => SetupStatus::Ok,
         SetupResult::Skipped => SetupStatus::Skipped,
@@ -296,7 +296,7 @@ pub async fn create<F: FnMut(SetupLine) + Send>(
 /// Both creation paths go through here: a setup failure is equally opaque
 /// whichever one produced it, so neither may skip the log.
 #[allow(clippy::too_many_arguments)]
-async fn run_setup_logged<F: FnMut(SetupLine) + Send>(
+pub(crate) async fn run_setup_logged<F: FnMut(SetupLine) + Send>(
     script: Option<&str>,
     repo_root: &Path,
     worktree: &Path,
@@ -593,6 +593,27 @@ pub async fn archive<F: FnMut(SetupLine) + Send>(
     opts: ArchiveOpts,
     on_archive_line: F,
 ) -> Result<SetupResult> {
+    let synced = crate::sync::archive::begin(store, ws)?;
+    let result = tear_down(store, repo, ws, opts, on_archive_line).await;
+    if let Some(synced) = synced {
+        match &result {
+            Ok(_) => {
+                synced.forget_sync(store);
+                synced.remove_files(&repo.path).await;
+            }
+            Err(_) => synced.undo(store),
+        }
+    }
+    result
+}
+
+async fn tear_down<F: FnMut(SetupLine) + Send>(
+    store: &Store,
+    repo: &Repo,
+    ws: &Workspace,
+    opts: ArchiveOpts,
+    on_archive_line: F,
+) -> Result<SetupResult> {
     // Kill any live tmux agent FIRST, before the archive script or worktree
     // removal run — a detached agent still writing to the worktree would
     // otherwise dirty it mid-archive.
@@ -657,6 +678,27 @@ async fn note_archive_step(app: &crate::app::SharedApp, ws_id: WorkspaceId, labe
 /// archive script or `git worktree remove`, so the event loop can continue
 /// to tick and redraw.
 pub async fn archive_with_app(
+    app: crate::app::SharedApp,
+    repo: Repo,
+    ws: Workspace,
+    opts: ArchiveOpts,
+) -> Result<SetupResult> {
+    let synced = crate::sync::archive::begin(&app.lock().await.store, &ws)?;
+    let repo_path = repo.path.clone();
+    let result = tear_down_with_app(app.clone(), repo, ws, opts).await;
+    if let Some(synced) = synced {
+        match &result {
+            Ok(_) => {
+                synced.forget_sync(&app.lock().await.store);
+                synced.remove_files(&repo_path).await;
+            }
+            Err(_) => synced.undo(&app.lock().await.store),
+        }
+    }
+    result
+}
+
+async fn tear_down_with_app(
     app: crate::app::SharedApp,
     repo: Repo,
     ws: Workspace,

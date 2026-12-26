@@ -13,6 +13,8 @@
 //! refs/wsx/sync/<uuid>/{head,work}                 the last sync
 //! refs/wsx/sync/<uuid>/diverged/<machine>-<epoch>  a refused sync's work
 //! ```
+//!
+//! An archived workspace keeps its row, as a tombstone, and nothing else.
 
 use crate::commands::shared_hosts::remote_arg;
 use crate::config::Dirs;
@@ -155,6 +157,9 @@ pub struct Hosted {
     /// Epoch ms; `None` before the first sync.
     pub synced_at: Option<i64>,
     pub request: Option<PickupRequest>,
+    /// Epoch ms. A copy of it on another machine is of no more use.
+    #[serde(default)]
+    pub archived_at: Option<i64>,
 }
 
 impl From<HostedSync> for Hosted {
@@ -171,6 +176,7 @@ impl From<HostedSync> for Hosted {
             work,
             synced_at,
             request: h.request,
+            archived_at: h.archived_at,
         }
     }
 }
@@ -282,7 +288,7 @@ fn check_ids(ids: &[&str]) -> Result<()> {
     }
 }
 
-fn hosted(store: &Store, uuid: &str) -> Result<HostedSync> {
+fn known(store: &Store, uuid: &str) -> Result<HostedSync> {
     check_ids(&[uuid])?;
     store.hosted_sync(uuid)?.ok_or_else(|| {
         Error::UserInput(format!(
@@ -290,6 +296,17 @@ fn hosted(store: &Store, uuid: &str) -> Result<HostedSync> {
             crate::mobile::host_name()
         ))
     })
+}
+
+fn hosted(store: &Store, uuid: &str) -> Result<HostedSync> {
+    let row = known(store, uuid)?;
+    if row.archived_at.is_some() {
+        return Err(Error::UserInput(format!(
+            "that workspace was archived on {}",
+            crate::mobile::host_name()
+        )));
+    }
+    Ok(row)
 }
 
 /// When a staging token was made, or `None` if it isn't one.
@@ -309,7 +326,7 @@ pub fn staging_ref(uuid: &str, token: &str) -> Result<String> {
     Ok(format!("refs/wsx/staging/{uuid}/{token}"))
 }
 
-fn sync_ref(uuid: &str, name: &str) -> String {
+pub(super) fn sync_ref(uuid: &str, name: &str) -> String {
     format!("refs/wsx/sync/{uuid}/{name}")
 }
 
@@ -320,8 +337,9 @@ pub fn info(store: &Store) -> Result<Info> {
     })
 }
 
+/// Answers for an archived workspace too.
 pub fn poll(store: &Store, uuid: &str) -> Result<Hosted> {
-    Ok(hosted(store, uuid)?.into())
+    Ok(known(store, uuid)?.into())
 }
 
 pub async fn begin(store: &Store, dirs: &Dirs, uuid: &str) -> Result<Begun> {
@@ -391,10 +409,15 @@ pub async fn commit(store: &Store, dirs: &Dirs, c: &Commit, input: impl Read) ->
         match store.commit_sync(&c.uuid, &c.machine, c.epoch, &new, c.release)? {
             CommitOutcome::Accepted => Ok(Committed::Accepted),
             CommitOutcome::Stale => {
-                let kept = format!("diverged/{}-{}", c.machine, c.epoch);
-                let saved = sync_ref(&c.uuid, &kept);
-                plumbing(&repo, &["update-ref", &saved, &snapshot.work]).await?;
-                std::fs::rename(&file, dir.join(format!("{}.tar", kept.replace('/', "-"))))?;
+                let saved =
+                    keep_diverged(&repo, &c.uuid, &c.machine, c.epoch, &snapshot.work).await?;
+                let kept = saved.rsplit('/').next().unwrap_or_default();
+                // The same work can come with a longer conversation.
+                let mut to = dir.join(format!("diverged-{kept}.tar"));
+                if to.exists() {
+                    to = dir.join(format!("diverged-{kept}-{}.tar", c.staged));
+                }
+                std::fs::rename(&file, to)?;
                 Ok(Committed::Stale { saved })
             }
         }
@@ -455,11 +478,43 @@ fn receive(input: impl Read, bytes: u64, dir: &Path, name: &str) -> Result<Strin
     stored
 }
 
-/// The snapshot pushed to `staging`, whose first parent is the branch tip.
+/// Point a `diverged` ref for `machine` and `epoch` at `work`, and return its
+/// name. Never one that holds other work: that gets a number instead.
+pub(super) async fn keep_diverged(
+    repo: &Path,
+    uuid: &str,
+    machine: &str,
+    epoch: i64,
+    work: &str,
+) -> Result<String> {
+    check_ids(&[uuid, machine])?;
+    let first = sync_ref(uuid, &format!("diverged/{machine}-{epoch}"));
+    let mut name = first.clone();
+    for n in 2.. {
+        match crate::git::rev_parse(repo, &name).await {
+            Ok(there) if there == work => break,
+            Ok(_) => name = format!("{first}-{n}"),
+            Err(_) => {
+                // The empty old value: only if it still doesn't exist.
+                plumbing(repo, &["update-ref", &name, work, ""]).await?;
+                break;
+            }
+        }
+    }
+    Ok(name)
+}
+
+/// The snapshot pushed to `staging`.
 async fn staged_snapshot(repo: &Path, staging: &str) -> Result<Snapshot> {
-    let parents = plumbing(repo, &["rev-list", "--parents", "-n1", staging, "--"])
-        .await
-        .map_err(|_| Error::UserInput("the sync's code never arrived".into()))?;
+    read_snapshot(repo, staging).await.map_err(|e| match e {
+        Error::Git(_) => Error::UserInput("the sync's code never arrived".into()),
+        e => e,
+    })
+}
+
+/// The snapshot whose `work` is `rev`; its first parent is the branch tip.
+pub(super) async fn read_snapshot(repo: &Path, rev: &str) -> Result<Snapshot> {
+    let parents = plumbing(repo, &["rev-list", "--parents", "-n1", rev, "--"]).await?;
     match parents.split(' ').collect::<Vec<_>>()[..] {
         [work, head, _staged] => Ok(Snapshot {
             head: head.to_string(),
@@ -542,6 +597,19 @@ pub async fn forget(
             None => "it is between two machines; pick it up here first".into(),
         }));
     }
+    Ok(remove_synced(repo, &dirs.sync_dir(), uuid).await)
+}
+
+/// Remove the refs and bundles of a workspace that isn't hosted here
+/// anymore, but not the work that had diverged: its refs are returned.
+/// Best effort.
+pub(super) async fn remove_synced(repo: &Path, sync_dir: &Path, uuid: &str) -> Vec<String> {
+    remove_refs(repo, uuid).await;
+    remove_bundles(&sync_dir.join(uuid));
+    refs_under(repo, &sync_ref(uuid, "diverged/")).await
+}
+
+async fn remove_refs(repo: &Path, uuid: &str) {
     let staging = refs_under(repo, &format!("refs/wsx/staging/{uuid}/")).await;
     for r in staging
         .into_iter()
@@ -549,15 +617,62 @@ pub async fn forget(
     {
         let _ = plumbing(repo, &["update-ref", "-d", &r]).await;
     }
-    let dir = dirs.sync_dir().join(uuid);
-    for entry in std::fs::read_dir(&dir).into_iter().flatten().flatten() {
-        if !entry.file_name().to_string_lossy().starts_with("diverged-") {
-            let _ = std::fs::remove_file(entry.path());
+}
+
+/// The files of a workspace's sync directory that only serve syncing, as
+/// opposed to work that was put aside.
+fn sweepable(dir: &Path) -> Vec<PathBuf> {
+    let entries = std::fs::read_dir(dir).into_iter().flatten().flatten();
+    entries
+        .filter(|e| !e.file_name().to_string_lossy().starts_with("diverged-"))
+        .map(|e| e.path())
+        .filter(|p| p.is_file())
+        .collect()
+}
+
+fn remove_bundles(dir: &Path) {
+    for file in sweepable(dir) {
+        let _ = std::fs::remove_file(file);
+    }
+    // Fails, as it should, when something worth keeping remains.
+    let _ = std::fs::remove_dir(dir);
+}
+
+/// Finish what a `sync off` or an archive that was killed while cleaning up
+/// left behind. Bundles go last, so one that is still there tells that this
+/// wsx hosted the workspace; refs alone don't, because another install (a
+/// sandbox, say) can have the same clone registered. Best effort.
+pub async fn sweep_orphans(store: &Store, dirs: &Dirs) -> Result<()> {
+    let mut left = Vec::new();
+    for entry in std::fs::read_dir(dirs.sync_dir())
+        .into_iter()
+        .flatten()
+        .flatten()
+    {
+        let name = entry.file_name().to_string_lossy().into_owned();
+        if is_uuid(&name) && !sweepable(&entry.path()).is_empty() {
+            left.push(name);
         }
     }
-    // Fails, as it should, when diverged bundles remain.
-    let _ = std::fs::remove_dir(&dir);
-    Ok(refs_under(repo, &sync_ref(uuid, "diverged/")).await)
+    // Read after the listing: a row always comes before its files.
+    let rows = store.hosted_syncs()?;
+    left.retain(|uuid| {
+        !rows
+            .iter()
+            .any(|r| r.uuid == *uuid && r.archived_at.is_none())
+    });
+    if left.is_empty() {
+        return Ok(());
+    }
+    for repo in store.repos()? {
+        for uuid in &left {
+            remove_refs(&repo.path, uuid).await;
+        }
+    }
+    for uuid in &left {
+        remove_bundles(&dirs.sync_dir().join(uuid));
+    }
+    Ok(())
 }
 
 #[cfg(test)]
@@ -964,5 +1079,60 @@ mod tests {
         assert_eq!(got.workspaces[0].request, None);
         let e = run(0, Verb::Info).await.unwrap_err().to_string();
         assert!(e.contains("upgrade wsx on the calling machine"), "{e}");
+    }
+
+    #[tokio::test]
+    async fn work_that_diverged_twice_is_kept_twice() {
+        let fx = fx();
+        fx.sync(A, 1, "base").await;
+        claim(&fx.store, &fx.dirs, ID, &m(B), Some(1))
+            .await
+            .unwrap();
+        let mut kept = Vec::new();
+        for content in ["one", "two", "two"] {
+            let (Committed::Stale { saved }, s) = fx.sync(A, 1, content).await else {
+                panic!("accepted");
+            };
+            assert_eq!(sh(&fx.repo, &format!("git rev-parse {saved}")), s.work);
+            kept.push(saved);
+        }
+        assert_ne!(kept[0], kept[1]);
+        assert_eq!(kept[1], kept[2], "the same work");
+        let bundles = fx.files();
+        let bundles = bundles.iter().filter(|f| f.starts_with("diverged-"));
+        assert_eq!(bundles.count(), 3, "each has its own conversation");
+    }
+
+    #[tokio::test]
+    async fn an_archived_workspace_answers_only_that_it_was() {
+        let fx = fx();
+        fx.sync(A, 1, "one").await;
+        assert!(fx.store.archive_hosted(ID, A).unwrap());
+        assert!(poll(&fx.store, ID).unwrap().archived_at.is_some());
+        let e = begin(&fx.store, &fx.dirs, ID).await.unwrap_err();
+        assert!(e.to_string().contains("was archived on"), "{e}");
+        let e = claim(&fx.store, &fx.dirs, ID, &m(B), Some(1)).await;
+        assert!(e.is_err());
+    }
+
+    #[tokio::test]
+    async fn what_a_killed_sync_off_left_is_swept() {
+        let fx = fx();
+        fx.sync(A, 1, "base").await;
+        claim(&fx.store, &fx.dirs, ID, &m(B), Some(1))
+            .await
+            .unwrap();
+        fx.sync(A, 1, "late").await;
+        fx.stage("half").await;
+        let before = (fx.refs(), fx.files());
+        sweep_orphans(&fx.store, &fx.dirs).await.unwrap();
+        assert_eq!((fx.refs(), fx.files()), before, "still hosted");
+
+        let ws = WorkspaceId(7);
+        assert!(fx.store.stop_hosting(ws, ID, B, None).unwrap());
+        sweep_orphans(&fx.store, &fx.dirs).await.unwrap();
+        let refs = fx.refs();
+        assert!(refs.contains("diverged") && refs.lines().count() == 1);
+        assert_eq!(fx.files(), [format!("diverged-{A}-1.tar")]);
     }
 }

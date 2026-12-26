@@ -210,6 +210,17 @@ fn parse_pane_terminal(line: &str) -> Option<(std::path::PathBuf, std::time::Sys
     ))
 }
 
+/// The process in a session's pane: the agent, or the shell around it.
+pub fn pane_pid(name: &str) -> Option<i32> {
+    let out = tmux_cmd()
+        .args(["display-message", "-p", "-t", &format!("={name}:")])
+        .arg("#{pane_pid}")
+        .output()
+        .ok()
+        .filter(|o| o.status.success())?;
+    String::from_utf8_lossy(&out.stdout).trim().parse().ok()
+}
+
 /// Exact-match kill. Returns true when a session was actually killed.
 pub fn kill_session(name: &str) -> bool {
     tmux_cmd()

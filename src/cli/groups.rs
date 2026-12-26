@@ -73,6 +73,10 @@ pub static GROUPS: &[GroupInfo] = &[
                 blurb: "List synced workspaces hosted here and on every shared host",
             },
             CmdInfo {
+                usage: "pickup <repo> <slug> [--host <name>] [--take-over <epoch>] [--replace-edits]",
+                blurb: "Continue a synced workspace on this machine, code and conversation included",
+            },
+            CmdInfo {
                 usage: "tag add|rm <tag>... [--workspace <repo>/<slug>]",
                 blurb: "Add or remove workspace tags (current workspace by default)",
             },

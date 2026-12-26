@@ -9,7 +9,7 @@ continue it there, code and conversation included.
 Claude.
 
 **Stages (one stacked PR each):** 1 foundation (tasks 1-3), 2 transport (4-5),
-3 handover (6-7), 4 dashboard (8), 5 docs (9).
+3 handover (6-7b), 4 dashboard (8), 5 docs (9).
 
 ## CLI
 
@@ -18,6 +18,8 @@ wsx workspace sync on|off <repo> <slug>
 wsx workspace sync list [--json]            # hosted here + on every shared host
 wsx workspace create … --sync
 wsx workspace pickup <repo> <slug> [--host <name>]   # same as Enter on the row
+    [--take-over <epoch>]                   # continue from the last sync
+    [--replace-edits]                       # drop (saved) edits to an inactive copy
 wsx sync-host <verb> …                      # internal, run over ssh
 ```
 
@@ -121,7 +123,7 @@ wsx sync-host <verb> …                      # internal, run over ssh
 - Attaching while inactive is refused beside `attach_is_blocked`; message delivery
   must not spawn an agent either.
 
-- [ ] Tests: direct and tmux agents both stop; a failed final sync does not
+- [x] Tests: direct and tmux agents both stop; a failed final sync does not
   release; attach and delivery refused while inactive.
 
 ### Task 7: Pickup on the machine moved to
@@ -130,9 +132,29 @@ wsx sync-host <verb> …                      # internal, run over ssh
   fetch, create or reuse the worktree, restore, unpack, write rows, run setup on
   first pickup, queue the "you moved" note.
 
-- [ ] Integration tests with two state directories, two clones and a fake ssh:
+- [x] Integration tests with two state directories, two clones and a fake ssh:
   A→B→A round trip; the host as either end; edited inactive copy; take-over then
   the stale side syncing; name clash gets a suffix; retry after a failed restore.
+
+### Task 7b: Archiving and leftovers
+
+- `sync::archive`: the host archives a workspace only while it is active there.
+  It marks the `sync_host` row archived before teardown, undoes that if teardown
+  fails, and then removes refs and bundle; the row stays as a tombstone.
+- Archiving an inactive copy elsewhere removes only that copy. A copy that is
+  active but hosted elsewhere is refused: only its host archives it.
+- `sync::host::sweep_orphans`, on dashboard start, removes refs and bundles left by
+  a `sync off` or archive that was killed while cleaning up. It goes by the bundle,
+  which is removed last; refs without one are left, because another install can
+  share the clone. Diverged work is never swept.
+
+- [x] Tests: each refusal, the tombstone seen from another machine, the sweep.
+
+Known gaps after stage 3:
+
+- An agent's reported status does not travel (the spec lists it): agents start
+  afresh on the other machine and report anew.
+- Only a running dashboard answers a pickup. Without one, `--take-over` is the way.
 
 ### Task 8: Dashboard
 

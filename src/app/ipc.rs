@@ -56,6 +56,13 @@ pub fn any_live_tui() -> bool {
         .any(|(path, _pid)| std::os::unix::net::UnixStream::connect(path).is_ok())
 }
 
+/// `any_live_tui`, not counting this process.
+pub fn any_other_live_tui() -> bool {
+    live_socket_candidates().into_iter().any(|(path, pid)| {
+        pid != std::process::id() && std::os::unix::net::UnixStream::connect(path).is_ok()
+    })
+}
+
 /// The `caps` query: a dashboard answers with this line, naming what it
 /// supports. A dashboard older than the query says nothing.
 ///

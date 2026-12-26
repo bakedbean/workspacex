@@ -107,7 +107,7 @@ fn ensure_primary_session(
     surface_missing: bool,
 ) -> Result<AttachReady> {
     if attach_is_blocked(app, ws_id) {
-        return Ok(AttachReady::Refused);
+        return Ok(refused(app, ws_id, surface_missing));
     }
     if app
         .primary_instance(ws_id)
@@ -296,7 +296,7 @@ pub(crate) fn ensure_instance_session(
     }
     let ws_id = instance.workspace_id;
     if attach_is_blocked(app, ws_id) {
-        return Ok(AttachReady::Refused);
+        return Ok(refused(app, ws_id, surface_missing));
     }
     if app.sessions.get(inst).is_some() {
         return Ok(AttachReady::Ok);
@@ -497,7 +497,7 @@ pub(crate) fn force_share_workspace(
     };
     if attach_is_blocked(app, ws_id) {
         return Err(crate::error::Error::UserInput(
-            "workspace is being archived".into(),
+            inactive_reason(app, ws_id).unwrap_or_else(|| "workspace is being archived".into()),
         ));
     }
     if !crate::pty::tmux::is_available() {
@@ -607,8 +607,9 @@ pub(crate) fn drain_share_requests(app: &mut App) {
     }
 }
 
-/// Whether attaching to `ws_id` must be refused. Only a live archive
-/// blocks: its first act is killing the workspace's tmux sessions so a
+/// Whether attaching to `ws_id` must be refused. A synced workspace that is
+/// not active on this machine blocks: an agent here would work on a copy that
+/// the active machine never sees. So does a live archive: its first act is killing the workspace's tmux sessions so a
 /// live agent cannot dirty the worktree during teardown, and attaching
 /// would respawn one into a directory that is being deleted. A create in
 /// flight never blocks — working in a workspace while its setup runs is
@@ -617,6 +618,44 @@ pub(crate) fn attach_is_blocked(app: &App, ws_id: crate::data::store::WorkspaceI
     app.in_flight
         .get(&ws_id)
         .is_some_and(|f| f.kind == crate::data::in_flight::InFlightKind::Archive)
+        || inactive_reason(app, ws_id).is_some()
+}
+
+/// Why no agent may run in the synced workspace `ws_id`, if so. Read from the
+/// store rather than a cache: a handover in this process or another marks the
+/// link first and stops the agents after, so a spawn in between would survive.
+fn inactive_reason(app: &App, ws_id: crate::data::store::WorkspaceId) -> Option<String> {
+    let link = match app.store.workspace_sync(ws_id) {
+        Ok(link) => link?,
+        Err(e) => return Some(format!("can't tell whether it is active here: {e}")),
+    };
+    if link.usable() {
+        return None;
+    }
+    if link.active {
+        return Some("it is being handed over to another machine".into());
+    }
+    let found = app.workspaces.iter().find(|(_, w)| w.id == ws_id);
+    let ws = found.map_or("<name>", |(_, w)| w.name.as_str());
+    let repo = found.and_then(|(id, _)| app.repos.iter().find(|r| r.id == *id));
+    Some(format!(
+        "it is not active on this machine. To continue it here:\n\
+         wsx workspace pickup {} {}",
+        crate::cli::resolve::shell_quote(repo.map_or("<repo>", |r| r.name.as_str())),
+        crate::cli::resolve::shell_quote(ws),
+    ))
+}
+
+/// `AttachReady::Refused`, telling a user who asked for the attach why.
+fn refused(app: &mut App, ws_id: crate::data::store::WorkspaceId, tell: bool) -> AttachReady {
+    if tell {
+        if let Some(why) = inactive_reason(app, ws_id) {
+            app.modal = Some(crate::ui::modal::Modal::Error {
+                message: format!("No agent was started: {why}"),
+            });
+        }
+    }
+    AttachReady::Refused
 }
 
 /// Attach to a workspace: ensure a session, restore layout, and switch

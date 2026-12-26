@@ -397,6 +397,43 @@ pub async fn push_commit(
     id: &str,
     to_ref: &str,
 ) -> Result<()> {
+    let args = [
+        "push",
+        "--quiet",
+        "--receive-pack=git -c core.hooksPath=/dev/null receive-pack",
+        "--no-signed",
+        "--no-follow-tags",
+        "--recurse-submodules=no",
+    ];
+    git_over_ssh(host, from, repo, &args, &format!("{id}:{to_ref}")).await
+}
+
+/// Fetch the objects of `from_ref` in the repo at `repo` on `host` into the
+/// repo at `into`. No ref is written there.
+pub async fn fetch_ref(
+    host: &SharedHost,
+    into: &std::path::Path,
+    repo: &std::path::Path,
+    from_ref: &str,
+) -> Result<()> {
+    let args = [
+        "fetch",
+        "--quiet",
+        "--no-tags",
+        "--no-write-fetch-head",
+        "--recurse-submodules=no",
+    ];
+    git_over_ssh(host, into, repo, &args, from_ref).await
+}
+
+/// Run `git <args> -- <the repo at `repo` on `host`> <refspec>` in `dir`.
+async fn git_over_ssh(
+    host: &SharedHost,
+    dir: &std::path::Path,
+    repo: &std::path::Path,
+    args: &[&str],
+    refspec: &str,
+) -> Result<()> {
     if !repo.is_absolute() {
         return Err(sync_error(host, "it named a repo by a relative path"));
     }
@@ -409,12 +446,12 @@ pub async fn push_commit(
     let ssh = crate::cli::resolve::shell_quote(&ssh_bin());
     let mut cmd = tokio::process::Command::new("git");
     cmd.arg("-C")
-        .arg(from)
-        // Neither side's hooks: this isn't a push the user made.
-        .args(["-c", "core.hooksPath=/dev/null", "push", "--quiet"])
-        .arg("--receive-pack=git -c core.hooksPath=/dev/null receive-pack")
-        .args(["--no-signed", "--no-follow-tags", "--recurse-submodules=no"])
-        .args(["--", &url, &format!("{id}:{to_ref}")])
+        .arg(dir)
+        // Neither side's hooks, and no housekeeping: the user didn't run this.
+        .args(["-c", "core.hooksPath=/dev/null", "-c", "gc.auto=0"])
+        .args(["-c", "maintenance.auto=false"])
+        .args(args)
+        .args(["--", &url, refspec])
         .env(
             "GIT_SSH_COMMAND",
             format!("{ssh} -o BatchMode=yes -o ConnectTimeout=10"),
@@ -424,12 +461,13 @@ pub async fn push_commit(
         .env("GIT_TERMINAL_PROMPT", "0")
         .stdin(std::process::Stdio::null())
         .kill_on_drop(true);
+    let verb = args[0];
     let out = tokio::time::timeout(SYNC_TIMEOUT, cmd.output())
         .await
-        .map_err(|_| sync_error(host, "the push took too long"))??;
+        .map_err(|_| sync_error(host, &format!("the {verb} took too long")))??;
     if !out.status.success() {
         let stderr = String::from_utf8_lossy(&out.stderr);
-        return Err(sync_error(host, &format!("git push: {}", stderr.trim())));
+        return Err(sync_error(host, &format!("git {verb}: {}", stderr.trim())));
     }
     Ok(())
 }

@@ -5,16 +5,11 @@ use crate::config::Dirs;
 use crate::data::store::{Store, Workspace, WorkspaceState, now_ms};
 use crate::data::sync::{WorkspaceSync, new_uuid};
 use crate::error::{Error, Result};
-use crate::sync::host::{self, Committed, Hosted, Info, Verb};
-use crate::sync::{origin, send};
+use crate::sync::handover::{self, Gone, Standing, Synced};
+use crate::sync::host::{self, Hosted, Info, Verb};
+use crate::sync::link::{Link, lookup_host};
+use crate::sync::{lock, origin, send};
 use serde::Serialize;
-
-fn repo_path(store: &Store, ws: &Workspace) -> Result<std::path::PathBuf> {
-    let repo = store.repos()?.into_iter().find(|r| r.id == ws.repo_id);
-    Ok(repo
-        .ok_or_else(|| Error::UserInput("the workspace has no repo".into()))?
-        .path)
-}
 
 /// Turn sync on, making this machine the host, and do the first sync. When
 /// it is on already, sync now. Returns what to tell the user.
@@ -25,12 +20,22 @@ pub async fn on(store: &Store, dirs: &Dirs, ws: &Workspace) -> Result<String> {
             ws.name
         )));
     }
-    let before = store.workspace_sync(ws.id)?;
+    // Taken again below: a background sync may be changing the link.
+    let mut before = store.workspace_sync(ws.id)?;
+    let _lock = match &before {
+        Some(sync) => Some(lock::acquire(dirs, &sync.uuid, lock::WAIT).await?),
+        None => None,
+    };
+    if before.is_some() {
+        before = store.workspace_sync(ws.id)?;
+    }
     if let Some(sync) = &before {
         if !sync.active {
             return Err(Error::UserInput(format!(
-                "{} is synced and active on another machine",
-                ws.name
+                "{0} is synced and active on another machine; pick it up here with \
+                 `wsx workspace pickup {1} {0}`",
+                ws.name,
+                crate::cli::resolve::shell_quote(&send::repo_of(store, ws)?.name),
             )));
         }
         // A host the user removed from `shared_hosts` is gone for good. One
@@ -44,27 +49,22 @@ pub async fn on(store: &Store, dirs: &Dirs, ws: &Workspace) -> Result<String> {
             return resync(store, dirs, ws, sync).await;
         }
     }
-    let url = origin::of(&repo_path(store, ws)?).await.ok_or_else(|| {
-        Error::UserInput(
-            "synced workspaces need a repo with an `origin` remote other machines share".into(),
-        )
-    })?;
+    let url = origin::of(&send::repo_of(store, ws)?.path)
+        .await
+        .ok_or_else(|| {
+            Error::UserInput(
+                "synced workspaces need a repo with an `origin` remote other machines share".into(),
+            )
+        })?;
     // Other machines name the repo by its origin, so it must be unambiguous.
     origin::find_repo(store, &url).await?;
 
     let me = host::this_machine(store)?;
-    let sync = WorkspaceSync {
-        workspace_id: ws.id,
-        uuid: new_uuid(),
-        host: None,
-        epoch: 1,
-        active: true,
-        left: None,
-    };
+    let sync = WorkspaceSync::active(ws.id, new_uuid(), None, 1);
     store.start_hosting(&sync, before.as_ref(), &url, &ws.name, &me)?;
-    if let Err(e) = send::send(store, dirs, ws, &sync).await {
+    if let Err(e) = send::send(store, dirs, ws, &sync, false).await {
         // The first error is the one to report.
-        let repo = repo_path(store, ws)?;
+        let repo = send::repo_of(store, ws)?.path;
         let _ = host::forget(
             store,
             dirs,
@@ -87,10 +87,11 @@ pub async fn on(store: &Store, dirs: &Dirs, ws: &Workspace) -> Result<String> {
 
 /// Whether `host` has the workspace. An error when it can't be asked.
 async fn hosts(store: &Store, host: &str, uuid: &str) -> Result<bool> {
-    let host = send::lookup_host(store, host)?;
+    let host = lookup_host(store, host)?;
     let out = shared_hosts::sync_host(&host, &Verb::Info, None).await?;
     let info: Info = serde_json::from_slice(&out)?;
-    Ok(info.workspaces.iter().any(|w| w.uuid == uuid))
+    let mut known = info.workspaces.iter();
+    Ok(known.any(|w| w.uuid == uuid && w.archived_at.is_none()))
 }
 
 async fn resync(
@@ -115,16 +116,38 @@ async fn resync(
         }
     }
     let host = sync.host.as_deref().unwrap_or("this machine");
-    match send::send(store, dirs, ws, sync).await? {
-        Committed::Accepted => Ok(format!(
-            "sync is already on for {}, hosted on {host}; synced it now",
+    let mut sync = sync.clone();
+    // A handover that died left this; holding the lock, there is none now.
+    store.set_sync_leaving(ws.id, false)?;
+    let link = Link::new(store, sync.host.as_deref())?;
+    let stop = async || handover::stop_other_agents(store, ws).await;
+    let gone = match handover::standing(store, dirs, &link, &mut sync).await? {
+        Standing::Archived => {
+            return Err(Error::UserInput(format!("{} was archived", ws.name)));
+        }
+        Standing::Lost { .. } => handover::give_up(store, dirs, ws, &sync, &stop).await?,
+        Standing::Active { .. } => {
+            match handover::sync_now(store, dirs, ws, &mut sync, &stop).await? {
+                Synced::Gone(gone) => gone,
+                Synced::Sent | Synced::Unchanged => {
+                    return Ok(format!(
+                        "sync is already on for {}, hosted on {host}; synced it now",
+                        ws.name
+                    ));
+                }
+            }
+        }
+    };
+    Err(Error::UserInput(match gone {
+        Gone { saved: Some(saved) } => format!(
+            "{} was picked up on another machine; its state here was saved as {saved}",
             ws.name
-        )),
-        Committed::Stale { saved } => Err(Error::UserInput(format!(
-            "{} was picked up on another machine; its state here was saved on {host} as {saved}",
+        ),
+        Gone { saved: None } => format!(
+            "{} was picked up on another machine; nothing was done here since",
             ws.name
-        ))),
-    }
+        ),
+    }))
 }
 
 /// Turn sync off, on the host and while the workspace is active there. A
@@ -133,6 +156,7 @@ pub async fn off(store: &Store, dirs: &Dirs, ws: &Workspace) -> Result<String> {
     let sync = store
         .workspace_sync(ws.id)?
         .ok_or_else(|| Error::UserInput(format!("{} is not synced", ws.name)))?;
+    let _lock = lock::acquire(dirs, &sync.uuid, lock::WAIT).await?;
     if let Some(host) = sync.host {
         if hosts(store, &host, &sync.uuid).await.is_ok_and(|has| !has) {
             store.delete_workspace_sync(ws.id)?;
@@ -146,7 +170,7 @@ pub async fn off(store: &Store, dirs: &Dirs, ws: &Workspace) -> Result<String> {
             ws.name
         )));
     }
-    let repo = repo_path(store, ws)?;
+    let repo = send::repo_of(store, ws)?.path;
     let me = store.machine_id()?;
     let kept = host::forget(store, dirs, &repo, ws.id, &sync.uuid, &me, None)
         .await
@@ -201,7 +225,14 @@ pub async fn list(store: &Store) -> Result<Listing> {
             repos.insert(url, r.name);
         }
     }
-    let here = host::info(store)?;
+    let mut here = host::info(store)?;
+    // A tombstone only matters where there is a copy left.
+    here.workspaces.retain(|w| w.archived_at.is_none());
+    let copies: Vec<String> = store
+        .workspace_syncs()?
+        .into_iter()
+        .map(|s| s.uuid)
+        .collect();
     let me = here.machine.id.clone();
     let hosts = shared_hosts::list(store)?;
     let asked = hosts.iter().map(async |h| -> Result<Info> {
@@ -230,7 +261,11 @@ pub async fn list(store: &Store) -> Result<Listing> {
         match answer {
             // A machine can be listed twice, or be this one.
             Ok(info) if !seen.insert(info.machine.id.clone()) => {}
-            Ok(info) => add(Some(h.name), info),
+            Ok(mut info) => {
+                let known = |w: &Hosted| w.archived_at.is_none() || copies.contains(&w.uuid);
+                info.workspaces.retain(known);
+                add(Some(h.name), info);
+            }
             Err(e) => out.failed.push(Failed {
                 host: h.name,
                 error: e.reason(),
@@ -250,6 +285,7 @@ pub fn render(list: &Listing) -> String {
     for w in &list.workspaces {
         let h = &w.hosted;
         let active = match &h.active {
+            _ if h.archived_at.is_some() => "archived".to_string(),
             _ if w.active_here => "active here".to_string(),
             Some(m) => format!("active on {}", m.name),
             None => "not active".into(),

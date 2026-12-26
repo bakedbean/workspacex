@@ -5,6 +5,7 @@
 //! handles GitHub PR-lifecycle detection via `gh`.
 
 pub mod forge;
+pub mod snapshot;
 
 use crate::error::{Error, Result};
 use std::path::{Path, PathBuf};

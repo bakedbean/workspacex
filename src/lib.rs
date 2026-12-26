@@ -10,6 +10,7 @@ pub mod error;
 pub mod git;
 pub mod mobile;
 pub mod pty;
+pub mod sync;
 #[doc(hidden)]
 pub mod test_support;
 pub mod ui;

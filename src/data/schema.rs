@@ -18,7 +18,7 @@ use crate::error::Result;
 
 /// The `user_version` the last step of `migrate()` sets. Bump it with each
 /// new step.
-pub(crate) const SCHEMA_VERSION: i64 = 37;
+pub(crate) const SCHEMA_VERSION: i64 = 38;
 
 impl Store {
     pub(crate) fn migrate(&self) -> Result<()> {
@@ -312,6 +312,10 @@ impl Store {
             self.add_column_if_missing("agent_messages", "delivery", "delivery TEXT")?;
             self.conn().execute("PRAGMA user_version = 37", [])?;
         }
+        if v < 38 {
+            self.conn().execute_batch(SCHEMA_V38_SYNC)?;
+            self.conn().execute("PRAGMA user_version = 38", [])?;
+        }
         debug_assert_eq!(
             self.conn()
                 .query_row("PRAGMA user_version", [], |r| r.get::<_, i64>(0))?,
@@ -438,6 +442,36 @@ CREATE TABLE IF NOT EXISTS share_requests (
     claimed_at   INTEGER,
     finished_at  INTEGER,
     error        TEXT
+);
+";
+
+// Synced workspaces (see `data::sync`). `workspace_sync` is this machine's
+// side, `sync_host` the record a host keeps. No foreign key: `sync_host` rows
+// describe workspaces that may only exist on another machine.
+const SCHEMA_V38_SYNC: &str = "
+CREATE TABLE IF NOT EXISTS workspace_sync (
+    workspace_id INTEGER PRIMARY KEY,
+    uuid         TEXT NOT NULL UNIQUE,
+    host         TEXT,
+    epoch        INTEGER NOT NULL,
+    active       INTEGER NOT NULL,
+    left_head    TEXT,
+    left_work    TEXT
+);
+CREATE TABLE IF NOT EXISTS sync_host (
+    uuid           TEXT PRIMARY KEY,
+    origin         TEXT NOT NULL,
+    slug           TEXT NOT NULL,
+    epoch          INTEGER NOT NULL,
+    active_id      TEXT,
+    active_name    TEXT,
+    head           TEXT,
+    work           TEXT,
+    bundle         TEXT,
+    synced_at      INTEGER,
+    requested_id   TEXT,
+    requested_name TEXT,
+    requested_wait INTEGER NOT NULL DEFAULT 0
 );
 ";
 

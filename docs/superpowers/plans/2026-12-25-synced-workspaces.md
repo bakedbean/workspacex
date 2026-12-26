@@ -1,20 +1,23 @@
-# Synced Workspaces Phase 1 (manual pickup) Implementation Plan
+# Synced Workspaces Implementation Plan
 
-**Goal:** `wsx workspace release` on one machine and `wsx workspace pickup` on
-another carry a Claude workspace across with its code state and conversation.
+**Goal:** Turn sync on for a workspace, then press Enter on it from any machine to
+continue it there, code and conversation included.
 
 **Spec:** `docs/superpowers/specs/2026-12-25-synced-workspaces-design.md`
 
-**Not in this phase:** background sync, pickup requests, dashboard badges and
-prompts, divergence merging, agent kinds other than Claude, `--sync` on create.
+**Not included:** merging diverged work in the dashboard; agent kinds other than
+Claude.
+
+**Stages (one stacked PR each):** 1 foundation (tasks 1-3), 2 transport (4-5),
+3 handover (6-7), 4 dashboard (8), 5 docs (9).
 
 ## CLI
 
 ```
 wsx workspace sync on|off <repo> <slug>
 wsx workspace sync list [--json]            # hosted here + on every shared host
-wsx workspace release <repo> <slug>         # stop agents, sync, give up ownership
-wsx workspace pickup <repo> <slug> [--host <name>] [--force]
+wsx workspace create … --sync
+wsx workspace pickup <repo> <slug> [--host <name>]   # same as Enter on the row
 wsx sync-host <verb> …                      # internal, run over ssh
 ```
 
@@ -31,7 +34,7 @@ wsx sync-host <verb> …                      # internal, run over ssh
 
 ## Review focus
 
-- A release that fails at any step leaves this machine active.
+- A handover that fails at any step leaves the old machine active.
 - Two machines picking up at once: exactly one wins.
 - A stale machine's sync is refused and its work is saved, not dropped.
 - Picking up over a worktree edited while inactive.
@@ -59,8 +62,8 @@ wsx sync-host <verb> …                      # internal, run over ssh
 - `sync_host` (as host): UUID, origin URL, slug, active machine (NULL = released),
   epoch, head, work, bundle path, synced_at.
 - `machine_id` setting, created on first use.
-- Epoch transitions as single immediate transactions: `commit_sync`, `release`,
-  `claim`.
+- Epoch transitions as single immediate transactions: `commit_sync`,
+  `request_pickup`, `release`, `claim`.
 - Extend `delete_workspace` to clear `workspace_sync`.
 
 - [ ] Tests: migration from v37; stale epoch refused; two claims, one winner;
@@ -83,44 +86,58 @@ wsx sync-host <verb> …                      # internal, run over ssh
 - `begin <uuid>`: returns the repo path and a staging ref prefix.
 - `commit <uuid> --epoch <n> [--release]`: bundle on stdin; checks the epoch, then
   promotes staged refs and records the sync.
-- `claim <uuid> --machine <id> [--force]`; `bundle <uuid>` streams it back.
+- `request <uuid> --machine <id>` records a pickup request; `poll <uuid>` lets the
+  active machine see it.
+- `claim <uuid> --machine <id> [--force]` (`--force`: the user chose the last sync); `bundle <uuid>` streams it back.
 - A stale commit stores its refs under `diverged/<machine>-<epoch>`.
 - Hosted-here callers use the same functions without ssh.
 
 - [ ] Tests: interrupted staging leaves the last sync usable; stale commit is kept
   as diverged.
 
-### Task 5: Stopping agents for a release
+### Task 5: Sync on and off (`src/commands/sync.rs`)
 
-- The CLI cannot kill a dashboard's direct agents. Follow `share_requests.rs` and
-  `drain_share_requests` (`src/app/session.rs`): enqueue, owning dashboard claims,
-  calls `harvest_session_identities`, kills the sessions, reports back.
-- tmux sessions are ended with `kill_tmux_sessions_for`.
-- Attaching to a workspace that is not active here is refused, beside
-  `attach_is_blocked`, naming the machine it is on and the pickup command. Message
-  delivery must not spawn an agent there either.
-
-- [ ] Tests: direct and tmux agents both stop; no dashboard and no agents still
-  releases; attach and message delivery refused while inactive.
-
-### Task 6: `sync on|off`, `sync list`, `release`, `pickup`
-
-- Parse and actions in `src/cli/parse/workspace.rs`, `src/cli/action.rs`; logic in
-  `src/commands/sync.rs`.
+- Parse and actions in `src/cli/parse/workspace.rs`, `src/cli/action.rs`.
 - Repos matched by normalized `origin` URL (scp-style, ssh and https forms equal;
   `.git` ignored).
 - Code travels by `git push` / `git fetch` with `GIT_SSH_COMMAND` set from
   `WSX_SSH_BIN`, to `<dest>:<repo path from begin>`.
-- Pickup order: check the repo and any existing copy, claim, fetch, create or
-  reuse the worktree, restore, unpack the bundle, write rows, run setup on first
-  pickup, queue the "you moved" note to the agent.
-- `sync on` prints that other machines need ssh access to this one.
+- `sync on` does a first sync and prints that other machines need ssh access here.
+
+- [ ] Tests: URL forms; on, list, off; off refused when not host or not active.
+
+### Task 6: Handover on the machine being left
+
+- Background task: sync on turn end, on quit and every 30s if changed; poll for a
+  pickup request every 10s.
+- On a request: stop agents, final sync, release. Follow `drain_share_requests`
+  (`src/app/session.rs`): `harvest_session_identities` first, then kill direct
+  sessions and `kill_tmux_sessions_for`. "When the turn ends" waits for that.
+- Attaching while inactive is refused beside `attach_is_blocked`; message delivery
+  must not spawn an agent either.
+
+- [ ] Tests: direct and tmux agents both stop; a failed final sync does not
+  release; attach and delivery refused while inactive.
+
+### Task 7: Pickup on the machine moved to
+
+- Order: check the repo and any existing copy, request, wait up to 30s, claim,
+  fetch, create or reuse the worktree, restore, unpack, write rows, run setup on
+  first pickup, queue the "you moved" note.
 
 - [ ] Integration tests with two state directories, two clones and a fake ssh:
-  A→B→A round trip; the host as either end; edited inactive copy; `--force` then
-  the stale side releasing; name clash gets a suffix; retry after a failed restore.
+  A→B→A round trip; the host as either end; edited inactive copy; take-over then
+  the stale side syncing; name clash gets a suffix; retry after a failed restore.
 
-### Task 7: Docs and manual test
+### Task 8: Dashboard
+
+- Refresh synced workspaces from each `shared_hosts` entry every 30s.
+- Rows and badges from the spec, the sync toggle, and the pickup prompt (now / when
+  the turn ends; keep waiting / take over from the last sync).
+
+- [ ] Tests: each badge; prompt transitions; an unreachable host names itself.
+
+### Task 9: Docs and manual test
 
 - Book: CLI reference and a "Synced workspaces" page. `skills/wsx/SKILL.md` CLI
   surface.

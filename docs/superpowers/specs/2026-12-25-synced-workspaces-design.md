@@ -252,15 +252,12 @@ filesystem and git 2.50; large repos and transcripts.
 - **Manual:** a `docs/manual-tests` procedure between a Mac and a Linux
   machine, hosting in each direction.
 
-## Phasing
+## Delivery
 
-1. **Manual pickup:** `sync on|off`, `release` and `pickup` in the CLI, with the
-   per-workspace host store, epochs and both restore paths. `wsx workspace release`
-   on the machine being left stops the agents, syncs and gives up ownership.
-   `pickup` refuses a workspace that has not been released, unless `--force` is
-   given, which takes over from the last sync.
-2. **Background sync:** automatic syncs, pickup requests, dashboard badges and
-   prompts. This is the point where the goal is met.
-3. **Later:** divergence merging in the dashboard, then other agent kinds.
+One feature, built as stacked PRs and documented for users only when the last one
+lands: foundation (snapshots, store, bundle), transport (host verbs, sync on/off),
+handover (background sync, pickup requests, stopping agents), dashboard (badges,
+toggle, prompt) and docs.
 
-In phase 1, `diverged` work is saved and reported but resolved by hand.
+**Later:** merging diverged work in the dashboard, then agent kinds other than
+Claude. Until then diverged work is saved and reported, and resolved by hand.

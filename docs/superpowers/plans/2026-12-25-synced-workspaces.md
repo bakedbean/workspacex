@@ -106,7 +106,8 @@ wsx sync-host <verb> …                      # internal, run over ssh
 - `sync on` does a first sync and prints that other machines need ssh access here.
   When sync is on already it syncs again. On an active copy whose host was removed
   from `shared_hosts`, this machine becomes the host; a host that is listed but
-  unreachable is an error.
+  unreachable, or no longer has the workspace, is an error.
+- `sync off` on a copy whose host no longer has the workspace just unlinks it.
 
 - [x] Tests: URL forms; on, list, off; off refused when not host or not active.
 

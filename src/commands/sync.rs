@@ -25,16 +25,23 @@ pub async fn on(store: &Store, dirs: &Dirs, ws: &Workspace) -> Result<String> {
             ws.name
         )));
     }
-    if let Some(sync) = store.workspace_sync(ws.id)? {
+    let before = store.workspace_sync(ws.id)?;
+    if let Some(sync) = &before {
         if !sync.active {
             return Err(Error::UserInput(format!(
                 "{} is synced and active on another machine",
                 ws.name
             )));
         }
-        match &sync.host {
-            Some(name) if !still_hosted(store, name, &sync.uuid).await? => {}
-            _ => return resync(store, dirs, ws, &sync).await,
+        // A host the user removed from `shared_hosts` is gone for good. One
+        // that is listed but doesn't have the workspace, or doesn't answer,
+        // is an error: hosting it here as well could fork it.
+        let gone = match &sync.host {
+            Some(name) => shared_hosts::lookup(store, name)?.is_none(),
+            None => false,
+        };
+        if !gone {
+            return resync(store, dirs, ws, sync).await;
         }
     }
     let url = origin::of(&repo_path(store, ws)?).await.ok_or_else(|| {
@@ -45,7 +52,6 @@ pub async fn on(store: &Store, dirs: &Dirs, ws: &Workspace) -> Result<String> {
     // Other machines name the repo by its origin, so it must be unambiguous.
     origin::find_repo(store, &url).await?;
 
-    let before = store.workspace_sync(ws.id)?;
     let me = host::this_machine(store)?;
     let sync = WorkspaceSync {
         workspace_id: ws.id,
@@ -55,15 +61,20 @@ pub async fn on(store: &Store, dirs: &Dirs, ws: &Workspace) -> Result<String> {
         active: true,
         left: None,
     };
-    store.host_sync(&sync.uuid, &url, &ws.name, &me)?;
-    store.put_workspace_sync(&sync)?;
+    store.start_hosting(&sync, before.as_ref(), &url, &ws.name, &me)?;
     if let Err(e) = send::send(store, dirs, ws, &sync).await {
-        match &before {
-            Some(b) => store.put_workspace_sync(b)?,
-            None => store.delete_workspace_sync(ws.id)?,
-        }
         // The first error is the one to report.
-        let _ = host::forget(store, dirs, &repo_path(store, ws)?, &sync.uuid, &me.id).await;
+        let repo = repo_path(store, ws)?;
+        let _ = host::forget(
+            store,
+            dirs,
+            &repo,
+            ws.id,
+            &sync.uuid,
+            &me.id,
+            before.as_ref(),
+        )
+        .await;
         return Err(e);
     }
     Ok(format!(
@@ -74,22 +85,10 @@ pub async fn on(store: &Store, dirs: &Dirs, ws: &Workspace) -> Result<String> {
     ))
 }
 
-/// Whether `host` still has the workspace. One the user removed from
-/// `shared_hosts` is gone for good; one that merely doesn't answer is an
-/// error, since hosting it here as well would fork it.
-async fn still_hosted(store: &Store, host: &str, uuid: &str) -> Result<bool> {
-    let Some(h) = shared_hosts::lookup(store, host)? else {
-        return Ok(false);
-    };
-    let out = shared_hosts::sync_host(&h, &Verb::Info, None)
-        .await
-        .map_err(|e| {
-            Error::UserInput(format!(
-                "{}\nif {host} is gone for good, remove it from shared_hosts and turn sync \
-                 on again to host the workspace here",
-                e.reason()
-            ))
-        })?;
+/// Whether `host` has the workspace. An error when it can't be asked.
+async fn hosts(store: &Store, host: &str, uuid: &str) -> Result<bool> {
+    let host = send::lookup_host(store, host)?;
+    let out = shared_hosts::sync_host(&host, &Verb::Info, None).await?;
     let info: Info = serde_json::from_slice(&out)?;
     Ok(info.workspaces.iter().any(|w| w.uuid == uuid))
 }
@@ -100,6 +99,21 @@ async fn resync(
     ws: &Workspace,
     sync: &WorkspaceSync,
 ) -> Result<String> {
+    if let Some(host) = &sync.host {
+        let has = hosts(store, host, &sync.uuid).await.map_err(|e| {
+            Error::UserInput(format!(
+                "{}\nif {host} is gone for good, remove it from shared_hosts and turn sync \
+                 on again to host the workspace here",
+                e.reason()
+            ))
+        })?;
+        if !has {
+            return Err(Error::UserInput(format!(
+                "{host} doesn't host {} (anymore); to host it here, turn sync off here first",
+                ws.name
+            )));
+        }
+    }
     let host = sync.host.as_deref().unwrap_or("this machine");
     match send::send(store, dirs, ws, sync).await? {
         Committed::Accepted => Ok(format!(
@@ -113,12 +127,20 @@ async fn resync(
     }
 }
 
-/// Turn sync off, on the host and while the workspace is active there.
+/// Turn sync off, on the host and while the workspace is active there. A
+/// copy whose host no longer has the workspace is just unlinked.
 pub async fn off(store: &Store, dirs: &Dirs, ws: &Workspace) -> Result<String> {
     let sync = store
         .workspace_sync(ws.id)?
         .ok_or_else(|| Error::UserInput(format!("{} is not synced", ws.name)))?;
     if let Some(host) = sync.host {
+        if hosts(store, &host, &sync.uuid).await.is_ok_and(|has| !has) {
+            store.delete_workspace_sync(ws.id)?;
+            return Ok(format!(
+                "sync is off for {}; {host} no longer hosted it",
+                ws.name
+            ));
+        }
         return Err(Error::UserInput(format!(
             "{} is hosted on {host}; turn sync off there",
             ws.name
@@ -126,7 +148,7 @@ pub async fn off(store: &Store, dirs: &Dirs, ws: &Workspace) -> Result<String> {
     }
     let repo = repo_path(store, ws)?;
     let me = store.machine_id()?;
-    let kept = host::forget(store, dirs, &repo, &sync.uuid, &me)
+    let kept = host::forget(store, dirs, &repo, ws.id, &sync.uuid, &me, None)
         .await
         .map_err(|e| {
             Error::UserInput(format!(
@@ -135,7 +157,6 @@ pub async fn off(store: &Store, dirs: &Dirs, ws: &Workspace) -> Result<String> {
                 e.reason()
             ))
         })?;
-    store.delete_workspace_sync(ws.id)?;
     let mut report = format!(
         "sync is off for {}; copies on other machines are stale now",
         ws.name

@@ -340,6 +340,44 @@ fn a_host_that_does_not_answer_is_named_and_not_replaced() {
 }
 
 #[test]
+fn a_host_without_the_workspace_is_not_replaced_until_sync_is_turned_off() {
+    let net = Net::new(&["a", "b", "c"]);
+    net.create("a", "feat", &["--sync"]);
+    let sync = net.take_over("b", "a", "copy");
+    // `a` now names another machine, while the real host still has it.
+    net.ok("b", &["config", "set", "shared_hosts", "a=m@c"]);
+    let err = net.sync("b", "on", "copy").2;
+    assert!(err.contains("a doesn't host copy"), "{err}");
+    let link = || {
+        let id = net.workspace("b", "copy").id;
+        net.store("b").workspace_sync(id).unwrap()
+    };
+    assert_eq!(link(), Some(sync));
+    let (ok, _, err) = net.sync("b", "off", "copy");
+    assert!(ok, "{err}");
+    assert_eq!(link(), None);
+    assert!(net.sync("b", "on", "copy").0);
+}
+
+#[test]
+fn a_tracked_file_in_sync_include_is_refused_before_it_is_stored() {
+    let net = Net::new(&["a"]);
+    net.create("a", "feat", &[]);
+    let ws = net.workspace("a", "feat");
+    sh(
+        &ws.worktree_path,
+        "mkdir conf; echo template > conf/.env; git add -f conf/.env; \
+         git -c user.name=t -c user.email=t@t commit -qm conf; echo s3cret > conf/.env",
+    );
+    net.ok("a", &["repo", "set-sync-include", "its a", "conf"]);
+    let err = net.sync("a", "on", "feat").2;
+    assert!(err.contains("conf/.env is in sync_include"), "{err}");
+    let blob = sh(&ws.worktree_path, "git hash-object conf/.env");
+    let check = format!("git cat-file -e {blob} 2>/dev/null && echo stored || echo absent");
+    assert_eq!(sh(&ws.worktree_path, &check), "absent");
+}
+
+#[test]
 fn sync_on_that_fails_leaves_nothing_behind() {
     let net = Net::new(&["a"]);
     net.create("a", "feat", &[]);

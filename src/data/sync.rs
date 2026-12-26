@@ -282,14 +282,55 @@ impl Store {
         Ok(())
     }
 
-    /// Stop hosting a workspace, unless it is active on a machine other than
-    /// `by` (or on none, between a release and the next claim). Returns
-    /// whether it stopped.
-    pub fn unhost_active(&self, uuid: &str, by: &str) -> Result<bool> {
-        Ok(self.conn().execute(
+    /// Turn sync on: host `sync` here, active on `owner`, and link the local
+    /// workspace to it, together. Refuses when the workspace's link is no
+    /// longer `before`, because another command changed it.
+    pub fn start_hosting(
+        &self,
+        sync: &WorkspaceSync,
+        before: Option<&WorkspaceSync>,
+        origin: &str,
+        slug: &str,
+        owner: &Machine,
+    ) -> Result<()> {
+        let tx = Transaction::new_unchecked(self.conn(), TransactionBehavior::Immediate)?;
+        if self.workspace_sync(sync.workspace_id)?.as_ref() != before {
+            return Err(Error::UserInput(format!(
+                "another command is changing sync for {slug}"
+            )));
+        }
+        self.host_sync(&sync.uuid, origin, slug, owner)?;
+        self.put_workspace_sync(sync)?;
+        tx.commit()?;
+        Ok(())
+    }
+
+    /// Undo `start_hosting`: drop the host's record and the local link
+    /// together, the link going back to `before`. Changes nothing and returns
+    /// `false` unless the workspace is active on `owner`.
+    pub fn stop_hosting(
+        &self,
+        id: WorkspaceId,
+        uuid: &str,
+        owner: &str,
+        before: Option<&WorkspaceSync>,
+    ) -> Result<bool> {
+        let tx = Transaction::new_unchecked(self.conn(), TransactionBehavior::Immediate)?;
+        let stopped = self.conn().execute(
             "DELETE FROM sync_host WHERE uuid = ?1 AND active_id = ?2",
-            [uuid, by],
-        )? > 0)
+            [uuid, owner],
+        )? > 0;
+        if !stopped {
+            return Ok(false);
+        }
+        if self.workspace_sync(id)?.is_some_and(|s| s.uuid == uuid) {
+            match before {
+                Some(b) => self.put_workspace_sync(b)?,
+                None => self.delete_workspace_sync(id)?,
+            }
+        }
+        tx.commit()?;
+        Ok(true)
     }
 
     /// Run `f` on the current row in one immediate transaction, so that two
@@ -590,14 +631,47 @@ mod tests {
         assert!(s.repo_sync_include(id).unwrap().is_empty());
     }
 
+    fn link(uuid: &str) -> WorkspaceSync {
+        WorkspaceSync {
+            workspace_id: WorkspaceId(7),
+            uuid: uuid.into(),
+            host: None,
+            epoch: 1,
+            active: true,
+            left: None,
+        }
+    }
+
+    #[test]
+    fn hosting_starts_once_and_both_rows_go_together() {
+        let s = Store::open_in_memory().unwrap();
+        let start = |uuid, before: Option<&WorkspaceSync>| {
+            s.start_hosting(&link(uuid), before, "o", "slug", &m("a"))
+        };
+        start("u", None).unwrap();
+        assert!(start("v", None).is_err(), "both saw no link");
+        assert_eq!(s.hosted_syncs().unwrap().len(), 1);
+        // Hosting it anew, then failing, brings the earlier link back.
+        let before = link("u");
+        start("v", Some(&before)).unwrap();
+        let id = WorkspaceId(7);
+        assert!(s.stop_hosting(id, "v", "a", Some(&before)).unwrap());
+        assert_eq!(s.workspace_sync(id).unwrap(), Some(before));
+        assert!(s.stop_hosting(id, "u", "a", None).unwrap());
+        assert_eq!(s.workspace_sync(id).unwrap(), None);
+        assert!(s.hosted_syncs().unwrap().is_empty());
+    }
+
     #[test]
     fn only_the_active_machine_can_end_hosting() {
         let s = hosted();
+        s.put_workspace_sync(&link("u")).unwrap();
+        let stop = |by| s.stop_hosting(WorkspaceId(7), "u", by, None).unwrap();
         commit(&s, "a", 1, "1", true);
-        assert!(!s.unhost_active("u", "a").unwrap(), "released");
+        assert!(!stop("a"), "released");
         s.claim_sync("u", &m("b"), None).unwrap();
-        assert!(!s.unhost_active("u", "a").unwrap(), "active on b");
-        assert!(s.unhost_active("u", "b").unwrap());
-        assert!(s.hosted_syncs().unwrap().is_empty());
+        assert!(!stop("a"), "active on b");
+        assert!(s.workspace_sync(WorkspaceId(7)).unwrap().is_some());
+        assert!(stop("b"));
     }
 }

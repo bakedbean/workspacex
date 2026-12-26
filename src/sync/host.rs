@@ -16,9 +16,10 @@
 
 use crate::commands::shared_hosts::remote_arg;
 use crate::config::Dirs;
-use crate::data::store::{Store, now_ms};
+use crate::data::store::{Store, WorkspaceId, now_ms};
 use crate::data::sync::{
-    ClaimOutcome, CommitOutcome, HostedSync, Machine, NewSync, PickupRequest, is_uuid, new_uuid,
+    ClaimOutcome, CommitOutcome, HostedSync, Machine, NewSync, PickupRequest, WorkspaceSync,
+    is_uuid, new_uuid,
 };
 use crate::error::{Error, Result};
 use crate::git::snapshot::{Snapshot, plumbing};
@@ -347,7 +348,7 @@ async fn sweep(repo: &Path, dir: &Path, row: &HostedSync) {
     for entry in std::fs::read_dir(dir).into_iter().flatten().flatten() {
         let name = entry.file_name();
         let name = name.to_string_lossy();
-        let token = name.trim_end_matches(".part").trim_end_matches(".tar");
+        let token = name.split('.').next().unwrap_or_default();
         if Some(name.as_ref()) != current && expired(token) {
             let _ = std::fs::remove_file(entry.path());
         }
@@ -365,11 +366,17 @@ pub async fn commit(store: &Store, dirs: &Dirs, c: &Commit, input: impl Read) ->
     let before = hosted(store, &c.uuid)?;
     let repo = origin::find_repo(store, &before.origin).await?.path;
     let dir = dirs.sync_dir().join(&c.uuid);
-    let name = format!("{}.tar", c.staged);
+    // Each attempt has its own file, so that cleaning up after one can't
+    // delete what another one stored.
+    let mine = format!("{}.", c.staged);
+    let name = format!("{mine}{:016x}.tar", rand::random::<u64>());
     let file = dir.join(&name);
-    // Repeated because the answer got lost. Going on would end in an error,
-    // and its cleanup would delete the recorded bundle.
-    if before.last.as_ref().is_some_and(|l| l.bundle == name) {
+    // Repeated because the answer got lost.
+    if before
+        .last
+        .as_ref()
+        .is_some_and(|l| l.bundle.starts_with(&mine))
+    {
         return Ok(Committed::Accepted);
     }
 
@@ -401,7 +408,7 @@ pub async fn commit(store: &Store, dirs: &Dirs, c: &Commit, input: impl Read) ->
             if point_refs(store, &repo, &c.uuid).await.is_ok() {
                 let _ = plumbing(&repo, &["update-ref", "-d", &staging]).await;
             }
-            if let Some(old) = before.last.filter(|l| l.bundle != name) {
+            if let Some(old) = before.last {
                 let _ = std::fs::remove_file(dir.join(old.bundle));
             }
         }
@@ -515,17 +522,21 @@ pub fn open_bundle(store: &Store, dirs: &Dirs, uuid: &str) -> Result<std::fs::Fi
         .map_err(|e| Error::UserInput(format!("can't read the sync {}: {e}", path.display())))
 }
 
-/// Stop hosting `uuid`, which must be active on `me`, and drop its refs and
-/// bundles. Diverged work is kept; its refs are returned.
+/// Stop hosting `uuid`, the workspace `ws` here, which must be active on
+/// `me`. Its link goes back to `before`. Then drop the refs and bundles:
+/// being cut short there only leaves files behind. Diverged work is kept;
+/// its refs are returned.
 pub async fn forget(
     store: &Store,
     dirs: &Dirs,
     repo: &Path,
+    ws: WorkspaceId,
     uuid: &str,
     me: &str,
+    before: Option<&WorkspaceSync>,
 ) -> Result<Vec<String>> {
     let row = hosted(store, uuid)?;
-    if !store.unhost_active(uuid, me)? {
+    if !store.stop_hosting(ws, uuid, me, before)? {
         return Err(Error::UserInput(match row.active.filter(|m| m.id != me) {
             Some(m) => format!("it is active on {}; pick it up here first", m.name),
             None => "it is between two machines; pick it up here first".into(),
@@ -760,6 +771,44 @@ mod tests {
         }
     }
 
+    /// Input that lets another commit of the same token finish first.
+    struct Overtaken<'a, F: FnMut()>(&'a [u8], F, bool);
+
+    impl<F: FnMut()> Read for Overtaken<'_, F> {
+        fn read(&mut self, buf: &mut [u8]) -> std::io::Result<usize> {
+            if !std::mem::replace(&mut self.2, true) {
+                (self.1)();
+            }
+            self.0.read(buf)
+        }
+    }
+
+    #[tokio::test(flavor = "multi_thread")]
+    async fn an_overtaken_attempt_does_not_harm_the_accepted_one() {
+        let fx = fx();
+        let (token, s) = fx.stage("one").await;
+        let b = a_bundle("one");
+        let c = Commit {
+            uuid: ID.into(),
+            machine: A.into(),
+            epoch: 1,
+            staged: token.clone(),
+            bytes: b.len() as u64,
+            release: false,
+        };
+        let winner = || {
+            let run = fx.commit(A, 1, &token, &b, b.len());
+            let done =
+                tokio::task::block_in_place(|| tokio::runtime::Handle::current().block_on(run));
+            assert_eq!(done.unwrap(), Committed::Accepted);
+        };
+        let late = commit(&fx.store, &fx.dirs, &c, Overtaken(&b, winner, false)).await;
+        assert!(late.is_err(), "its staging ref is gone");
+        assert_eq!(poll(&fx.store, ID).unwrap().work, Some(s.work));
+        assert_eq!(fx.read(), b);
+        assert_eq!(fx.files().len(), 1);
+    }
+
     #[tokio::test]
     async fn leftovers_are_swept_once_they_are_old() {
         let fx = fx();
@@ -806,7 +855,10 @@ mod tests {
         assert!(!fx.refs().contains("staging"));
 
         // Turning sync off is up to the active machine, and keeps that work.
-        let off = async |me| forget(&fx.store, &fx.dirs, &fx.repo, ID, me).await;
+        let off = async |me| {
+            let ws = WorkspaceId(7);
+            forget(&fx.store, &fx.dirs, &fx.repo, ws, ID, me, None).await
+        };
         assert!(
             off(A)
                 .await

@@ -55,9 +55,9 @@ impl Net {
         );
         std::fs::write(&ssh, script).unwrap();
         std::fs::set_permissions(&ssh, std::fs::Permissions::from_mode(0o755)).unwrap();
-        // An agent that notes how it was started and then stays. A fresh name
-        // for each start, so that a test can tell them apart.
-        let agent = "#!/bin/sh\ncd \"$HOME\"\necho \"$@\" >> starts\necho $$ > pid.tmp\n\
+        // An agent that notes how it was started and then stays.
+        // wsx runs it with `--version` ahead of time on macOS.
+        let agent = "#!/bin/sh\n[ \"$1\" = --version ] && exit\ncd \"$HOME\"\necho \"$@\" >> starts\necho $$ > pid.tmp\n\
                      mv pid.tmp pid\nexec sleep 300\n";
         std::fs::write(root.join("agent"), agent).unwrap();
         std::fs::set_permissions(root.join("agent"), std::fs::Permissions::from_mode(0o755))

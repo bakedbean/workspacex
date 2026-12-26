@@ -20,7 +20,7 @@ use crate::sync::bundle::{self, Agent, Manifest};
 use crate::sync::handover::{self, Standing};
 use crate::sync::host::{self, Claimed, Hosted};
 use crate::sync::link::Link;
-use crate::sync::send::{MOVED, NO_SESSION, check_ignored, shared_name};
+use crate::sync::send::{Fingerprint, MOVED, NO_SESSION, check_ignored, shared_name};
 use crate::sync::{lock, origin};
 use rusqlite::{Transaction, TransactionBehavior};
 use std::path::{Path, PathBuf};
@@ -185,6 +185,8 @@ pub async fn pickup(
             ws.name, ws.branch
         ));
     }
+    let files = bundle::files_stamp(manifest, &transcripts, &ws.worktree_path, &include)?;
+    sync.sent = Some(Fingerprint::picked_up(&to, files));
     remove_agents(store, &ws, manifest)?;
     activate(store, &ws, &sync, epoch, manifest)?;
     // Setup can take minutes, and the workspace is in use from here on.
@@ -754,7 +756,6 @@ fn activate(
         active: true,
         leaving: false,
         left: None,
-        sent: None,
         diverged: None,
         ..sync.clone()
     })?;
@@ -835,4 +836,107 @@ async fn set_up(
     };
     store.set_setup_status(ws.id, status)?;
     Ok(note)
+}
+
+#[cfg(test)]
+mod tests {
+    use super::*;
+    use crate::data::sync::{Machine, new_uuid};
+
+    const OTHER: &str = "31779d79-0e0b-42d1-afd4-67eab976c811";
+
+    /// A workspace hosted here and active on another machine that never
+    /// answers.
+    fn held() -> (Store, Target) {
+        let store = Store::open_in_memory().unwrap();
+        let other = Machine {
+            id: OTHER.into(),
+            name: "laptop".into(),
+        };
+        let uuid = new_uuid();
+        store.host_sync(&uuid, "o", "feat", &other).unwrap();
+        let target = Target {
+            link: Link::Here,
+            uuid,
+            slug: "feat".into(),
+        };
+        (store, target)
+    }
+
+    #[tokio::test]
+    async fn a_request_nobody_answers_is_withdrawn() {
+        let (store, target) = held();
+        let opts = Options {
+            wait: Duration::ZERO,
+            ..Options::default()
+        };
+        let e = wait_for_release(&store, &target, &opts).await.unwrap_err();
+        let e = e.to_string();
+        assert!(e.contains("laptop did not hand over feat"), "{e}");
+        assert!(e.contains("`--take-over 1`"), "{e}");
+        let row = store.hosted_sync(&target.uuid).unwrap().unwrap();
+        assert_eq!((row.request, row.epoch), (None, 1));
+        assert_eq!(row.active.unwrap().id, OTHER);
+    }
+
+    #[tokio::test]
+    async fn giving_up_withdraws_the_request() {
+        let (store, target) = held();
+        let opts = Options::default();
+        let give_up = async {
+            while store
+                .hosted_sync(&target.uuid)
+                .unwrap()
+                .unwrap()
+                .request
+                .is_none()
+            {
+                tokio::time::sleep(Duration::from_millis(10)).await;
+            }
+            opts.cancel.cancel();
+        };
+        let (waited, ()) = tokio::join!(wait_for_release(&store, &target, &opts), give_up);
+        assert!(matches!(waited, Err(Error::Cancelled)));
+        let row = store.hosted_sync(&target.uuid).unwrap().unwrap();
+        assert_eq!(row.request, None);
+    }
+
+    #[tokio::test]
+    async fn names_from_a_bundle_are_checked() {
+        let good = Manifest {
+            version: bundle::VERSION,
+            slug: "feat".into(),
+            branch: "me/feat".into(),
+            yolo: false,
+            worktree: "/x".into(),
+            os: "linux".into(),
+            agents: vec![Agent {
+                kind: "claude".into(),
+                ordinal: 1,
+                primary: true,
+                session_id: None,
+                queued: Vec::new(),
+            }],
+            tags: Vec::new(),
+            recap: Default::default(),
+        };
+        check_manifest(&good).await.unwrap();
+        let bad = |change: fn(&mut Manifest)| {
+            let mut m = good.clone();
+            change(&mut m);
+            m
+        };
+        for m in [
+            bad(|m| m.slug = "../x".into()),
+            bad(|m| m.slug = "/x".into()),
+            bad(|m| m.slug = "-x".into()),
+            bad(|m| m.slug = "a\nb".into()),
+            bad(|m| m.branch = "--force".into()),
+            bad(|m| m.branch = "a..b".into()),
+            bad(|m| m.agents[0].kind = "later".into()),
+            bad(|m| m.agents[0].primary = false),
+        ] {
+            assert!(check_manifest(&m).await.is_err(), "{m:?}");
+        }
+    }
 }

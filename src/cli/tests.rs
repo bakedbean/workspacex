@@ -4542,3 +4542,29 @@ fn parses_workspace_sync() {
         assert!(parse(bad).is_err(), "{bad:?}");
     }
 }
+
+#[test]
+fn parse_workspace_pickup() {
+    let a = parse(&["workspace", "pickup", "demo", "feat"]).unwrap();
+    assert!(matches!(
+        a,
+        CliAction::WorkspacePickup { repo, name, host: None, take_over: None, replace_edits: false }
+            if repo == "demo" && name == "feat"
+    ));
+    let line = "workspace pickup --host mini demo --take-over 3 feat --replace-edits";
+    let a = parse(&line.split(' ').collect::<Vec<_>>()).unwrap();
+    assert!(matches!(
+        a,
+        CliAction::WorkspacePickup { host: Some(h), take_over: Some(3), replace_edits: true, .. }
+            if h == "mini"
+    ));
+    for bad in [
+        "workspace pickup demo",
+        "workspace pickup demo feat more",
+        "workspace pickup demo feat --take-over",
+        "workspace pickup demo feat --take-over soon",
+        "workspace pickup demo feat --force",
+    ] {
+        assert!(parse(&bad.split(' ').collect::<Vec<_>>()).is_err(), "{bad}");
+    }
+}

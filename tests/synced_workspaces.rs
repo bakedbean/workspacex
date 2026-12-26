@@ -5,6 +5,7 @@
 use std::os::unix::fs::PermissionsExt;
 use std::path::{Path, PathBuf};
 use std::process::Command;
+use wsx::data::messages::MessageScope;
 use wsx::data::store::{Store, Workspace};
 use wsx::data::sync::WorkspaceSync;
 
@@ -43,19 +44,29 @@ impl Net {
             "#!/bin/sh\nfor a; do case $a in m@*) to=${{a#m@}};; esac; last=$a; done\n\
              cd '{root}'\necho \"$to $last\" >> log\n\
              [ -e \"$to/down\" ] && {{ echo 'No route to host' >&2; exit 255; }}\n\
+             no=$(cat \"$to/refuse\" 2>/dev/null) && case $last in *\"$no\"*) exit 255;; esac\n\
+             lose=$(cat \"$to/lose\" 2>/dev/null) || lose='no such words'\n\
              HOME='{root}'/$to XDG_STATE_HOME='{root}'/$to/state \
-             XDG_CONFIG_HOME='{root}'/$to/config exec /bin/sh -c \"$last\"\n",
+             XDG_CONFIG_HOME='{root}'/$to/config /bin/sh -c \"$last\"\n\
+             rc=$?\ncase $last in *\"$lose\"*) rm \"$to/lose\"; exit 255;; esac\nexit $rc\n",
             root = root.display()
         );
         std::fs::write(&ssh, script).unwrap();
         std::fs::set_permissions(&ssh, std::fs::Permissions::from_mode(0o755)).unwrap();
+        // An agent that notes how it was started and then stays. A fresh name
+        // for each start, so that a test can tell them apart.
+        let agent = "#!/bin/sh\ncd \"$HOME\"\necho \"$@\" >> starts\necho $$ > pid.tmp\n\
+                     mv pid.tmp pid\nexec sleep 300\n";
+        std::fs::write(root.join("agent"), agent).unwrap();
+        std::fs::set_permissions(root.join("agent"), std::fs::Permissions::from_mode(0o755))
+            .unwrap();
         let bin = Path::new(env!("CARGO_BIN_EXE_wsx")).parent().unwrap();
         let net = Self { tmp };
         for m in machines {
             // The repo has another name and place on each machine.
             sh(
                 net.root(),
-                &format!("mkdir -p {m}/src; git clone -q o.git '{m}/src/its {m}'"),
+                &format!("mkdir -p {m}/src {m}/run {m}/tmux; git clone -q o.git '{m}/src/its {m}'"),
             );
             std::fs::write(
                 net.root().join(m).join(".profile"),
@@ -84,7 +95,6 @@ impl Net {
 
     /// Run wsx on machine `m`: whether it succeeded, stdout and stderr.
     fn wsx(&self, m: &str, args: &[&str]) -> (bool, String, String) {
-        let home = self.root().join(m);
         let mut cmd = Command::new(env!("CARGO_BIN_EXE_wsx"));
         for (k, _) in std::env::vars() {
             if k.starts_with("WSX_") {
@@ -94,14 +104,120 @@ impl Net {
         let out = cmd
             .args(args)
             .current_dir(self.root())
-            .env("HOME", &home)
-            .env("XDG_STATE_HOME", home.join("state"))
-            .env("XDG_CONFIG_HOME", home.join("config"))
-            .env("WSX_SSH_BIN", self.root().join("ssh"))
+            .envs(self.env(m))
             .output()
             .unwrap();
         let text = |b: &[u8]| String::from_utf8_lossy(b).into_owned();
         (out.status.success(), text(&out.stdout), text(&out.stderr))
+    }
+
+    /// What makes a process one of machine `m`, away from the wsx, tmux and
+    /// agents of whoever runs the tests.
+    fn env(&self, m: &str) -> Vec<(&'static str, PathBuf)> {
+        let home = self.root().join(m);
+        vec![
+            ("XDG_STATE_HOME", home.join("state")),
+            ("XDG_CONFIG_HOME", home.join("config")),
+            ("XDG_RUNTIME_DIR", home.join("run")),
+            ("TMUX_TMPDIR", home.join("tmux")),
+            ("WSX_SSH_BIN", self.root().join("ssh")),
+            ("WSX_CLAUDE_BIN", self.root().join("agent")),
+            ("HOME", home),
+        ]
+    }
+
+    /// Start the dashboard on `m`.
+    fn dashboard(&self, m: &str) -> Dashboard {
+        let size = portable_pty::PtySize {
+            rows: 40,
+            cols: 120,
+            pixel_width: 0,
+            pixel_height: 0,
+        };
+        let pty = portable_pty::native_pty_system().openpty(size).unwrap();
+        let mut cmd = portable_pty::CommandBuilder::new(env!("CARGO_BIN_EXE_wsx"));
+        for (k, _) in std::env::vars() {
+            if k.starts_with("WSX_") || k == "TMUX" {
+                cmd.env_remove(k);
+            }
+        }
+        cmd.cwd(self.root());
+        cmd.env("TERM", "xterm-256color");
+        for (k, v) in self.env(m) {
+            cmd.env(k, v);
+        }
+        let child = pty.slave.spawn_command(cmd).unwrap();
+        let mut out = pty.master.try_clone_reader().unwrap();
+        std::thread::spawn(move || std::io::copy(&mut out, &mut std::io::sink()));
+        let keys = pty.master.take_writer().unwrap();
+        let dash = Dashboard {
+            child,
+            keys,
+            _pty: pty.master,
+        };
+        let run = self.root().join(m).join("run");
+        until("the dashboard", || {
+            sh(&run, "find . -name 'tui-*.sock'").contains("sock")
+        });
+        dash
+    }
+
+    fn pickup(&self, m: &str, slug: &str, more: &[&str]) -> (bool, String, String) {
+        let repo = format!("its {m}");
+        let args = ["workspace", "pickup", &repo, slug];
+        self.wsx(m, &[&args[..], more].concat())
+    }
+
+    fn picked_up(&self, m: &str, slug: &str, more: &[&str]) -> String {
+        let (ok, out, err) = self.pickup(m, slug, more);
+        assert!(ok, "pickup on {m}: {out}{err}");
+        out
+    }
+
+    fn link(&self, m: &str, slug: &str) -> WorkspaceSync {
+        let id = self.workspace(m, slug).id;
+        self.store(m).workspace_sync(id).unwrap().unwrap()
+    }
+
+    /// Where Claude keeps the conversation of `slug` on `m`.
+    fn talk(&self, m: &str, slug: &str) -> PathBuf {
+        let path = std::fs::canonicalize(self.workspace(m, slug).worktree_path).unwrap();
+        let encoded: String = path
+            .to_string_lossy()
+            .chars()
+            .map(|c| if c.is_ascii_alphanumeric() { c } else { '-' })
+            .collect();
+        let dir = self.root().join(m).join(".claude/projects").join(encoded);
+        std::fs::create_dir_all(&dir).unwrap();
+        dir.join(format!("{SESSION}.jsonl"))
+    }
+
+    /// Give `slug` on `m` a conversation.
+    fn converse(&self, m: &str, slug: &str, text: &str) {
+        std::fs::write(self.talk(m, slug), text).unwrap();
+        let store = self.store(m);
+        let agent = &store.workspace_agents(self.workspace(m, slug).id).unwrap()[0];
+        store.set_instance_agent_session(agent.id, SESSION).unwrap();
+    }
+
+    /// Commits, staged and unstaged changes and untracked files of `slug`.
+    fn state(&self, m: &str, slug: &str) -> String {
+        sh(
+            &self.workspace(m, slug).worktree_path,
+            "git log --format=%H; git status --porcelain; git diff --cached; git diff; \
+             for f in $(git ls-files -o --exclude-standard | sort); do echo $f; cat $f; done",
+        )
+    }
+
+    /// Wait for the agent on `m` to start, and return its pid.
+    fn agent(&self, m: &str) -> i32 {
+        let pid = self.root().join(m).join("pid");
+        until("the agent", || pid.exists());
+        std::fs::read_to_string(pid)
+            .unwrap()
+            .trim()
+            .parse()
+            .unwrap()
     }
 
     fn ok(&self, m: &str, args: &[&str]) -> String {
@@ -189,6 +305,49 @@ impl Net {
         sync
     }
 }
+
+struct Dashboard {
+    child: Box<dyn portable_pty::Child + Send + Sync>,
+    keys: Box<dyn std::io::Write + Send>,
+    _pty: Box<dyn portable_pty::MasterPty + Send>,
+}
+
+impl Dashboard {
+    /// Quit as a user does, letting it finish.
+    fn quit(mut self) {
+        self.keys.write_all(b"q").unwrap();
+        self.keys.flush().unwrap();
+        until("wsx to quit", || self.child.try_wait().unwrap().is_some());
+    }
+}
+
+impl Drop for Dashboard {
+    fn drop(&mut self) {
+        let _ = self.child.kill();
+        let _ = self.child.wait();
+    }
+}
+
+fn until(what: &str, mut done: impl FnMut() -> bool) {
+    for _ in 0..400 {
+        if done() {
+            return;
+        }
+        std::thread::sleep(std::time::Duration::from_millis(100));
+    }
+    panic!("timed out waiting for {what}");
+}
+
+fn alive(pid: i32) -> bool {
+    Command::new("kill")
+        .args(["-0", &pid.to_string()])
+        .output()
+        .unwrap()
+        .status
+        .success()
+}
+
+const GIT: &str = "git -c user.name=t -c user.email=t@t";
 
 #[test]
 fn on_list_and_off() {
@@ -396,4 +555,317 @@ fn sync_on_that_fails_leaves_nothing_behind() {
     sh(&net.repo("a"), "git remote remove origin");
     let err = net.fails("a", &["workspace", "sync", "on", "its a", "feat"]);
     assert!(err.contains("origin"), "{err}");
+}
+
+#[test]
+fn there_and_back_again() {
+    let net = Net::new(&["a", "b"]);
+    net.ok(
+        "b",
+        &["repo", "set-setup", "its b", "echo ran >> $HOME/setup"],
+    );
+    for m in ["a", "b"] {
+        net.ok(
+            m,
+            &["repo", "set-sync-include", &format!("its {m}"), ".env"],
+        );
+    }
+    net.create("a", "feat", &["--sync"]);
+    let ws = net.workspace("a", "feat");
+    sh(
+        &ws.worktree_path,
+        &format!(
+            "echo 2 >> f; {GIT} commit -qam two; echo 3 >> f; git add f; echo 4 >> f; \
+             echo new > untracked; echo s3cret > .env"
+        ),
+    );
+    net.converse("a", "feat", "hello\n");
+    net.store("a").add_workspace_tag(ws.id, "urgent").unwrap();
+    let ws = net.workspace("a", "feat");
+
+    let dash = net.dashboard("a");
+    net.ok(
+        "a",
+        &[
+            "agent",
+            "send",
+            "--workspace",
+            "its a/feat",
+            "primary",
+            "hi",
+        ],
+    );
+    let agent = net.agent("a");
+    let state = net.state("a", "feat");
+
+    let out = net.picked_up("b", "feat", &[]);
+    assert!(out.contains("picked up its b/feat at "), "{out}");
+    assert_eq!(net.state("b", "feat"), state);
+    let there = net.workspace("b", "feat");
+    assert_eq!(there.branch, ws.branch);
+    assert_eq!(there.tags, ws.tags);
+    assert_eq!(sh(&there.worktree_path, "cat .env"), "s3cret");
+    assert_eq!(sh(net.root(), "cat b/setup"), "ran");
+    let talk = net.talk("b", "feat");
+    assert_eq!(std::fs::read_to_string(&talk).unwrap(), "hello\n");
+
+    // Nothing runs on a anymore, and nothing starts: not for a message
+    // either, which waits there.
+    assert!(!alive(agent));
+    assert!(!net.link("a", "feat").active);
+    std::fs::remove_file(net.root().join("a/pid")).unwrap();
+    net.ok(
+        "a",
+        &[
+            "agent",
+            "send",
+            "--workspace",
+            "its a/feat",
+            "primary",
+            "late",
+        ],
+    );
+    std::thread::sleep(std::time::Duration::from_secs(3));
+    assert!(!net.root().join("a/pid").exists());
+
+    // On b the agent carries on where it was, and is told that it moved.
+    let there_dash = net.dashboard("b");
+    let agent = net.agent("b");
+    let starts = std::fs::read_to_string(net.root().join("b/starts")).unwrap();
+    assert!(starts.contains(&format!("--resume {SESSION}")), "{starts}");
+    let store = net.store("b");
+    let inst = store.primary_instance_id(there.id).unwrap().unwrap();
+    let mail = store
+        .list_messages(MessageScope::To(inst), false, 9)
+        .unwrap();
+    let mail: String = mail.into_iter().map(|m| m.body).collect();
+    assert!(
+        mail.contains("just moved here from another machine"),
+        "{mail}"
+    );
+    sh(
+        &there.worktree_path,
+        &format!("{GIT} commit -qam three; echo 5 >> f; rm untracked; echo k > .env"),
+    );
+    std::fs::write(&talk, "hello\nagain\n").unwrap();
+    let state = net.state("b", "feat");
+
+    net.picked_up("a", "feat", &[]);
+    assert!(!alive(agent));
+    assert_eq!(net.state("a", "feat"), state);
+    let back = net.workspace("a", "feat");
+    assert_eq!((back.id, &back.worktree_path), (ws.id, &ws.worktree_path));
+    assert_eq!(sh(&ws.worktree_path, "cat .env"), "k");
+    let talk = std::fs::read_to_string(net.talk("a", "feat")).unwrap();
+    assert_eq!(talk, "hello\nagain\n");
+    assert!(net.link("a", "feat").active && !net.link("b", "feat").active);
+    // The dashboard there takes it up again.
+    net.agent("a");
+    drop((dash, there_dash));
+}
+
+#[test]
+fn between_two_machines_that_do_not_host_it() {
+    let net = Net::new(&["a", "b", "c"]);
+    net.create("a", "feat", &["--sync"]);
+    // a isn't running wsx: its last sync is all there is.
+    net.picked_up("b", "feat", &["--take-over", "1"]);
+    sh(
+        &net.workspace("b", "feat").worktree_path,
+        "echo b >> f; git add f; echo u > u",
+    );
+    let state = net.state("b", "feat");
+    let _dash = net.dashboard("b");
+    // The host takes b's last sync, but b never hears so.
+    std::fs::write(net.root().join("a/lose"), "--release").unwrap();
+    net.picked_up("c", "feat", &["--host", "a"]);
+    assert!(!net.root().join("a/lose").exists(), "it was lost");
+    assert_eq!(net.state("c", "feat"), state);
+    until("b to let go", || !net.link("b", "feat").active);
+    let b = net.link("b", "feat");
+    assert_eq!(b.diverged, None);
+    assert_eq!(
+        sh(
+            &net.repo("a"),
+            "git for-each-ref refs/wsx | grep -c diverged || :"
+        ),
+        "0"
+    );
+}
+
+#[test]
+fn quitting_sends_the_last_state() {
+    let net = Net::new(&["a", "b"]);
+    net.create("a", "feat", &["--sync"]);
+    let first = net.list("a")["workspaces"][0]["work"].clone();
+    let dash = net.dashboard("a");
+    until("a first sync", || net.link("a", "feat").sent.is_some());
+    std::thread::sleep(std::time::Duration::from_secs(2));
+    sh(
+        &net.workspace("a", "feat").worktree_path,
+        "echo late > late",
+    );
+    dash.quit();
+    let row = net.list("a")["workspaces"][0].clone();
+    assert_ne!(row["work"], first);
+    let show = format!("git show {}:late", row["work"].as_str().unwrap());
+    assert_eq!(sh(&net.repo("a"), &show), "late");
+    assert!(net.link("a", "feat").active, "still a's");
+}
+
+#[test]
+fn edits_to_an_inactive_copy_are_saved_and_stop_the_pickup() {
+    let net = Net::new(&["a", "b"]);
+    net.create("a", "feat", &["--sync"]);
+    net.picked_up("b", "feat", &["--take-over", "1"]);
+    let there = net.workspace("b", "feat");
+    sh(&there.worktree_path, "echo b > g");
+    assert!(net.sync("b", "on", "feat").0);
+    // a learns that it lost the workspace; then somebody edits it anyway.
+    assert!(!net.sync("a", "on", "feat").0);
+    let here = net.workspace("a", "feat");
+    sh(&here.worktree_path, "echo edited > f");
+
+    let epoch = net.link("b", "feat").epoch.to_string();
+    let (ok, _, err) = net.pickup("a", "feat", &["--take-over", &epoch]);
+    assert!(!ok && err.contains("was edited while"), "{err}");
+    assert_eq!(sh(&here.worktree_path, "cat f; ls g || :"), "edited");
+    let saved = err.split("saved as ").nth(1).unwrap().split(' ').next();
+    let saved = saved.unwrap().to_string();
+    assert_eq!(sh(&net.repo("a"), &format!("git show {saved}:f")), "edited");
+    assert!(net.sync("b", "on", "feat").0, "b was left alone");
+
+    let args = ["--take-over", &epoch, "--replace-edits"];
+    net.picked_up("a", "feat", &args);
+    assert_eq!(sh(&here.worktree_path, "cat f g"), "1\nb");
+    assert_eq!(sh(&net.repo("a"), &format!("git show {saved}:f")), "edited");
+}
+
+#[test]
+fn a_machine_that_was_taken_over_saves_its_work_and_stops() {
+    let net = Net::new(&["a", "b"]);
+    net.create("a", "feat", &["--sync"]);
+    let ws = net.workspace("a", "feat");
+    let (ok, _, err) = net.pickup("b", "feat", &["--take-over", "7"]);
+    assert!(!ok && err.contains(" now, at epoch 1"), "{err}");
+    sh(&ws.worktree_path, "echo only here > g");
+    net.picked_up("b", "feat", &["--take-over", "1"]);
+    assert!(!net.workspace("b", "feat").worktree_path.join("g").exists());
+
+    let _dash = net.dashboard("a");
+    until("a to notice", || !net.link("a", "feat").active);
+    let saved = net.link("a", "feat").diverged.unwrap();
+    let show = format!("git show {saved}:g");
+    assert_eq!(sh(&net.repo("a"), &show), "only here");
+    assert_eq!(sh(&ws.worktree_path, "cat g"), "only here");
+    let row = &net.list("a")["workspaces"][0];
+    assert_eq!(
+        (&row["epoch"], &row["active_here"]),
+        (&2.into(), &false.into())
+    );
+}
+
+#[test]
+fn a_taken_name_gets_a_number_that_stays_here() {
+    let net = Net::new(&["a", "b"]);
+    net.create("b", "feat", &[]);
+    sh(
+        &net.workspace("b", "feat").worktree_path,
+        &format!("echo other > o; git add o; {GIT} commit -qm other"),
+    );
+    net.create("a", "feat", &["--sync"]);
+    let out = net.picked_up("b", "feat", &["--take-over", "1", "--host", "a"]);
+    assert!(out.contains("its name was taken here"), "{out}");
+    let copy = net.workspace("b", "feat-2");
+    assert_eq!(
+        copy.branch,
+        format!("{}-2", net.workspace("a", "feat").branch)
+    );
+    let head = sh(&copy.worktree_path, "git branch --show-current");
+    assert_eq!(head, copy.branch);
+
+    assert!(net.sync("b", "on", "feat-2").0);
+    assert_eq!(net.list("a")["workspaces"][0]["slug"], "feat");
+    net.picked_up("a", "feat", &["--take-over", "2"]);
+    assert_eq!(net.workspace("a", "feat").branch, "feat");
+}
+
+#[test]
+fn a_pickup_that_was_cut_short_can_be_run_again() {
+    let net = Net::new(&["a", "b"]);
+    net.create("a", "feat", &["--sync"]);
+    net.converse("a", "feat", "hello\n");
+    let ws = net.workspace("a", "feat");
+    sh(
+        &ws.worktree_path,
+        "echo 2 >> f; git add f; echo 3 >> f; echo n > n",
+    );
+    assert!(net.sync("a", "on", "feat").0);
+    let state = net.state("a", "feat");
+
+    // The host names b as active, and then can't be reached.
+    std::fs::write(net.root().join("a/refuse"), "bundle").unwrap();
+    assert!(!net.pickup("b", "feat", &["--take-over", "1"]).0);
+    assert_eq!(net.list("a")["workspaces"][0]["epoch"], 2);
+    std::fs::remove_file(net.root().join("a/refuse")).unwrap();
+    // Next something is in the way of a transcript.
+    let taken = net.root().join("b/.claude");
+    std::fs::write(&taken, "").unwrap();
+    let (ok, _, err) = net.pickup("b", "feat", &[]);
+    assert!(!ok, "{err}");
+    assert!(!net.link("b", "feat").active, "no agent may start yet");
+    std::fs::remove_file(&taken).unwrap();
+
+    net.picked_up("b", "feat", &[]);
+    assert_eq!(net.state("b", "feat"), state);
+    assert!(net.link("b", "feat").active);
+    let talk = std::fs::read_to_string(net.talk("b", "feat")).unwrap();
+    assert_eq!(talk, "hello\n");
+    let (ok, _, err) = net.pickup("b", "feat", &[]);
+    assert!(!ok && err.contains("already active here"), "{err}");
+}
+
+#[test]
+fn archiving_a_copy_and_the_workspace() {
+    let net = Net::new(&["a", "b"]);
+    net.create("a", "feat", &["--sync"]);
+    let ws = net.workspace("a", "feat");
+    net.picked_up("b", "feat", &["--take-over", "1"]);
+    let archive = |m: &str| net.wsx(m, &["workspace", "archive", &format!("its {m}"), "feat"]);
+
+    // Active on b: neither can archive it.
+    let (ok, _, err) = archive("b");
+    assert!(
+        !ok && err.contains("hosted on a; pick it up there"),
+        "{err}"
+    );
+    let (ok, _, err) = archive("a");
+    assert!(!ok && err.contains("pick it up here first"), "{err}");
+    assert!(ws.worktree_path.exists());
+
+    net.picked_up("a", "feat", &["--take-over", "2"]);
+    let err = net.sync("b", "on", "feat").2;
+    assert!(err.contains("nothing was done here since"), "{err}");
+    let (ok, _, err) = archive("b");
+    assert!(ok, "only the copy: {err}");
+    assert!(net.sync("a", "on", "feat").0);
+    net.picked_up("b", "feat", &["--take-over", "3"]);
+    net.picked_up("a", "feat", &["--take-over", "4"]);
+
+    let (ok, _, err) = archive("a");
+    assert!(ok, "{err}");
+    assert!(!ws.worktree_path.exists());
+    assert_eq!(sh(&net.repo("a"), "git for-each-ref refs/wsx"), "");
+    let uuid = net.link("b", "feat").uuid;
+    assert!(!net.root().join("a/state/wsx/sync").join(uuid).exists());
+    assert_eq!(net.list("a")["workspaces"], serde_json::json!([]));
+    // b still has a copy, and is told what became of it.
+    let line = net.ok("b", &["workspace", "sync", "list"]);
+    assert!(line.contains("archived"), "{line}");
+    let _dash = net.dashboard("b");
+    until("b to notice", || !net.link("b", "feat").active);
+    let (ok, _, err) = net.pickup("b", "feat", &[]);
+    assert!(!ok && err.contains("was archived"), "{err}");
+    assert!(archive("b").0);
+    assert_eq!(net.list("b")["workspaces"], serde_json::json!([]));
 }

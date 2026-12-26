@@ -38,6 +38,12 @@ impl std::fmt::Display for Fingerprint {
 }
 
 impl Fingerprint {
+    /// What to record as sent for a state that was just picked up: its work
+    /// is on the host already, but the manifest will differ.
+    pub fn picked_up(snapshot: &Snapshot, files: u64) -> String {
+        format!("{} {files:x} -", snapshot.work)
+    }
+
     /// Whether code and conversations are as in the sync recorded as `sent`,
     /// so that nothing is lost if this state is dropped.
     pub fn same_work(&self, sent: Option<&str>) -> bool {

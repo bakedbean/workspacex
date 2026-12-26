@@ -345,6 +345,95 @@ pub async fn agent_send_remote(
     })
 }
 
+/// How long to wait for a host's list of synced workspaces.
+const SYNC_INFO_TIMEOUT: std::time::Duration = std::time::Duration::from_secs(30);
+
+/// Moving a workspace's code or state: a first sync can be large.
+const SYNC_TIMEOUT: std::time::Duration = std::time::Duration::from_secs(15 * 60);
+
+/// Run a `wsx sync-host` verb on `host` and return its raw stdout.
+pub async fn sync_host(
+    host: &SharedHost,
+    verb: &crate::sync::host::Verb,
+    input: Option<&[u8]>,
+) -> Result<Vec<u8>> {
+    use crate::sync::host::Verb;
+    let timeout = match verb {
+        Verb::Commit(_) | Verb::Bundle { .. } => SYNC_TIMEOUT,
+        _ => SYNC_INFO_TIMEOUT,
+    };
+    let out = run_remote_wsx_output(&host.dest, &verb.command()?, input, timeout)
+        .await
+        .map_err(|e| sync_error(host, &e.reason()))?;
+    if out.status.success() {
+        return Ok(out.stdout);
+    }
+    let stderr = String::from_utf8_lossy(&out.stderr);
+    Err(if stderr.contains("unknown command: sync-host") {
+        crate::error::Error::UserInput(format!(
+            "the wsx on {} is too old to sync workspaces; upgrade it there",
+            host.name
+        ))
+    } else if out.status.code() == Some(255) {
+        // ssh's own failures; the remote command's are passed through.
+        sync_error(host, &format!("can't reach it: {}", stderr.trim()))
+    } else {
+        let why = stderr.trim();
+        let why = why.strip_prefix("error: ").unwrap_or(why);
+        sync_error(host, why.strip_prefix("invalid input: ").unwrap_or(why))
+    })
+}
+
+fn sync_error(host: &SharedHost, why: &str) -> crate::error::Error {
+    crate::error::Error::UserInput(format!("host {} ({}): {why}", host.name, host.dest))
+}
+
+/// Push commit `id` from the repo at `from` to `to_ref` in the repo at
+/// `repo` on `host`, over the same ssh as every other call.
+pub async fn push_commit(
+    host: &SharedHost,
+    from: &std::path::Path,
+    repo: &std::path::Path,
+    id: &str,
+    to_ref: &str,
+) -> Result<()> {
+    if !repo.is_absolute() {
+        return Err(sync_error(host, "it named a repo by a relative path"));
+    }
+    let colon = if host.dest.starts_with("ssh://") {
+        ""
+    } else {
+        ":"
+    };
+    let url = format!("{}{colon}{}", host.dest, repo.display());
+    let ssh = crate::cli::resolve::shell_quote(&ssh_bin());
+    let mut cmd = tokio::process::Command::new("git");
+    cmd.arg("-C")
+        .arg(from)
+        // Neither side's hooks: this isn't a push the user made.
+        .args(["-c", "core.hooksPath=/dev/null", "push", "--quiet"])
+        .arg("--receive-pack=git -c core.hooksPath=/dev/null receive-pack")
+        .args(["--no-signed", "--no-follow-tags", "--recurse-submodules=no"])
+        .args(["--", &url, &format!("{id}:{to_ref}")])
+        .env(
+            "GIT_SSH_COMMAND",
+            format!("{ssh} -o BatchMode=yes -o ConnectTimeout=10"),
+        )
+        // Or git first runs the command to find out which ssh it is.
+        .env("GIT_SSH_VARIANT", "ssh")
+        .env("GIT_TERMINAL_PROMPT", "0")
+        .stdin(std::process::Stdio::null())
+        .kill_on_drop(true);
+    let out = tokio::time::timeout(SYNC_TIMEOUT, cmd.output())
+        .await
+        .map_err(|_| sync_error(host, "the push took too long"))??;
+    if !out.status.success() {
+        let stderr = String::from_utf8_lossy(&out.stderr);
+        return Err(sync_error(host, &format!("git push: {}", stderr.trim())));
+    }
+    Ok(())
+}
+
 fn too_old(dest: &str) -> crate::error::Error {
     crate::error::Error::UserInput(format!(
         "the wsx on {dest} is too old to create workspaces remotely; upgrade it there"

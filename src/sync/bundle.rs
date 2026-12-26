@@ -82,7 +82,7 @@ fn is_plain(path: &Path) -> bool {
 }
 
 /// A session id used as a file name.
-fn check_session_id(id: &str) -> Result<()> {
+pub(super) fn check_session_id(id: &str) -> Result<()> {
     if !id.is_empty()
         && !id.starts_with('-')
         && id.chars().all(|c| c.is_ascii_alphanumeric() || c == '-')

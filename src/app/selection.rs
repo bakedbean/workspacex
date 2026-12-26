@@ -28,6 +28,7 @@ impl App {
         match target {
             SelectionTarget::Repo(id)
             | SelectionTarget::HiddenGroup { repo: id, .. }
+            | SelectionTarget::Elsewhere { repo: id, .. }
             | SelectionTarget::FocusSection { repo: id, .. } => Some(id),
             SelectionTarget::Workspace(wid) => self
                 .workspaces
@@ -321,6 +322,7 @@ impl App {
             SelectionTarget::Repo(id) => self.repos.iter().any(|r| r.id == id),
             SelectionTarget::Workspace(id) => self.workspaces.iter().any(|(_, w)| w.id == id),
             SelectionTarget::HiddenGroup { repo, .. }
+            | SelectionTarget::Elsewhere { repo, .. }
             | SelectionTarget::FocusSection { repo, .. } => self.repos.iter().any(|r| r.id == repo),
         }
     }

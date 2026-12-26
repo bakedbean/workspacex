@@ -25,6 +25,8 @@ const TICK: Duration = Duration::from_secs(1);
 const ASK_EVERY: Duration = Duration::from_secs(10);
 /// How often a workspace is synced while its agents work.
 const SYNC_EVERY: Duration = Duration::from_secs(30);
+/// How often every host is asked for its synced workspaces.
+const LIST_EVERY: Duration = Duration::from_secs(30);
 /// How long to leave a host alone that failed.
 const RETRY_AFTER: Duration = Duration::from_secs(30);
 /// How long an agent gets to exit before it is killed the hard way.
@@ -37,7 +39,8 @@ struct Tracked {
     ask_at: Instant,
     sync_at: Instant,
     working: bool,
-    running: Option<oneshot::Receiver<Result<()>>>,
+    /// Whether it synced: a mere look at the host isn't one.
+    running: Option<oneshot::Receiver<Result<bool>>>,
 }
 
 #[derive(Default)]
@@ -50,12 +53,46 @@ pub async fn poll(app: SharedApp, dirs: Dirs) {
         let store = Store::open(&swept.db_path())?;
         host::sweep_orphans(&store, &swept).await
     }));
+    tokio::join!(keep_listing(&app, &dirs), keep_syncing(&app, &dirs));
+}
+
+/// Keep `App::synced` up to date with what the hosts have.
+async fn keep_listing(app: &SharedApp, dirs: &Dirs) {
+    let again = app.lock().await.synced.ask_again.clone();
+    loop {
+        list_once(app, dirs).await;
+        tokio::select! {
+            _ = tokio::time::sleep(LIST_EVERY) => {}
+            _ = again.notified() => {}
+        }
+    }
+}
+
+async fn list_once(app: &SharedApp, dirs: &Dirs) {
+    let dirs = dirs.clone();
+    let listed = on_thread(move || async move {
+        crate::commands::sync::list(&Store::open(&dirs.db_path())?).await
+    });
+    match listed.await {
+        Ok(Ok(listing)) => {
+            let mut g = app.lock().await;
+            if g.machine_id.is_empty() && !listing.workspaces.is_empty() {
+                g.machine_id = g.store.machine_id().unwrap_or_default();
+            }
+            g.synced.update(listing);
+        }
+        Ok(Err(e)) => tracing::debug!(error = %e, "listing synced workspaces failed"),
+        Err(_) => tracing::warn!("listing synced workspaces crashed"),
+    }
+}
+
+async fn keep_syncing(app: &SharedApp, dirs: &Dirs) {
     let mut tick = tokio::time::interval(TICK);
     tick.set_missed_tick_behavior(tokio::time::MissedTickBehavior::Delay);
     let mut poll = Poll::default();
     loop {
         tick.tick().await;
-        if let Err(e) = poll.tick(&app, &dirs, Instant::now()).await {
+        if let Err(e) = poll.tick(app, dirs, Instant::now()).await {
             tracing::debug!(error = %e, "sync poll failed; will retry");
         }
     }
@@ -91,7 +128,13 @@ impl Poll {
             };
             let error = match done {
                 Err(oneshot::error::TryRecvError::Empty) => continue,
-                Ok(Ok(())) => None,
+                Ok(Ok(synced)) => {
+                    if synced {
+                        let now = crate::util::time::now_ms();
+                        app_ref.synced.checked.insert(*id, now);
+                    }
+                    None
+                }
                 Ok(Err(e)) => Some(e.reason()),
                 Err(oneshot::error::TryRecvError::Closed) => Some("syncing it crashed".into()),
             };
@@ -114,6 +157,8 @@ impl Poll {
         let links = app_ref
             .store
             .without_busy_wait(|| app_ref.store.workspace_syncs())?;
+        // For the badges: another process may have changed one.
+        app_ref.refresh_synced();
         self.0
             .retain(|id, t| t.running.is_some() || links.iter().any(|l| l.workspace_id == *id));
         let me = app_ref.store.machine_id()?;
@@ -126,6 +171,7 @@ impl Poll {
             }
             if !link.active {
                 app_ref.sync_errors.remove(&id);
+                app_ref.synced.checked.remove(&id);
                 self.0.retain(|i, t| *i != id || t.running.is_some());
                 continue;
             }
@@ -219,26 +265,27 @@ async fn stop_agents(app: &SharedApp, store: &Store, ws: &Workspace) -> Result<(
 
 /// One look at an active workspace: hand it over if another machine wants
 /// it, give it up if one took it, or else sync it if `sync` says so.
+/// Returns whether the host now has all of it.
 async fn look_after(
     app: &SharedApp,
     dirs: &Dirs,
     id: WorkspaceId,
     sync: bool,
     working: bool,
-) -> Result<()> {
+) -> Result<bool> {
     let store = Store::open(&dirs.db_path())?;
     let Some(link) = store.workspace_sync(id)? else {
-        return Ok(());
+        return Ok(false);
     };
     let Some(_lock) = lock::try_acquire(dirs, &link.uuid)? else {
-        return Ok(());
+        return Ok(false);
     };
     // Again, now that nothing else changes it.
     let (Some(mut link), Some(ws)) = (store.workspace_sync(id)?, store.workspace_by_id(id)?) else {
-        return Ok(());
+        return Ok(false);
     };
     if !link.active {
-        return Ok(());
+        return Ok(false);
     }
     // Set while holding the lock: a handover died. If it got as far as
     // releasing, agents must wait until the host says who is active.
@@ -252,7 +299,7 @@ async fn look_after(
         Standing::Lost { .. } | Standing::Archived => {
             let gone = handover::give_up(&store, dirs, &ws, &link, &stop).await?;
             tracing::info!(ws = id.0, saved = ?gone.saved, "picked up on another machine");
-            return Ok(());
+            return Ok(false);
         }
         Standing::Active { request } => {
             if link.leaving {
@@ -263,15 +310,16 @@ async fn look_after(
                 let done = handover::hand_over(&store, dirs, &ws, &mut link, &stop).await?;
                 tracing::info!(ws = id.0, outcome = ?done, "handover");
                 if done != Handover::Withdrawn {
-                    return Ok(());
+                    return Ok(false);
                 }
             }
         }
     }
     if sync {
-        handover::sync_now(&store, dirs, &ws, &mut link, &stop).await?;
+        let done = handover::sync_now(&store, dirs, &ws, &mut link, &stop).await?;
+        return Ok(!matches!(done, handover::Synced::Gone(_)));
     }
-    Ok(())
+    Ok(false)
 }
 
 /// Sync what is active here one last time, so that another machine can take

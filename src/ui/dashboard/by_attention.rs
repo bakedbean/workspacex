@@ -3,6 +3,7 @@
 
 use crate::ui::dashboard::row::{self, RowInputs};
 use crate::ui::dashboard::status::Status;
+use crate::ui::dashboard::synced::{self, ElsewhereItem};
 use crate::ui::text::truncate_pad;
 use crate::ui::theme::Theme;
 use ratatui::style::{Modifier, Style};
@@ -32,6 +33,8 @@ pub struct AttentionData {
     pub recent: Vec<FlatRow>,
     pub idle: Vec<FlatRow>,
     pub quiet_repos: Vec<QuietRepo>,
+    /// `(repo name, workspace)` for synced ones with no copy here.
+    pub elsewhere: Vec<(String, ElsewhereItem)>,
     pub hidden: Vec<(
         String,
         crate::data::store::RepoId,
@@ -71,6 +74,7 @@ pub fn partition(rows: Vec<FlatRow>, quiet_repos: Vec<QuietRepo>) -> AttentionDa
         recent,
         idle,
         quiet_repos,
+        elsewhere: Vec::new(),
         hidden: Vec::new(),
     }
 }
@@ -153,6 +157,7 @@ fn flat_row_line(
 
 pub fn render_list(
     data: &AttentionData,
+    selected: Option<usize>,
     widths: row::ColumnWidths,
     tick: u32,
     width: usize,
@@ -215,6 +220,22 @@ pub fn render_list(
         )));
         for r in &data.idle {
             items.push(stripe.item(flat_row_line(r, widths, tick, theme, width), theme));
+        }
+    }
+    if !data.elsewhere.is_empty() {
+        stripe.reset();
+        items.push(ListItem::new(section_header(
+            "⇄ ON OTHER MACHINES",
+            data.elsewhere.len(),
+            None,
+            Style::default().fg(theme.path),
+            width,
+            theme,
+        )));
+        for (repo, e) in &data.elsewhere {
+            let here = selected == Some(items.len());
+            let line = synced::elsewhere_line(e, Some(repo), widths, here, width, theme);
+            items.push(stripe.item(line, theme));
         }
     }
     if !data.hidden.is_empty() {
@@ -306,6 +327,7 @@ mod tests {
                         yolo: false,
                         badge: None,
                         undelivered_mail: false,
+                        sync: None,
                         shared: false,
                         shared_active: false,
                         lifecycle: None,
@@ -445,7 +467,7 @@ mod tests {
         let rows = make_rows();
         let quiet = make_quiet();
         let data = partition(rows, quiet);
-        let items = render_list(&data, row::ColumnWidths::default(), 0, 120, &theme);
+        let items = render_list(&data, None, row::ColumnWidths::default(), 0, 120, &theme);
         // Headers + content per section. Fixture totals (cross-check
         // against fixture::repos()):
         //   needs: stalled(theme-tokens) + question(repo-overview, driver-map-v2)
@@ -490,6 +512,7 @@ mod tests {
                 yolo: false,
                 badge: None,
                 undelivered_mail: false,
+                sync: None,
                 shared: false,
                 shared_active: false,
                 lifecycle: None,
@@ -524,7 +547,7 @@ mod tests {
         let data = partition(make_rows(), make_quiet());
         let needs = data.needs_attention.len();
         assert!(needs >= 3, "fixture needs a few attention rows");
-        let items = render_list(&data, row::ColumnWidths::default(), 0, 120, &theme);
+        let items = render_list(&data, None, row::ColumnWidths::default(), 0, 120, &theme);
         let area = Rect::new(0, 0, 120, items.len() as u16);
         let mut buf = Buffer::empty(area);
         List::new(items).render(area, &mut buf);

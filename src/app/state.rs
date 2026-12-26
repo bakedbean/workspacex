@@ -165,6 +165,8 @@ impl App {
             pending_create_gen: None,
             in_flight: std::collections::HashMap::new(),
             sync_errors: std::collections::HashMap::new(),
+            synced: Default::default(),
+            machine_id: String::new(),
             stopping: Vec::new(),
             next_archive_gen: 0,
             pending_archive_gen: None,
@@ -449,6 +451,7 @@ impl App {
         self.pushed_status = self.store.all_workspace_status().unwrap_or_default();
         self.recaps = self.store.all_workspace_recaps().unwrap_or_default();
         self.series = self.store.all_series().unwrap_or_default();
+        self.refresh_synced();
         Ok(())
     }
 
@@ -675,6 +678,10 @@ pub struct App {
     pub pending_create_gen: Option<u64>,
     /// Why a synced workspace's last sync or handover failed, until one works.
     pub sync_errors: std::collections::HashMap<WorkspaceId, String>,
+    /// Links to synced workspaces, and what their hosts list.
+    pub synced: crate::app::synced::Synced,
+    /// This install's id, once anything here is synced.
+    pub machine_id: String,
     /// Agents killed because their workspace is leaving this machine, until
     /// they have exited. A handover must wait for them, whoever killed them.
     pub(crate) stopping: Vec<(WorkspaceId, std::sync::Arc<crate::pty::session::Session>)>,

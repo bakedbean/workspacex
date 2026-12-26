@@ -198,9 +198,12 @@ pub struct Listing {
     pub workspaces: Vec<Listed>,
     /// Hosts that could not be asked.
     pub failed: Vec<Failed>,
+    /// Those that could.
+    #[serde(skip)]
+    pub answered: Vec<String>,
 }
 
-#[derive(Debug, Serialize)]
+#[derive(Debug, Clone, Serialize)]
 pub struct Listed {
     /// Name in `shared_hosts`; `None` when hosted here.
     pub host: Option<String>,
@@ -245,9 +248,10 @@ pub async fn list(store: &Store) -> Result<Listing> {
     let mut out = Listing {
         workspaces: Vec::new(),
         failed: Vec::new(),
+        answered: Vec::new(),
     };
     let mut seen = std::collections::HashSet::from([me.clone()]);
-    let mut add = |host: Option<String>, info: Info| {
+    let add = |out: &mut Listing, host: Option<String>, info: Info| {
         out.workspaces
             .extend(info.workspaces.into_iter().map(|hosted| Listed {
                 host: host.clone(),
@@ -256,15 +260,18 @@ pub async fn list(store: &Store) -> Result<Listing> {
                 hosted,
             }));
     };
-    add(None, here);
+    add(&mut out, None, here);
     for (h, answer) in hosts.into_iter().zip(answers) {
+        if answer.is_ok() {
+            out.answered.push(h.name.clone());
+        }
         match answer {
             // A machine can be listed twice, or be this one.
             Ok(info) if !seen.insert(info.machine.id.clone()) => {}
             Ok(mut info) => {
                 let known = |w: &Hosted| w.archived_at.is_none() || copies.contains(&w.uuid);
                 info.workspaces.retain(known);
-                add(Some(h.name), info);
+                add(&mut out, Some(h.name), info);
             }
             Err(e) => out.failed.push(Failed {
                 host: h.name,

@@ -23,6 +23,11 @@ pub enum SelectionTarget {
         repo: crate::data::store::RepoId,
         rule: crate::data::hide_rules::HideRule,
     },
+    /// A synced workspace with no copy on this machine.
+    Elsewhere {
+        repo: crate::data::store::RepoId,
+        uuid: String,
+    },
     /// A PR-state section header in the repo focus view.
     FocusSection {
         repo: crate::data::store::RepoId,

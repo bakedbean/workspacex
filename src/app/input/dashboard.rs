@@ -194,7 +194,11 @@ pub(in crate::app::input) fn cycle_repo_focus(app: &mut App, forward: bool) {
     let mut order: Vec<&crate::data::store::Repo> = app
         .repos
         .iter()
-        .filter(|r| r.id == current || app.workspaces.iter().any(|(rid, _)| *rid == r.id))
+        .filter(|r| {
+            r.id == current
+                || app.workspaces.iter().any(|(rid, _)| *rid == r.id)
+                || app.has_elsewhere(r)
+        })
         .collect();
     order.sort_by_key(|r| (r.sort_order, r.id.0));
     let Some(pos) = order.iter().position(|r| r.id == current) else {
@@ -286,7 +290,7 @@ pub(in crate::app::input) fn selected_focus_section(app: &App) -> Option<Section
     let i = app.selectable.iter().position(|t| *t == cur)?;
     app.selectable[..=i].iter().rev().find_map(|t| match t {
         SelectionTarget::FocusSection { repo, section } => Some(Some((*repo, *section))),
-        SelectionTarget::HiddenGroup { .. } => Some(None),
+        SelectionTarget::HiddenGroup { .. } | SelectionTarget::Elsewhere { .. } => Some(None),
         _ => None,
     })?
 }
@@ -775,6 +779,7 @@ pub(in crate::app::input) async fn handle_key_dashboard(
             Some(SelectionTarget::FocusSection { repo, section }) => {
                 set_focus_section_fold(app, (repo, section), false)
             }
+            Some(SelectionTarget::Elsewhere { .. }) => {}
             None => {}
         },
         (KeyCode::Enter, _) | (KeyCode::Char('i'), _) => match app.selected_target() {
@@ -786,6 +791,7 @@ pub(in crate::app::input) async fn handle_key_dashboard(
             Some(SelectionTarget::FocusSection { repo, section }) => {
                 set_focus_section_fold(app, (repo, section), false)
             }
+            Some(SelectionTarget::Elsewhere { .. }) => {}
             None => {}
         },
         (KeyCode::Char('n'), _) | (KeyCode::Char('N'), _) => {

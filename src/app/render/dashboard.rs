@@ -117,6 +117,8 @@ pub(super) fn draw_dashboard(f: &mut ratatui::Frame, app: &mut App, area: ratatu
     let mut inputs = dashboard::DashboardInputs {
         repos,
         hidden_repos,
+        elsewhere: app.elsewhere_items(&app.repos, now_ms),
+        sync_notice: dashboard::synced::unreachable_text(&app.synced.failed),
         workspaces,
         activity: &activity,
         column_widths,
@@ -629,6 +631,7 @@ pub(crate) fn dashboard_repos<'a>(
             !app.dashboard.hide_unused_repos
                 || app.dashboard.focused_repo == Some(r.id)
                 || app.workspaces.iter().any(|(rid, _)| *rid == r.id)
+                || app.has_elsewhere(r)
         })
         .collect()
 }
@@ -777,6 +780,7 @@ pub(super) fn build_row_inputs(
         yolo: ws.yolo,
         badge,
         undelivered_mail,
+        sync: app.sync_badge(ws.id, now_ms),
         shared: ws.shared,
         shared_active,
         lifecycle: app.pr_lifecycle.get(&ws.id).copied(),

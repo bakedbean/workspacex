@@ -42,6 +42,7 @@ pub mod render;
 pub mod resize_sync;
 pub mod session_harvest;
 pub mod sync;
+pub mod synced;
 pub mod theme_reload;
 pub mod user_modules;
 pub use crate::app::activity::{ActivityState, classify_activity, classify_activity_with_events};

@@ -2207,6 +2207,21 @@ fn badges_are_on_the_row_at_any_width() {
     }
 }
 
+/// A long name is cut to the room there is, and the age stays.
+#[test]
+fn a_long_machine_name_keeps_most_of_its_badge() {
+    let mut r = base_row();
+    r.ago_secs = Some(240);
+    r.sync = Some(synced::SyncBadge::On(Some(
+        "sjc22-be108-d5e8f-example".into(),
+    )));
+    let line = row::render(&r, row::ColumnWidths::default(), 0, &Theme::wsx(), 120);
+    let text: String = line.spans.iter().map(|s| s.content.as_ref()).collect();
+    assert!(text.contains("on sjc22-be108-"), "{text}");
+    assert!(text.contains("4m"), "{text}");
+    assert!(crate::ui::text::display_width(&text) <= 120, "{text}");
+}
+
 #[test]
 fn a_host_that_could_not_be_listed_is_named() {
     let mut inputs = fixture_dashboard_inputs();

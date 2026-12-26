@@ -552,10 +552,16 @@ pub fn render(
     let message_width = total_width
         .saturating_sub(left_consumed + right_consumed)
         .max(1);
-    let sync = inputs.sync.as_ref().map(|b| (b.text(), b.style(theme)));
-    // With a space on its left.
+    // It takes up to half of the message column, a space on its left
+    // included. Where that is too little to tell anything, it goes in place
+    // of the age.
+    let sync_room = message_width / 2;
+    let sync_inline = sync_room > AGE_WIDTH;
+    let sync = inputs.sync.as_ref().map(|b| {
+        let room = if sync_inline { sync_room } else { AGE_WIDTH };
+        (truncate(&b.text(), room - 1), b.style(theme))
+    });
     let sync_width = sync.as_ref().map_or(0, |(t, _)| display_width(t) + 1);
-    let sync_inline = sync_width <= message_width / 2;
     let message_width = if sync_inline {
         message_width - sync_width
     } else {
@@ -618,7 +624,6 @@ pub fn render(
             spans.push(Span::raw(" "));
             spans.push(Span::styled(text, style));
         } else {
-            let text = truncate(&text, AGE_WIDTH - 1);
             spans.push(Span::styled(left_pad(&text, AGE_WIDTH), style));
             return Line::from(spans);
         }

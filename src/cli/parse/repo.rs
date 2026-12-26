@@ -213,6 +213,18 @@ pub(in crate::cli) fn parse_repo(it: &mut Args) -> Result<CliAction> {
             })?;
             Ok(CliAction::RepoEditRelatedRepos { name })
         }
+        Some("set-sync-include") => {
+            let usage = || Error::Usage {
+                group: None,
+                msg: "repo set-sync-include <name> <paths-or-@file>".into(),
+            };
+            let name = it.next().ok_or_else(usage)?;
+            let value = it.next().ok_or_else(usage)?;
+            Ok(CliAction::RepoSetSyncInclude {
+                name,
+                source: ValueSource::from_arg(value),
+            })
+        }
         other => Err(Error::Usage {
             group: None,
             msg: match other {

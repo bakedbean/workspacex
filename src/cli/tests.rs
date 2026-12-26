@@ -1666,6 +1666,24 @@ fn parses_repo_set_path() {
     }
 }
 
+#[tokio::test]
+async fn repo_set_sync_include_stores_paths_and_refuses_ones_outside() {
+    let tmp = tempfile::tempdir().unwrap();
+    let dirs = crate::config::Dirs::for_test(tmp.path());
+    let store = crate::data::store::Store::open(&dirs.db_path()).unwrap();
+    let id = store
+        .add_repo(std::path::Path::new("/tmp/r"), "demo", "")
+        .unwrap();
+    let set = |v: &str| parse(&["repo", "set-sync-include", "demo", v]).unwrap();
+    run_cli(set(".env, conf/local"), &dirs).await.unwrap();
+    assert_eq!(store.repo_sync_include(id).unwrap(), [".env", "conf/local"]);
+    for bad in ["../x", "/etc/passwd", ".git/config"] {
+        assert!(run_cli(set(bad), &dirs).await.is_err(), "{bad}");
+    }
+    run_cli(set(""), &dirs).await.unwrap();
+    assert!(store.repo_sync_include(id).unwrap().is_empty());
+}
+
 #[test]
 fn parse_repo_set_path_requires_path() {
     assert!(parse(&["repo", "set-path", "myrepo"]).is_err());
@@ -1795,6 +1813,7 @@ fn parses_workspace_create_minimal() {
             continues: None,
             stack_on: None,
             at: None,
+            sync: false,
         } => {
             assert_eq!(repo, "backend");
             assert!(name.is_none());
@@ -2053,6 +2072,7 @@ async fn workspace_create_with_prompt_queues_it_to_the_new_primary() {
             continues: None,
             stack_on: None,
             at: None,
+            sync: false,
         },
         &dirs,
     )
@@ -2095,6 +2115,7 @@ fn create_with_prompt(name: &str, prompt: &str) -> CliAction {
         continues: None,
         stack_on: None,
         at: None,
+        sync: false,
     }
 }
 
@@ -2224,6 +2245,7 @@ async fn workspace_create_without_prompt_queues_nothing() {
             continues: None,
             stack_on: None,
             at: None,
+            sync: false,
         },
         &dirs,
     )
@@ -4396,6 +4418,7 @@ async fn workspace_create_continues_joins_the_parents_series() {
         continues: continues.map(String::from),
         stack_on: None,
         at: None,
+        sync: false,
     };
     run_cli(create("one", None), &dirs).await.unwrap();
     run_cli(create("two", Some("one")), &dirs).await.unwrap();
@@ -4494,4 +4517,28 @@ fn new_help_shows_its_own_usage() {
         "{h}"
     );
     assert!(!h.contains("wsx new <command>"), "{h}");
+}
+
+#[test]
+fn parses_workspace_sync() {
+    assert!(matches!(
+        parse(&["workspace", "sync", "on", "r", "w"]).unwrap(),
+        CliAction::WorkspaceSync { repo, name, on: true } if repo == "r" && name == "w"
+    ));
+    assert!(matches!(
+        parse(&["workspace", "sync", "off", "r", "w"]).unwrap(),
+        CliAction::WorkspaceSync { on: false, .. }
+    ));
+    assert!(matches!(
+        parse(&["workspace", "sync", "list", "--json"]).unwrap(),
+        CliAction::WorkspaceSyncList { json: true }
+    ));
+    for bad in [
+        &["workspace", "sync"][..],
+        &["workspace", "sync", "on", "r"],
+        &["workspace", "sync", "list", "r"],
+        &["workspace", "create", "r", "--sync", "--host", "mini"],
+    ] {
+        assert!(parse(bad).is_err(), "{bad:?}");
+    }
 }

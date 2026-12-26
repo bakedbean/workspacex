@@ -37,6 +37,15 @@ pub enum Error {
 }
 
 impl Error {
+    /// The message to quote inside another one, without the `invalid input: `
+    /// that `UserInput` prints first.
+    pub fn reason(&self) -> String {
+        match self {
+            Error::UserInput(why) => why.clone(),
+            e => e.to_string(),
+        }
+    }
+
     /// SQLite gave up on a lock another connection holds (`SQLITE_BUSY` /
     /// `SQLITE_LOCKED`): retrying later can succeed.
     pub fn is_busy(&self) -> bool {

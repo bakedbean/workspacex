@@ -329,7 +329,7 @@ pub async fn agent_send_remote(
         remote_arg(workspace)?,
         remote_arg(target)?
     );
-    let out = run_remote_wsx_output(dest, &args, Some(body), REMOTE_TIMEOUT)
+    let out = run_remote_wsx_output(dest, &args, Some(body.as_bytes()), REMOTE_TIMEOUT)
         .await
         .map_err(|e| {
             crate::error::Error::UserInput(format!(
@@ -345,6 +345,95 @@ pub async fn agent_send_remote(
     })
 }
 
+/// How long to wait for a host's list of synced workspaces.
+const SYNC_INFO_TIMEOUT: std::time::Duration = std::time::Duration::from_secs(30);
+
+/// Moving a workspace's code or state: a first sync can be large.
+const SYNC_TIMEOUT: std::time::Duration = std::time::Duration::from_secs(15 * 60);
+
+/// Run a `wsx sync-host` verb on `host` and return its raw stdout.
+pub async fn sync_host(
+    host: &SharedHost,
+    verb: &crate::sync::host::Verb,
+    input: Option<&[u8]>,
+) -> Result<Vec<u8>> {
+    use crate::sync::host::Verb;
+    let timeout = match verb {
+        Verb::Commit(_) | Verb::Bundle { .. } => SYNC_TIMEOUT,
+        _ => SYNC_INFO_TIMEOUT,
+    };
+    let out = run_remote_wsx_output(&host.dest, &verb.command()?, input, timeout)
+        .await
+        .map_err(|e| sync_error(host, &e.reason()))?;
+    if out.status.success() {
+        return Ok(out.stdout);
+    }
+    let stderr = String::from_utf8_lossy(&out.stderr);
+    Err(if stderr.contains("unknown command: sync-host") {
+        crate::error::Error::UserInput(format!(
+            "the wsx on {} is too old to sync workspaces; upgrade it there",
+            host.name
+        ))
+    } else if out.status.code() == Some(255) {
+        // ssh's own failures; the remote command's are passed through.
+        sync_error(host, &format!("can't reach it: {}", stderr.trim()))
+    } else {
+        let why = stderr.trim();
+        let why = why.strip_prefix("error: ").unwrap_or(why);
+        sync_error(host, why.strip_prefix("invalid input: ").unwrap_or(why))
+    })
+}
+
+fn sync_error(host: &SharedHost, why: &str) -> crate::error::Error {
+    crate::error::Error::UserInput(format!("host {} ({}): {why}", host.name, host.dest))
+}
+
+/// Push commit `id` from the repo at `from` to `to_ref` in the repo at
+/// `repo` on `host`, over the same ssh as every other call.
+pub async fn push_commit(
+    host: &SharedHost,
+    from: &std::path::Path,
+    repo: &std::path::Path,
+    id: &str,
+    to_ref: &str,
+) -> Result<()> {
+    if !repo.is_absolute() {
+        return Err(sync_error(host, "it named a repo by a relative path"));
+    }
+    let colon = if host.dest.starts_with("ssh://") {
+        ""
+    } else {
+        ":"
+    };
+    let url = format!("{}{colon}{}", host.dest, repo.display());
+    let ssh = crate::cli::resolve::shell_quote(&ssh_bin());
+    let mut cmd = tokio::process::Command::new("git");
+    cmd.arg("-C")
+        .arg(from)
+        // Neither side's hooks: this isn't a push the user made.
+        .args(["-c", "core.hooksPath=/dev/null", "push", "--quiet"])
+        .arg("--receive-pack=git -c core.hooksPath=/dev/null receive-pack")
+        .args(["--no-signed", "--no-follow-tags", "--recurse-submodules=no"])
+        .args(["--", &url, &format!("{id}:{to_ref}")])
+        .env(
+            "GIT_SSH_COMMAND",
+            format!("{ssh} -o BatchMode=yes -o ConnectTimeout=10"),
+        )
+        // Or git first runs the command to find out which ssh it is.
+        .env("GIT_SSH_VARIANT", "ssh")
+        .env("GIT_TERMINAL_PROMPT", "0")
+        .stdin(std::process::Stdio::null())
+        .kill_on_drop(true);
+    let out = tokio::time::timeout(SYNC_TIMEOUT, cmd.output())
+        .await
+        .map_err(|_| sync_error(host, "the push took too long"))??;
+    if !out.status.success() {
+        let stderr = String::from_utf8_lossy(&out.stderr);
+        return Err(sync_error(host, &format!("git push: {}", stderr.trim())));
+    }
+    Ok(())
+}
+
 fn too_old(dest: &str) -> crate::error::Error {
     crate::error::Error::UserInput(format!(
         "the wsx on {dest} is too old to create workspaces remotely; upgrade it there"
@@ -355,7 +444,7 @@ fn too_old(dest: &str) -> crate::error::Error {
 /// parses. `run_remote_wsx_output` quotes that whole line again for the login
 /// shell. Refuses what the host's wsx would misread: an empty name, a
 /// flag, or control characters.
-fn remote_arg(s: &str) -> crate::error::Result<String> {
+pub(crate) fn remote_arg(s: &str) -> crate::error::Result<String> {
     if s.is_empty() || s.starts_with('-') || s.chars().any(char::is_control) {
         return Err(crate::error::Error::UserInput(format!(
             "can't use {s:?} as a name on a remote host"
@@ -414,11 +503,11 @@ fn remote_failure(dest: &str, out: &std::process::Output) -> crate::error::Error
 
 /// `run_remote_wsx` without the exit-status check, for a caller that reads
 /// stdout from a failed command too. `stdin` is fed to the remote command,
-/// which is how arbitrary text travels without any shell quoting.
+/// which is how arbitrary text and bundles travel without any shell quoting.
 async fn run_remote_wsx_output(
     dest: &str,
     args: &str,
-    stdin: Option<&str>,
+    stdin: Option<&[u8]>,
     timeout: std::time::Duration,
 ) -> crate::error::Result<std::process::Output> {
     let mut cmd = tokio::process::Command::new(ssh_bin());
@@ -452,9 +541,9 @@ async fn run_remote_wsx_output(
         let mut child = cmd.spawn().map_err(spawn_failed)?;
         let pipe = child.stdin.take();
         let write = async {
-            if let (Some(text), Some(mut pipe)) = (stdin, pipe) {
+            if let (Some(input), Some(mut pipe)) = (stdin, pipe) {
                 use tokio::io::AsyncWriteExt;
-                pipe.write_all(text.as_bytes()).await?;
+                pipe.write_all(input).await?;
                 pipe.shutdown().await?;
             }
             Ok::<_, std::io::Error>(())

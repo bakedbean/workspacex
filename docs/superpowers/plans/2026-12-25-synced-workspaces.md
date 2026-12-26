@@ -83,16 +83,16 @@ wsx sync-host <verb> …                      # internal, run over ssh
 ### Task 4: Host verbs (`wsx sync-host`, `src/sync/host.rs`)
 
 - `info`: protocol version and synced workspaces as JSON.
-- `begin <uuid>`: returns the repo path and a staging ref prefix.
+- `begin <uuid>`: returns the repo path and a staging token (one ref per sync).
 - `commit <uuid> --epoch <n> [--release]`: bundle on stdin; checks the epoch, then
   promotes staged refs and records the sync.
 - `request <uuid> --machine <id>` records a pickup request; `poll <uuid>` lets the
   active machine see it.
-- `claim <uuid> --machine <id> [--force]` (`--force`: the user chose the last sync); `bundle <uuid>` streams it back.
+- `claim <uuid> --machine <id> [--force <epoch>]` (`--force`: the user chose the last sync, seen at that epoch); `bundle <uuid>` streams it back.
 - A stale commit stores its refs under `diverged/<machine>-<epoch>`.
 - Hosted-here callers use the same functions without ssh.
 
-- [ ] Tests: interrupted staging leaves the last sync usable; stale commit is kept
+- [x] Tests: interrupted staging leaves the last sync usable; stale commit is kept
   as diverged.
 
 ### Task 5: Sync on and off (`src/commands/sync.rs`)
@@ -104,8 +104,12 @@ wsx sync-host <verb> …                      # internal, run over ssh
   `WSX_SSH_BIN`, to `<dest>:<repo path from begin>`.
 - Per-repo `sync_include` setting: `wsx repo set-sync-include <repo> <paths>`.
 - `sync on` does a first sync and prints that other machines need ssh access here.
+  When sync is on already it syncs again. On an active copy whose host was removed
+  from `shared_hosts`, this machine becomes the host; a host that is listed but
+  unreachable, or no longer has the workspace, is an error.
+- `sync off` on a copy whose host no longer has the workspace just unlinks it.
 
-- [ ] Tests: URL forms; on, list, off; off refused when not host or not active.
+- [x] Tests: URL forms; on, list, off; off refused when not host or not active.
 
 ### Task 6: Handover on the machine being left
 

@@ -18,7 +18,7 @@ use crate::error::Result;
 
 /// The `user_version` the last step of `migrate()` sets. Bump it with each
 /// new step.
-pub(crate) const SCHEMA_VERSION: i64 = 38;
+pub(crate) const SCHEMA_VERSION: i64 = 39;
 
 impl Store {
     pub(crate) fn migrate(&self) -> Result<()> {
@@ -315,6 +315,11 @@ impl Store {
         if v < 38 {
             self.conn().execute_batch(SCHEMA_V38_SYNC)?;
             self.conn().execute("PRAGMA user_version = 38", [])?;
+        }
+        if v < 39 {
+            // Ignored files a synced workspace carries, one path per line.
+            self.add_column_if_missing("repos", "sync_include", "sync_include TEXT")?;
+            self.conn().execute("PRAGMA user_version = 39", [])?;
         }
         debug_assert_eq!(
             self.conn()

@@ -82,7 +82,7 @@ fn is_plain(path: &Path) -> bool {
 }
 
 /// A session id used as a file name.
-fn check_session_id(id: &str) -> Result<()> {
+pub(super) fn check_session_id(id: &str) -> Result<()> {
     if !id.is_empty()
         && !id.starts_with('-')
         && id.chars().all(|c| c.is_ascii_alphanumeric() || c == '-')
@@ -99,6 +99,23 @@ fn symlinked_parent(root: &Path, rel: &Path) -> Option<PathBuf> {
         dir.push(part);
         dir.is_symlink().then(|| dir.clone())
     })
+}
+
+/// The paths of a `sync_include` value, separated by commas or newlines.
+pub fn parse_include(text: &str) -> Result<Vec<String>> {
+    let paths = text.split([',', '\n']).map(str::trim);
+    let paths: Vec<String> = paths.filter(|p| !p.is_empty()).map(String::from).collect();
+    paths.iter().try_for_each(|p| check_include(p))?;
+    Ok(paths)
+}
+
+fn check_include(path: &str) -> Result<()> {
+    if is_plain(Path::new(path)) {
+        return Ok(());
+    }
+    Err(Error::UserInput(format!(
+        "sync_include: {path:?} is not a path inside the worktree"
+    )))
 }
 
 /// Every regular file under `root/rel`, or `rel` itself, as paths below
@@ -159,11 +176,7 @@ pub fn write(
     }
     files.clear();
     for path in include {
-        if !is_plain(Path::new(path)) {
-            return Err(Error::UserInput(format!(
-                "sync_include: {path:?} is not a path inside the worktree"
-            )));
-        }
+        check_include(path)?;
         // Symlinks inside an included directory are skipped below; one on the
         // way to it would lead out of the worktree.
         if let Some(link) = symlinked_parent(worktree, Path::new(path)) {
@@ -190,7 +203,7 @@ pub fn write(
     Ok(())
 }
 
-fn create_dirs(dir: &Path) -> Result<()> {
+pub(super) fn create_dirs(dir: &Path) -> Result<()> {
     std::fs::DirBuilder::new()
         .recursive(true)
         .mode(0o700)
@@ -230,13 +243,28 @@ pub fn read(input: impl Read, staging: &Path) -> Result<Manifest> {
         std::io::copy(&mut entry, &mut file)?;
         file.set_permissions(std::fs::Permissions::from_mode(mode | 0o600))?;
     }
-    let manifest = std::fs::read(staging.join(MANIFEST)).map_err(|_| bad("it has no manifest"))?;
+    parse_manifest(&std::fs::read(staging.join(MANIFEST)).map_err(|_| bad("it has no manifest"))?)
+}
+
+/// A bundle's manifest, without unpacking the rest. [`write`] puts it first.
+pub fn read_manifest(input: impl Read) -> Result<Manifest> {
+    let mut tar = tar::Archive::new(input);
+    let mut entry = tar.entries()?.next().ok_or_else(|| bad("it is empty"))??;
+    if entry.path()? != Path::new(MANIFEST) {
+        return Err(bad("it doesn't start with a manifest"));
+    }
+    let mut text = Vec::new();
+    entry.read_to_end(&mut text)?;
+    parse_manifest(&text)
+}
+
+fn parse_manifest(manifest: &[u8]) -> Result<Manifest> {
     // The version first: a newer manifest may not parse as ours.
     #[derive(Deserialize)]
     struct Versioned {
         version: u32,
     }
-    let v: Versioned = serde_json::from_slice(&manifest)?;
+    let v: Versioned = serde_json::from_slice(manifest)?;
     if v.version != VERSION {
         return Err(bad(format!(
             "it has version {} and this wsx reads version {VERSION}; \
@@ -244,7 +272,7 @@ pub fn read(input: impl Read, staging: &Path) -> Result<Manifest> {
             v.version
         )));
     }
-    let manifest: Manifest = serde_json::from_slice(&manifest)?;
+    let manifest: Manifest = serde_json::from_slice(manifest)?;
     for id in manifest.agents.iter().filter_map(|a| a.session_id.as_ref()) {
         check_session_id(id)?;
     }

@@ -68,7 +68,7 @@ impl SessionSnapshot {
 /// `~/.claude/projects/<encoded-cwd>/<uuid>.jsonl`, where the cwd encoding
 /// maps every non-alphanumeric character to `-` (see
 /// [`crate::activity::events::encode_cwd`], which delegates to sessionx).
-fn claude_session_dir(worktree: &Path) -> Option<std::path::PathBuf> {
+pub(crate) fn claude_session_dir(worktree: &Path) -> Option<std::path::PathBuf> {
     let abs = std::fs::canonicalize(worktree).ok()?;
     let encoded = crate::activity::events::encode_cwd(&abs);
     Some(dirs::home_dir()?.join(".claude/projects").join(encoded))

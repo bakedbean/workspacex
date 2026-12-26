@@ -54,7 +54,7 @@ pub(in crate::cli) fn parse_workspace(it: &mut Args) -> Result<CliAction> {
             let repo = it.next().ok_or_else(|| Error::Usage {
                 group: None,
                 msg:
-                    "workspace create <repo> [--name <slug>] [--yolo] [--shared] [--start [--json]] [--agent claude|pi|hermes|codex|omp|agy] [--prompt <text>] [--continues <slug>] [--stack-on <slug> [--at <rev>]] [--host <name>]"
+                    "workspace create <repo> [--name <slug>] [--yolo] [--shared] [--start [--json]] [--agent claude|pi|hermes|codex|omp|agy] [--prompt <text>] [--continues <slug>] [--stack-on <slug> [--at <rev>]] [--sync] [--host <name>]"
                         .into(),
             })?;
             let mut name: Option<String> = None;
@@ -68,6 +68,7 @@ pub(in crate::cli) fn parse_workspace(it: &mut Args) -> Result<CliAction> {
             let mut stack_on: Option<String> = None;
             let mut at: Option<String> = None;
             let mut host: Option<String> = None;
+            let mut sync = false;
             while let Some(arg) = it.next() {
                 match arg.as_str() {
                     "--continues" => {
@@ -114,6 +115,7 @@ pub(in crate::cli) fn parse_workspace(it: &mut Args) -> Result<CliAction> {
                     "--yolo" => yolo = true,
                     "--shared" => shared = true,
                     "--start" => start = true,
+                    "--sync" => sync = true,
                     "--json" => json = true,
                     "--agent" => {
                         agent = Some(it.next().ok_or_else(|| {
@@ -193,6 +195,12 @@ pub(in crate::cli) fn parse_workspace(it: &mut Args) -> Result<CliAction> {
                         "send it with `wsx agent send --host` afterwards",
                     ),
                     (json, "--json", "it prints no record"),
+                    (
+                        sync,
+                        "--sync",
+                        "the machine that turns sync on becomes the host, so run \
+                         `wsx workspace sync on` there",
+                    ),
                 ] {
                     if given {
                         return Err(Error::Usage {
@@ -222,6 +230,7 @@ pub(in crate::cli) fn parse_workspace(it: &mut Args) -> Result<CliAction> {
                 continues,
                 stack_on,
                 at,
+                sync,
             })
         }
         Some("list") => {
@@ -345,6 +354,26 @@ pub(in crate::cli) fn parse_workspace(it: &mut Args) -> Result<CliAction> {
                 all,
                 json,
             })
+        }
+        Some("sync") => {
+            let usage = || Error::Usage {
+                group: None,
+                msg: "workspace sync on|off <repo> <name> | list [--json]".into(),
+            };
+            let op = it.next().ok_or_else(usage)?;
+            let args: Vec<String> = it.collect();
+            match (op.as_str(), &args[..]) {
+                ("on" | "off", [repo, name]) => Ok(CliAction::WorkspaceSync {
+                    repo: repo.clone(),
+                    name: name.clone(),
+                    on: op == "on",
+                }),
+                ("list", []) => Ok(CliAction::WorkspaceSyncList { json: false }),
+                ("list", [flag]) if flag == "--json" => {
+                    Ok(CliAction::WorkspaceSyncList { json: true })
+                }
+                _ => Err(usage()),
+            }
         }
         Some(sub @ ("share" | "unshare")) => {
             let shared = sub == "share";

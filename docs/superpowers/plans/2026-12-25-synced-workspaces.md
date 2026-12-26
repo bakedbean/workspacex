@@ -153,7 +153,8 @@ wsx sync-host <verb> …                      # internal, run over ssh
 Known gaps after stage 3:
 
 - An agent's reported status does not travel (the spec lists it): agents start
-  afresh on the other machine and report anew.
+  afresh on the other machine and report anew. Since stage 4 the host knows it, for
+  the pickup prompt.
 - Only a running dashboard answers a pickup. Without one, `--take-over` is the way.
 
 ### Task 8: Dashboard
@@ -162,7 +163,23 @@ Known gaps after stage 3:
 - Rows and badges from the spec, the sync toggle, and the pickup prompt (now / when
   the turn ends; keep waiting / take over from the last sync).
 
-- [ ] Tests: each badge; prompt transitions; an unreachable host names itself.
+- The active machine's dashboard tells the host that it runs and what its agents
+  reported, with the poll it does anyway (schema 41, `PROTOCOL` 2). The prompt shows
+  it, and waiting for a turn to end lasts as long as that dashboard says it goes on.
+- `sync::pickup::Stopped` types the outcomes a user decides about. The CLI prints them
+  as before.
+- `Y` turns sync on or off, after asking. Enter on a stale copy offers to archive it.
+
+- [x] Tests: each badge; prompt transitions; an unreachable host names itself.
+
+Known gaps after stage 4:
+
+- A synced workspace of a repo that isn't registered on this machine is only in
+  `wsx workspace sync list`, not on the dashboard.
+- The age in "last sync" compares two machines' clocks, so it is off by as much as
+  they are.
+- Both machines need the same sync protocol; one that is older is named with an
+  error that says which to upgrade.
 
 ### Task 9: Docs and manual test
 

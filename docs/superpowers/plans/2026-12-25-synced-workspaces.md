@@ -51,7 +51,7 @@ wsx sync-host <verb> …                      # internal, run over ssh
 - `check_syncable(worktree)`: refuses submodules, LFS, unmerged paths and
   `git::operation_in_progress`; caps new untracked files at 100 MB.
 
-- [ ] Tests: staged + unstaged + deleted + untracked + mode + symlink round trip;
+- [x] Tests: staged + unstaged + deleted + untracked + mode + symlink round trip;
   real index bytes unchanged by `take`; local edit and untracked collision refused
   and left intact; each refusal; the cap.
 
@@ -66,7 +66,7 @@ wsx sync-host <verb> …                      # internal, run over ssh
   `request_pickup`, `release`, `claim`.
 - Extend `delete_workspace` to clear `workspace_sync`.
 
-- [ ] Tests: migration from v37; stale epoch refused; two claims, one winner;
+- [x] Tests: migration from v37; stale epoch refused; two claims, one winner;
   release then claim; force claim bumps the epoch.
 
 ### Task 3: Bundle (`src/sync/bundle.rs`)
@@ -77,7 +77,7 @@ wsx sync-host <verb> …                      # internal, run over ssh
   helper there that does not require the file to exist.
 - Written mode 0600 under the state directory.
 
-- [ ] Tests: round trip to a different path; `..`, absolute, symlink and hardlink
+- [x] Tests: round trip to a different path; `..`, absolute, symlink and hardlink
   entries refused; unknown version refused; missing transcript is not an error.
 
 ### Task 4: Host verbs (`wsx sync-host`, `src/sync/host.rs`)
@@ -102,6 +102,7 @@ wsx sync-host <verb> …                      # internal, run over ssh
   `.git` ignored).
 - Code travels by `git push` / `git fetch` with `GIT_SSH_COMMAND` set from
   `WSX_SSH_BIN`, to `<dest>:<repo path from begin>`.
+- Per-repo `sync_include` setting: `wsx repo set-sync-include <repo> <paths>`.
 - `sync on` does a first sync and prints that other machines need ssh access here.
 
 - [ ] Tests: URL forms; on, list, off; off refused when not host or not active.

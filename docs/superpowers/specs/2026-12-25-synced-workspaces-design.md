@@ -33,9 +33,8 @@ workspaces, which stay the answer when away from home.
 - **Host is not the same as active.** The host keeps the authoritative synced
   copy and the ownership record. The active machine is where the work is
   happening now.
-- **Every machine keeps a copy.** A host may be a laptop that sleeps, so the
-  others fetch its synced workspaces in the background and can take over from
-  their own copy.
+- **Machines being up is the user's job.** Sync and pickup need the host
+  reachable. When it is not, wsx says so and stops; it does not work around it.
 - **Git snapshots, not rsync.** rsync has no common ancestor, so it cannot tell
   a delete from a create or detect divergence. A worktree's `.git` is a file
   holding an absolute path and cannot be copied. macOS ships `openrsync`, whose
@@ -80,9 +79,9 @@ prompt with the last sync time and the agent's status:
    If the agent is mid-turn, the prompt offers "now" or "when the turn ends".
 3. This machine restores the state and resumes the conversation.
 
-If the active machine does not answer within 30 seconds, or the host cannot be
-reached, the prompt says how old the newest copy is and offers **keep waiting** or
-**take over from that copy**.
+If the active machine does not answer within 30 seconds, the prompt says how old
+the last sync is and offers **keep waiting** or **take over from the last sync**.
+If the host cannot be reached, pickup fails and names the host.
 
 ### What "exact state" covers
 
@@ -102,7 +101,7 @@ path, and that build output and processes did not come along.
 
 ```
 active machine ── ssh: git push  + `wsx sync …` ──▶ host   (its changes)
-other machines ◀─ ssh: git fetch + `wsx sync …` ─── host   (their copies)
+pickup machine ◀─ ssh: git fetch + `wsx sync …` ─── host   (at pickup)
 ```
 
 When the host is itself the active machine, the first step is local.
@@ -113,8 +112,8 @@ any machine to be able to host, each lists the others and runs an ssh server.
 When sync is turned on, wsx cannot tell who can reach this machine, so it prints
 that requirement.
 
-Each machine stores code as refs in its registered clone of the repo, and
-everything else in its wsx database and state directory. **Background sync never
+The host stores code as refs in its registered clone of the repo, and everything
+else in its wsx database and state directory. **Background sync never
 touches a worktree.** Files are written only at pickup, so an idle copy cannot
 conflict, and it costs git objects rather than a checkout and a build.
 
@@ -182,20 +181,6 @@ last sync and any pickup request. Changes happen in one immediate transaction.
   `refs/wsx/sync/<uuid>/diverged/<machine>-<epoch>`.
 - An active machine that cannot reach the host keeps working and syncs later.
 
-**Taking over while the host is unreachable** is provisional: the new machine
-works from its copy, remembers that copy's epoch and snapshot, and claims
-ownership once the host is back.
-
-- Host unchanged since that copy: the claim is accepted.
-- Host has newer work, or another machine claimed first: the claim is refused.
-  Nothing is overwritten; the claimant becomes `diverged`.
-
-**Returning to a host that was asleep:** its copy may be old, because the active
-machine had nowhere to send its changes. That machine retries every 10 seconds,
-so its changes normally arrive soon after the host wakes. Until they do, or if
-that machine is now asleep, the pickup prompt says that the host's copy may be
-missing work done on `<machine>`.
-
 The user resolves `diverged` by keeping either side or merging the code
 (`git merge-tree --write-tree`, with the last common snapshot as the base). The
 two conversations cannot be merged; one is chosen and the other's transcript is
@@ -205,11 +190,11 @@ kept.
 
 The active machine syncs when an agent's turn ends, on quit, and every 30 seconds
 if anything changed. It checks the host for pickup requests every 10 seconds.
-Other machines fetch new copies from each host every 30 seconds. All of this runs
-in dashboard background tasks.
+Other machines refresh the list of synced workspaces from each host every 30
+seconds. All of this runs in dashboard background tasks.
 
 **A machine syncs only while its dashboard is running.** A host still accepts
-syncs and serves copies without one, because each request over ssh runs its own
+syncs and pickups without one, because each request over ssh runs its own
 short-lived `wsx` process. Quitting does a final sync and reports if it fails.
 
 ### Restoring over an existing copy
@@ -246,11 +231,15 @@ Tested with git 2.56 in scratch clones on one Linux machine:
   0.05s over a local transport. An ssh round trip between two machines took 0.24s.
 - Unsynced edits and colliding untracked files make the apply refuse and are left
   intact.
-- Claude 2.1.358 resumed a session from a different directory with its transcript
-  copied there, and reported the new directory. The original was still present, so
-  this does not prove that the copy alone is enough.
+- Claude 2.1.358 on Linux resumed a session created on macOS once its transcript
+  was copied into the directory for the new path, and reported the new directory
+  and OS. Without the file it refused.
 
-**Not yet verified:** resuming on another machine or OS; macOS's case-insensitive
+Claude on macOS answers "Not logged in" when started over ssh. This does not
+affect the design, because agents are only ever started by the local dashboard;
+wsx must not start one over ssh during a sync or pickup.
+
+**Not yet verified:** resuming a Linux session on macOS; macOS's case-insensitive
 filesystem and git 2.50; large repos and transcripts.
 
 ## Testing
@@ -258,20 +247,17 @@ filesystem and git 2.50; large repos and transcripts.
 - **Unit:** origin URL matching, bundle path safety, epoch transitions, migration.
 - **Integration:** two state directories and two clones on one machine, with a
   fake ssh through `WSX_SSH_BIN`: round trip, take-over with a stale owner,
-  provisional claims accepted and refused, a different host per workspace, edited
+  a different host per workspace, edited
   inactive copy, interrupted sync.
 - **Manual:** a `docs/manual-tests` procedure between a Mac and a Linux
   machine, hosting in each direction.
 
 ## Phasing
 
-0. **Check:** resume one real Claude session between macOS and Linux. If this
-   fails, the conversation part of the design changes.
 1. **Manual pickup:** `sync on|off`, `sync now` and `pickup` in the CLI, with the
-   per-workspace host store, epochs and both restore paths. The host must be
-   reachable, and an explicit `sync now` is needed before leaving a machine.
-2. **Background sync:** automatic syncs and copies, pickup requests, provisional
-   take-over, dashboard badges and prompts. This is the point where the goal is met.
+   per-workspace host store, epochs and both restore paths. An explicit `sync now` is needed before leaving a machine.
+2. **Background sync:** automatic syncs, pickup requests, dashboard badges and
+   prompts. This is the point where the goal is met.
 3. **Later:** divergence merging in the dashboard, then other agent kinds.
 
 In phase 1, `diverged` work is saved and reported but resolved by hand.

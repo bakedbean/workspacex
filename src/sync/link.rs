@@ -3,7 +3,7 @@
 use crate::commands::shared_hosts::{self, SharedHost};
 use crate::config::Dirs;
 use crate::data::store::Store;
-use crate::data::sync::{Machine, PickupRequest};
+use crate::data::sync::{Machine, PickupRequest, Presence};
 use crate::error::{Error, Result};
 use crate::git::snapshot::{Snapshot, plumbing};
 use crate::sync::host::{self, Begun, Claimed, Commit, Committed, Hosted, Verb};
@@ -51,7 +51,30 @@ impl Link {
     pub async fn poll(&self, store: &Store, uuid: &str) -> Result<Hosted> {
         match self {
             Link::Here => host::poll(store, uuid),
-            Link::There(h) => ask(h, &Verb::Poll { uuid: uuid.into() }, None).await,
+            Link::There(h) => {
+                let verb = Verb::Poll {
+                    uuid: uuid.into(),
+                    from: None,
+                };
+                ask(h, &verb, None).await
+            }
+        }
+    }
+
+    /// `poll`, letting the host know that a dashboard here is running.
+    pub async fn check_in(&self, store: &Store, uuid: &str, from: Presence) -> Result<Hosted> {
+        match self {
+            Link::Here => {
+                store.saw_active(uuid, &from)?;
+                host::poll(store, uuid)
+            }
+            Link::There(h) => {
+                let verb = Verb::Poll {
+                    uuid: uuid.into(),
+                    from: Some(from),
+                };
+                ask(h, &verb, None).await
+            }
         }
     }
 

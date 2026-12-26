@@ -248,7 +248,7 @@ async fn look_after(
     }
     let stop = async || stop_agents(app, &store, &ws).await;
     let host = Link::new(&store, link.host.as_deref())?;
-    match handover::standing(&store, dirs, &host, &mut link).await? {
+    match handover::check_in(&store, dirs, &host, &mut link).await? {
         Standing::Lost { .. } | Standing::Archived => {
             let gone = handover::give_up(&store, dirs, &ws, &link, &stop).await?;
             tracing::info!(ws = id.0, saved = ?gone.saved, "picked up on another machine");

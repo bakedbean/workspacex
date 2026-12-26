@@ -18,7 +18,7 @@ use crate::error::Result;
 
 /// The `user_version` the last step of `migrate()` sets. Bump it with each
 /// new step.
-pub(crate) const SCHEMA_VERSION: i64 = 40;
+pub(crate) const SCHEMA_VERSION: i64 = 41;
 
 impl Store {
     pub(crate) fn migrate(&self) -> Result<()> {
@@ -338,6 +338,12 @@ impl Store {
                 self.add_column_if_missing(table, column, def)?;
             }
             self.conn().execute("PRAGMA user_version = 40", [])?;
+        }
+        if v < 41 {
+            // The active machine's dashboard, as its host last heard from it.
+            self.add_column_if_missing("sync_host", "seen_at", "seen_at INTEGER")?;
+            self.add_column_if_missing("sync_host", "agent_state", "agent_state TEXT")?;
+            self.conn().execute("PRAGMA user_version = 41", [])?;
         }
         debug_assert_eq!(
             self.conn()

@@ -850,7 +850,7 @@ pub async fn run_cli(action: CliAction, dirs: &Dirs) -> Result<()> {
                     std::process::exit(130);
                 }
             });
-            let say = |line: &str| eprintln!("{line}");
+            let say = |step: crate::sync::pickup::Step| eprintln!("{step}");
             let done = crate::sync::pickup::pickup(&store, dirs, &r, &name, &opts, &say).await?;
             println!(
                 "picked up {}/{} at {}",

@@ -276,12 +276,6 @@ impl Store {
         Ok(())
     }
 
-    pub fn unhost_sync(&self, uuid: &str) -> Result<()> {
-        self.conn()
-            .execute("DELETE FROM sync_host WHERE uuid = ?1", [uuid])?;
-        Ok(())
-    }
-
     /// Turn sync on: host `sync` here, active on `owner`, and link the local
     /// workspace to it, together. Refuses when the workspace's link is no
     /// longer `before`, because another command changed it.

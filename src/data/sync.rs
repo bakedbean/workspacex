@@ -329,15 +329,23 @@ impl Store {
         Ok(())
     }
 
-    /// Make `by` the active machine if the workspace was released, or
-    /// regardless with `take_over` (the user chose to continue from the last
-    /// sync). Claiming again while already active changes nothing, so a
-    /// pickup that failed half way can be repeated.
-    pub fn claim_sync(&self, uuid: &str, by: &Machine, take_over: bool) -> Result<ClaimOutcome> {
+    /// Make `by` the active machine if the workspace was released. With
+    /// `take_over`, also when it is still held, provided the epoch is the one
+    /// given: the user agreed to take over from the owner they were shown, not
+    /// from whoever has claimed it since. Claiming again while already active
+    /// changes nothing, so a pickup that failed half way can be repeated.
+    pub fn claim_sync(
+        &self,
+        uuid: &str,
+        by: &Machine,
+        take_over: Option<i64>,
+    ) -> Result<ClaimOutcome> {
         self.with_hosted(uuid, |row| {
             match &row.active {
                 Some(m) if m.id == by.id => return Ok(ClaimOutcome::Claimed(row.epoch)),
-                Some(m) if !take_over => return Ok(ClaimOutcome::Held(m.clone())),
+                Some(m) if take_over != Some(row.epoch) => {
+                    return Ok(ClaimOutcome::Held(m.clone()));
+                }
                 _ => {}
             }
             if row.last.is_none() {
@@ -418,7 +426,7 @@ mod tests {
         let s = hosted();
         assert_eq!(commit(&s, "a", 1, "1", false), CommitOutcome::Accepted);
         assert_eq!(
-            s.claim_sync("u", &m("b"), false).unwrap(),
+            s.claim_sync("u", &m("b"), None).unwrap(),
             ClaimOutcome::Held(m("a"))
         );
         let req = PickupRequest {
@@ -429,16 +437,16 @@ mod tests {
         assert_eq!(s.hosted_sync("u").unwrap().unwrap().request, Some(req));
         assert_eq!(commit(&s, "a", 1, "2", true), CommitOutcome::Accepted);
         assert_eq!(
-            s.claim_sync("u", &m("b"), false).unwrap(),
+            s.claim_sync("u", &m("b"), None).unwrap(),
             ClaimOutcome::Claimed(2)
         );
         // Repeating it is harmless; a third machine is too late.
         assert_eq!(
-            s.claim_sync("u", &m("b"), false).unwrap(),
+            s.claim_sync("u", &m("b"), None).unwrap(),
             ClaimOutcome::Claimed(2)
         );
         assert_eq!(
-            s.claim_sync("u", &m("c"), false).unwrap(),
+            s.claim_sync("u", &m("c"), None).unwrap(),
             ClaimOutcome::Held(m("b"))
         );
         let row = s.hosted_sync("u").unwrap().unwrap();
@@ -451,7 +459,7 @@ mod tests {
         let s = hosted();
         commit(&s, "a", 1, "1", false);
         assert_eq!(
-            s.claim_sync("u", &m("b"), true).unwrap(),
+            s.claim_sync("u", &m("b"), Some(1)).unwrap(),
             ClaimOutcome::Claimed(2)
         );
         assert_eq!(commit(&s, "a", 1, "late", false), CommitOutcome::Stale);
@@ -459,7 +467,7 @@ mod tests {
         // Also after the workspace came back to it: epoch 1 is long gone.
         commit(&s, "b", 2, "2", true);
         assert_eq!(
-            s.claim_sync("u", &m("a"), false).unwrap(),
+            s.claim_sync("u", &m("a"), None).unwrap(),
             ClaimOutcome::Claimed(3)
         );
         assert_eq!(commit(&s, "a", 1, "late", false), CommitOutcome::Stale);
@@ -470,9 +478,20 @@ mod tests {
     }
 
     #[test]
+    fn only_the_first_of_two_take_overs_wins() {
+        let s = hosted();
+        commit(&s, "a", 1, "1", false);
+        // Both were shown `a` at epoch 1.
+        let first = s.claim_sync("u", &m("b"), Some(1)).unwrap();
+        assert_eq!(first, ClaimOutcome::Claimed(2));
+        let second = s.claim_sync("u", &m("c"), Some(1)).unwrap();
+        assert_eq!(second, ClaimOutcome::Held(m("b")));
+    }
+
+    #[test]
     fn there_is_nothing_to_claim_before_the_first_sync() {
-        assert!(hosted().claim_sync("u", &m("b"), true).is_err());
-        assert!(hosted().claim_sync("other", &m("b"), true).is_err());
+        assert!(hosted().claim_sync("u", &m("b"), Some(1)).is_err());
+        assert!(hosted().claim_sync("other", &m("b"), Some(1)).is_err());
     }
 
     #[test]

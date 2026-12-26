@@ -92,12 +92,21 @@ async fn check_with_cap(worktree: &Path, cap: u64) -> Result<()> {
     if !git(worktree, None, &["ls-files", "-u"]).await?.is_empty() {
         return Err(refuse("it has unresolved conflicts"));
     }
+    branch_ref(worktree).await?;
     let staged = git(worktree, None, &["ls-files", "-s", "-z"]).await?;
     if let Some(path) = gitlink(&staged) {
         return Err(refuse(format!("{path} is a submodule")));
     }
-    if uses_lfs(worktree, &staged).await? {
-        return Err(refuse("the repository uses Git LFS"));
+    // git doesn't look at these files, so edits to them would go unseen.
+    let flagged = git(worktree, None, &["ls-files", "-v", "-z"]).await?;
+    if let Some(path) = flagged
+        .split('\0')
+        .find(|e| e.starts_with(|c: char| c == 'S' || c.is_ascii_lowercase()))
+    {
+        return Err(refuse(format!(
+            "{} is marked assume-unchanged or skip-worktree",
+            &path[2..]
+        )));
     }
     let untracked = git(
         worktree,
@@ -113,6 +122,7 @@ async fn check_with_cap(worktree: &Path, cap: u64) -> Result<()> {
         }
         total += std::fs::symlink_metadata(worktree.join(path)).map_or(0, |m| m.len());
     }
+    check_filters(worktree).await?;
     if total > cap {
         return Err(refuse(format!(
             "it has {} MB of untracked files (the limit is {} MB); \
@@ -133,23 +143,99 @@ fn gitlink(listing: &str) -> Option<&str> {
         .map(|(_, path)| path)
 }
 
-async fn uses_lfs(worktree: &Path, listing: &str) -> Result<bool> {
-    let info = git_line(
+/// Refuse files with a content filter (Git LFS, git-crypt, nbstripout): what
+/// git stores for them isn't what is on disk, so a snapshot could drop content
+/// and an edit could go unnoticed.
+async fn check_filters(worktree: &Path) -> Result<()> {
+    let files = git(
         worktree,
         None,
-        &["rev-parse", "--git-path", "info/attributes"],
+        &["ls-files", "-c", "-o", "--exclude-standard", "-z"],
     )
     .await?;
-    let tracked = listing
-        .split('\0')
-        .filter_map(|e| e.split_once('\t'))
-        .map(|(_, path)| path)
-        .filter(|p| *p == ".gitattributes" || p.ends_with("/.gitattributes"));
-    Ok(tracked
-        .chain([".gitattributes", info.as_str()])
-        // `join` keeps an absolute `info` path as it is.
-        .filter_map(|p| std::fs::read(worktree.join(p)).ok())
-        .any(|text| String::from_utf8_lossy(&text).contains("filter=lfs")))
+    let mut cmd = Command::new("git");
+    cmd.arg("-C")
+        .arg(worktree)
+        .args(["check-attr", "-z", "--stdin", "filter"])
+        .stdin(std::process::Stdio::piped())
+        .stdout(std::process::Stdio::piped())
+        .stderr(std::process::Stdio::piped());
+    let mut child = cmd
+        .spawn()
+        .map_err(|e| Error::Git(format!("spawn git: {e}")))?;
+    let mut stdin = child.stdin.take().expect("stdin is piped");
+    // Together: git answers while it reads.
+    let (wrote, out) = tokio::join!(
+        async move {
+            use tokio::io::AsyncWriteExt;
+            stdin.write_all(files.as_bytes()).await
+        },
+        child.wait_with_output()
+    );
+    let out = out?;
+    if !out.status.success() {
+        return Err(Error::Git(format!(
+            "git check-attr failed: {}",
+            String::from_utf8_lossy(&out.stderr).trim()
+        )));
+    }
+    wrote?;
+    let out = String::from_utf8_lossy(&out.stdout);
+    // Triples of path, attribute, value.
+    let fields: Vec<&str> = out.split('\0').collect();
+    match fields
+        .chunks_exact(3)
+        .find(|f| !matches!(f[2], "unspecified" | "unset"))
+    {
+        Some(f) if f[2] == "lfs" => Err(refuse(format!("{} is stored in Git LFS", f[0]))),
+        Some(f) => Err(refuse(format!(
+            "{} goes through the git filter \"{}\"",
+            f[0], f[2]
+        ))),
+        None => Ok(()),
+    }
+}
+
+/// The full ref name of the branch `worktree` is on.
+async fn branch_ref(worktree: &Path) -> Result<String> {
+    git_line(worktree, None, &["symbolic-ref", "-q", "HEAD"])
+        .await
+        .map_err(|_| refuse("it is not on a branch"))
+}
+
+/// Holds git's own lock on a worktree's index, so nothing can be staged
+/// while a restore replaces it.
+struct IndexLock {
+    index: PathBuf,
+    lock: PathBuf,
+}
+
+impl IndexLock {
+    async fn acquire(worktree: &Path) -> Result<Self> {
+        let gitdir = git_line(worktree, None, &["rev-parse", "--absolute-git-dir"]).await?;
+        let index = PathBuf::from(gitdir).join("index");
+        let lock = index.with_extension("lock");
+        match std::fs::File::create_new(&lock) {
+            Ok(_) => Ok(Self { index, lock }),
+            Err(e) if e.kind() == std::io::ErrorKind::AlreadyExists => Err(Error::Git(format!(
+                "another git command is running in {} ({} exists)",
+                worktree.display(),
+                lock.display()
+            ))),
+            Err(e) => Err(e.into()),
+        }
+    }
+
+    /// Make `new` the worktree's index.
+    fn replace(self, new: &TempIndex) -> Result<()> {
+        Ok(std::fs::rename(&new.0, &self.index)?)
+    }
+}
+
+impl Drop for IndexLock {
+    fn drop(&mut self) {
+        let _ = std::fs::remove_file(&self.lock);
+    }
 }
 
 /// Copy the worktree's index to a private file next to it.
@@ -233,13 +319,27 @@ async fn restorable(
             || now_staged == tree_of(cwd, &staged(to)).await?))
 }
 
-/// Turn a worktree in state `expected` into state `to`: files, branch tip and
-/// staged changes. Both snapshots' objects must be present.
+/// Turn a worktree on `branch` in state `expected` into state `to`: files,
+/// branch tip and staged changes. Both snapshots' objects must be present.
 ///
 /// Refuses, changing nothing, when the worktree is no longer in `expected`
-/// (someone edited it) or when an untracked or ignored file is in the way.
-/// Safe to run again after a failure.
-pub async fn restore(worktree: &Path, expected: &Snapshot, to: &Snapshot) -> Result<()> {
+/// (someone edited it), is on another branch, or has an untracked or ignored
+/// file in the way. Safe to run again after a failure.
+pub async fn restore(
+    worktree: &Path,
+    branch: &str,
+    expected: &Snapshot,
+    to: &Snapshot,
+) -> Result<()> {
+    let lock = IndexLock::acquire(worktree).await?;
+    let on = branch_ref(worktree).await?;
+    let branch = format!("refs/heads/{branch}");
+    if on != branch {
+        return Err(Error::UserInput(format!(
+            "{} is on {on}, not {branch}",
+            worktree.display()
+        )));
+    }
     let (now, index) = take_with_index(worktree).await?;
     if !restorable(worktree, &now, expected, to).await? {
         return Err(Error::UserInput(format!(
@@ -253,23 +353,16 @@ pub async fn restore(worktree: &Path, expected: &Snapshot, to: &Snapshot) -> Res
     refuse_blocked(worktree, &now, to).await?;
     // `index` matches the files on disk, so git can tell which ones this
     // changes and refuses if any was edited in the meantime.
-    git(
-        worktree,
-        Some(&index),
-        &["read-tree", "-u", "-m", &now.work, &to.work],
-    )
-    .await?;
-    git(
-        worktree,
-        None,
-        &["update-ref", "-m", "wsx sync", "HEAD", &to.head, &now.head],
-    )
-    .await?;
+    let i = Some(&index);
+    git(worktree, i, &["read-tree", "-u", "-m", &now.work, &to.work]).await?;
+    // By name, not HEAD: a branch switched to meanwhile must not move.
+    let update = ["update-ref", "-m", "wsx sync", &branch, &to.head, &now.head];
+    git(worktree, None, &update).await?;
     let staged = tree_of(worktree, &format!("{}^2", to.work)).await?;
-    git(worktree, None, &["read-tree", &staged]).await?;
+    git(worktree, i, &["read-tree", &staged]).await?;
     // Exits 1 merely because some files differ from the index.
-    let _ = git(worktree, None, &["update-index", "-q", "--refresh"]).await;
-    Ok(())
+    let _ = git(worktree, i, &["update-index", "-q", "--refresh"]).await;
+    lock.replace(&index)
 }
 
 /// Refuse when a file `to` adds would land on something ignored: `read-tree`
@@ -283,7 +376,18 @@ async fn refuse_blocked(worktree: &Path, now: &Snapshot, to: &Snapshot) -> Resul
     let range = ["--diff-filter=A", &now.work, &to.work];
     let added = git(worktree, None, &[&diff[..], &range[..]].concat()).await?;
     for path in added.split('\0').filter(|p| !p.is_empty()) {
-        if is_blocked(worktree, path, &ignored) {
+        let blocked = match std::fs::symlink_metadata(worktree.join(path)) {
+            // A tracked directory may become a file. Any other is unknown to
+            // git, or is known under another spelling of the same name.
+            Ok(m) if m.is_dir() => {
+                git(worktree, None, &["ls-tree", "-d", &now.work, "--", path])
+                    .await?
+                    .is_empty()
+                    && has_files(&worktree.join(path))?
+            }
+            _ => false,
+        };
+        if blocked || is_blocked(worktree, path, &ignored) {
             return Err(Error::UserInput(format!(
                 "{path} is in the way in {}: it is ignored there but part of the \
                  synced work; move it aside first",
@@ -294,9 +398,23 @@ async fn refuse_blocked(worktree: &Path, now: &Snapshot, to: &Snapshot) -> Resul
     Ok(())
 }
 
+/// Whether `dir` holds anything but empty directories.
+fn has_files(dir: &Path) -> Result<bool> {
+    for entry in std::fs::read_dir(dir)? {
+        let entry = entry?;
+        if !entry.file_type()?.is_dir() || has_files(&entry.path())? {
+            return Ok(true);
+        }
+    }
+    Ok(false)
+}
+
 fn is_blocked(worktree: &Path, added: &str, ignored: &[&str]) -> bool {
+    // Names differing only in case are one file on macOS; refusing them
+    // everywhere costs nothing.
     let under = |path: &str, dir: &str| {
-        path.strip_prefix(dir.trim_end_matches('/'))
+        path.to_lowercase()
+            .strip_prefix(&dir.trim_end_matches('/').to_lowercase())
             .is_some_and(|rest| rest.starts_with('/'))
     };
     if ignored
@@ -390,7 +508,7 @@ mod tests {
         busy(&a);
         let s = take(&a).await.unwrap();
         fetch(&a, &b, &s);
-        restore(&b, &start, &s).await.unwrap();
+        restore(&b, "feat", &start, &s).await.unwrap();
         assert_eq!(state(&a), state(&b));
         assert_eq!(take(&b).await.unwrap(), s, "same state, same ids");
         assert!(b.join("link").is_symlink());
@@ -408,7 +526,7 @@ mod tests {
         sh(&b, "rm -r d link; echo more >> f; git commit -qam second");
         let s2 = take(&b).await.unwrap();
         fetch(&b, &a, &s2);
-        restore(&a, &s, &s2).await.unwrap();
+        restore(&a, "feat", &s, &s2).await.unwrap();
         assert_eq!(state(&a), state(&b));
         assert!(!a.join("d").exists());
         assert!(a.join("ignored").exists(), "ignored files are left alone");
@@ -435,7 +553,7 @@ mod tests {
              chmod +x .git/hooks/$h; done; echo z >> f",
         );
         let s = take(&a).await.unwrap();
-        restore(&a, &s, &s).await.unwrap();
+        restore(&a, "feat", &s, &s).await.unwrap();
         assert!(!a.join("../hooked").exists());
     }
 
@@ -449,7 +567,10 @@ mod tests {
         for edit in ["echo mine >> run", "echo mine > d", "echo q > f; git add f"] {
             sh(&b, edit);
             let before = state(&b);
-            let err = restore(&b, &start, &s).await.unwrap_err().to_string();
+            let err = restore(&b, "feat", &start, &s)
+                .await
+                .unwrap_err()
+                .to_string();
             assert!(err.contains("changes made since"), "{edit}: {err}");
             assert_eq!(state(&b), before, "{edit}");
             sh(&b, "git reset -q --hard; rm -f d");
@@ -482,11 +603,76 @@ mod tests {
             );
             let s = take(&a).await.unwrap();
             fetch(&a, &b, &s);
-            let err = restore(&b, &start, &s).await.unwrap_err().to_string();
+            let err = restore(&b, "feat", &start, &s)
+                .await
+                .unwrap_err()
+                .to_string();
             assert!(err.contains("in the way"), "{theirs} / {mine}: {err}");
             assert!(sh(&b, "cat ignored ignored/x 2>/dev/null || true").contains("precious"));
             assert_eq!(take(&b).await.unwrap(), start);
         }
+    }
+
+    #[tokio::test]
+    async fn an_ignored_directory_is_not_replaced_by_a_file() {
+        // The directory-only pattern, and a name differing in case.
+        for (pattern, dir) in [("cache/", "cache"), ("Cache/", "Cache")] {
+            let (_t, a, b) = clones();
+            sh(
+                &b,
+                &format!(
+                    "echo {pattern} > .git/info/exclude; mkdir {dir}; echo precious > {dir}/item"
+                ),
+            );
+            let start = take(&b).await.unwrap();
+            sh(&a, "echo t > cache; git add -f cache; git commit -qm add");
+            let s = take(&a).await.unwrap();
+            fetch(&a, &b, &s);
+            let err = restore(&b, "feat", &start, &s)
+                .await
+                .unwrap_err()
+                .to_string();
+            assert!(err.contains("in the way"), "{err}");
+            assert_eq!(sh(&b, &format!("cat {dir}/item")), "precious\n");
+        }
+    }
+
+    #[tokio::test]
+    async fn another_branch_at_the_same_commit_is_not_moved() {
+        let (_t, a, b) = clones();
+        let start = take(&b).await.unwrap();
+        busy(&a);
+        let s = take(&a).await.unwrap();
+        fetch(&a, &b, &s);
+        sh(&b, "git switch -qc mine");
+        let before = state(&b);
+        let err = restore(&b, "feat", &start, &s)
+            .await
+            .unwrap_err()
+            .to_string();
+        assert!(err.contains("refs/heads/mine"), "{err}");
+        assert_eq!(state(&b), before);
+    }
+
+    #[tokio::test]
+    async fn nothing_can_be_staged_during_a_restore() {
+        let (_t, a, b) = clones();
+        let start = take(&b).await.unwrap();
+        busy(&a);
+        let s = take(&a).await.unwrap();
+        fetch(&a, &b, &s);
+        let held = IndexLock::acquire(&b).await.unwrap();
+        let add = Sync::new("git").args(["add", "f"]).current_dir(&b).output();
+        assert!(!add.unwrap().status.success(), "git honours the lock");
+        let err = restore(&b, "feat", &start, &s)
+            .await
+            .unwrap_err()
+            .to_string();
+        assert!(err.contains("another git command"), "{err}");
+        drop(held);
+        restore(&b, "feat", &start, &s).await.unwrap();
+        assert_eq!(state(&a), state(&b));
+        assert_eq!(sh(&b, "ls .git | grep -c 'lock\\|wsx' || true").trim(), "0");
     }
 
     #[tokio::test]
@@ -507,7 +693,7 @@ mod tests {
         );
         let s = take(&a).await.unwrap();
         fetch(&a, &b, &s);
-        restore(&b, &start, &s).await.unwrap();
+        restore(&b, "feat", &start, &s).await.unwrap();
         assert_eq!(state(&a), state(&b));
         assert_eq!(
             sh(&b, "cat ignored/x dir run/r"),
@@ -532,7 +718,7 @@ mod tests {
             .await
             .unwrap();
         }
-        restore(&b, &start, &s).await.unwrap();
+        restore(&b, "feat", &start, &s).await.unwrap();
         assert_eq!(state(&a), state(&b));
     }
 
@@ -543,7 +729,20 @@ mod tests {
                 "git init -q nested; cd nested; git commit -q --allow-empty -m n",
                 "separate git repository",
             ),
-            ("echo '*.bin filter=lfs' > .gitattributes", "LFS"),
+            ("echo 'f filter=lfs' > .gitattributes", "Git LFS"),
+            (
+                "echo 'new filter=strip' > .git/info/attributes; echo x > new",
+                "\"strip\"",
+            ),
+            (
+                "git update-index --assume-unchanged f; echo unseen >> f",
+                "assume-unchanged",
+            ),
+            (
+                "git update-index --skip-worktree f; echo unseen >> f",
+                "skip-worktree",
+            ),
+            ("git switch -q --detach", "not on a branch"),
             (
                 "git update-index --add --cacheinfo 160000,$(git rev-parse HEAD),sub",
                 "submodule",

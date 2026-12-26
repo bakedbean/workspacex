@@ -150,8 +150,14 @@ the real index.
 
 Sync pauses, with the reason on the row, during a merge or rebase
 (`git::operation_in_progress`), with unmerged paths, or when new untracked files
-exceed 100 MB. Repos using submodules or Git LFS are refused when sync is turned
-on.
+exceed 100 MB. Refused altogether: submodules, files with a git content filter
+(LFS, git-crypt, nbstripout), files marked `assume-unchanged` or `skip-worktree`
+(so sparse checkouts too), and a detached HEAD. In all of these git does not see
+the file as it is on disk, or there is no branch to move.
+
+Two things are not carried exactly. Line endings follow the repo's `text`/`eol`
+rules, as in any checkout. A file added with `git add -N` arrives untracked, with
+its content.
 
 ### State bundle
 
@@ -175,6 +181,8 @@ prompt says that agent will start fresh, with a brief built from the recap.
 The host's database holds, per workspace, the active machine, an **epoch**, the
 last sync and any pickup request. Changes happen in one immediate transaction.
 
+- Taking over names the epoch the user was shown, so of two machines taking over at
+  once only the first succeeds.
 - Every pickup increments the epoch, and every sync carries the sender's epoch.
 - The host rejects a sync with an old epoch. The sender then stops its agent,
   shows `diverged`, and saves its state under

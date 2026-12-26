@@ -92,6 +92,15 @@ fn check_session_id(id: &str) -> Result<()> {
     Err(bad(format!("{id:?} is not a session id")))
 }
 
+/// The first symlink among the directories leading to `root/rel`.
+fn symlinked_parent(root: &Path, rel: &Path) -> Option<PathBuf> {
+    let mut dir = root.to_path_buf();
+    rel.parent()?.components().find_map(|part| {
+        dir.push(part);
+        dir.is_symlink().then(|| dir.clone())
+    })
+}
+
 /// Every regular file under `root/rel`, or `rel` itself, as paths below
 /// `root`. Symlinks are skipped, not followed.
 fn files_under(root: &Path, rel: &Path, out: &mut Vec<PathBuf>) -> Result<()> {
@@ -153,6 +162,14 @@ pub fn write(
         if !is_plain(Path::new(path)) {
             return Err(Error::UserInput(format!(
                 "sync_include: {path:?} is not a path inside the worktree"
+            )));
+        }
+        // Symlinks inside an included directory are skipped below; one on the
+        // way to it would lead out of the worktree.
+        if let Some(link) = symlinked_parent(worktree, Path::new(path)) {
+            return Err(Error::UserInput(format!(
+                "sync_include: {path:?} goes through the symlink {}",
+                link.display()
             )));
         }
         files_under(worktree, Path::new(path), &mut files)?;
@@ -262,22 +279,28 @@ pub fn install(
 /// Copy `from` to `root/rel` by way of a temporary file, so a reader never
 /// sees half of it. Refuses to go through a symlink below `root`.
 fn place(from: &Path, root: &Path, rel: &Path) -> Result<()> {
-    let mut dir = root.to_path_buf();
-    for part in rel.parent().into_iter().flat_map(Path::components) {
-        dir.push(part);
-        if dir.is_symlink() {
-            return Err(Error::UserInput(format!(
-                "can't write {}: {} is a symlink",
-                root.join(rel).display(),
-                dir.display()
-            )));
-        }
-    }
-    create_dirs(&dir)?;
     let to = root.join(rel);
+    if let Some(link) = symlinked_parent(root, rel) {
+        return Err(Error::UserInput(format!(
+            "can't write {}: {} is a symlink",
+            to.display(),
+            link.display()
+        )));
+    }
+    create_dirs(to.parent().unwrap_or(root))?;
     let mut tmp = to.clone().into_os_string();
-    tmp.push(format!(".wsx-{}", std::process::id()));
-    let placed = std::fs::copy(from, &tmp).and_then(|_| std::fs::rename(&tmp, &to));
+    tmp.push(format!(".wsx-{:016x}", rand::random::<u64>()));
+    let mut from = std::fs::File::open(from)?;
+    let mode = from.metadata()?.permissions().mode() & 0o777;
+    // `create_new` neither follows a symlink nor reuses a file already there.
+    let mut out = std::fs::File::options()
+        .write(true)
+        .create_new(true)
+        .mode(0o600)
+        .open(&tmp)?;
+    let placed = std::io::copy(&mut from, &mut out)
+        .and_then(|_| out.set_permissions(std::fs::Permissions::from_mode(mode)))
+        .and_then(|()| std::fs::rename(&tmp, &to));
     if placed.is_err() {
         let _ = std::fs::remove_file(&tmp);
     }
@@ -434,6 +457,19 @@ mod tests {
         let evil = archive(&serde_json::to_string(&m).unwrap());
         assert!(read(&evil[..], &tmp.path().join("b")).is_err());
         assert!(write(Vec::new(), &m, tmp.path(), tmp.path(), &[]).is_err());
+    }
+
+    #[test]
+    fn an_include_path_through_a_symlink_is_refused() {
+        let tmp = tempfile::tempdir().unwrap();
+        let d = |s: &str| tmp.path().join(s);
+        put(d("outside/data"), "private");
+        std::fs::create_dir_all(d("wt")).unwrap();
+        std::os::unix::fs::symlink(d("outside"), d("wt/link")).unwrap();
+        let mut buf = Vec::new();
+        let include = ["link/data".to_string()];
+        assert!(write(&mut buf, &manifest(), &d("tr"), &d("wt"), &include).is_err());
+        assert!(!String::from_utf8_lossy(&buf).contains("private"));
     }
 
     #[test]

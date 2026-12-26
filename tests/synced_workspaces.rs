@@ -361,12 +361,13 @@ fn until(what: &str, mut done: impl FnMut() -> bool) {
 }
 
 fn alive(pid: i32) -> bool {
-    Command::new("kill")
-        .args(["-0", &pid.to_string()])
+    // One that exited but wasn't reaped yet is a `Z`.
+    let ps = Command::new("ps")
+        .args(["-o", "stat=", "-p", &pid.to_string()])
         .output()
-        .unwrap()
-        .status
-        .success()
+        .unwrap();
+    let stat = String::from_utf8_lossy(&ps.stdout).trim().to_string();
+    !stat.is_empty() && !stat.starts_with('Z')
 }
 
 const GIT: &str = "git -c user.name=t -c user.email=t@t";

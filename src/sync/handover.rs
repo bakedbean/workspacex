@@ -85,7 +85,7 @@ pub async fn sync_now(
     dirs: &Dirs,
     ws: &Workspace,
     sync: &mut WorkspaceSync,
-    stop: &impl AsyncFn(),
+    stop: &impl AsyncFn() -> Result<()>,
 ) -> Result<Synced> {
     let now = send::look(store, ws, sync).await?.fingerprint.to_string();
     if sync.sent.as_ref() == Some(&now) {
@@ -100,7 +100,7 @@ pub async fn sync_now(
         Committed::Stale { saved } => {
             let saved = saved.clone();
             store.set_sync_leaving(ws.id, true)?;
-            stop().await;
+            stop().await?;
             Ok(Synced::Gone(refused(store, sync, sent, saved)?))
         }
     }
@@ -140,10 +140,10 @@ pub async fn give_up(
     dirs: &Dirs,
     ws: &Workspace,
     sync: &WorkspaceSync,
-    stop: &impl AsyncFn(),
+    stop: &impl AsyncFn() -> Result<()>,
 ) -> Result<Gone> {
     store.set_sync_leaving(ws.id, true)?;
-    stop().await;
+    stop().await?;
     let look = match send::look(store, ws, sync).await {
         Ok(look) => look,
         Err(e) => {
@@ -214,7 +214,7 @@ pub async fn hand_over(
     dirs: &Dirs,
     ws: &Workspace,
     sync: &mut WorkspaceSync,
-    stop: &impl AsyncFn(),
+    stop: &impl AsyncFn() -> Result<()>,
 ) -> Result<Handover> {
     // With the agents still running: a host that can't be reached or a
     // worktree that can't be synced shows here, and the bulk travels now.
@@ -234,8 +234,11 @@ pub async fn hand_over(
 
     // From here no dashboard starts an agent, and each stops its own.
     store.set_sync_leaving(ws.id, true)?;
-    stop().await;
-    let sent = match send::send(store, dirs, ws, sync, true).await {
+    let sent = match stop().await {
+        Ok(()) => send::send(store, dirs, ws, sync, true).await,
+        Err(e) => Err(e),
+    };
+    let sent = match sent {
         Ok(sent) => sent,
         Err(e) => {
             store.set_sync_leaving(ws.id, false)?;
@@ -259,7 +262,7 @@ pub async fn hand_over(
 /// Stop the workspace's agents that don't belong to this process: those in
 /// tmux directly, those of other dashboards by giving them time to see
 /// `WorkspaceSync::leaving`.
-pub async fn stop_other_agents(store: &Store, ws: &Workspace) {
+pub async fn stop_other_agents(store: &Store, ws: &Workspace) -> Result<()> {
     let agents = store.workspace_agents(ws.id).unwrap_or_default();
     let names = agents.into_iter().filter_map(|a| a.session_ref);
     let running: Vec<i32> = names
@@ -269,13 +272,26 @@ pub async fn stop_other_agents(store: &Store, ws: &Workspace) {
     // tmux only signals them. What they still write must be in the sync.
     // SAFETY: signal 0 only asks whether the process exists.
     let alive = |pid: &i32| unsafe { libc::kill(*pid, 0) } == 0;
-    for _ in 0..50 {
-        if !running.iter().any(alive) {
-            break;
+    let mut waited = 0;
+    while running.iter().any(alive) {
+        match waited {
+            // SAFETY: they ran a moment ago and still do.
+            50 => running.iter().filter(|p| alive(p)).for_each(|p| unsafe {
+                libc::kill(*p, libc::SIGKILL);
+            }),
+            70 => {
+                return Err(Error::UserInput(format!(
+                    "an agent of {} in tmux could not be stopped",
+                    ws.name
+                )));
+            }
+            _ => {}
         }
+        waited += 1;
         tokio::time::sleep(Duration::from_millis(100)).await;
     }
     if crate::app::ipc::any_other_live_tui() {
         tokio::time::sleep(OTHERS_STOP).await;
     }
+    Ok(())
 }

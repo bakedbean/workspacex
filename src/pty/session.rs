@@ -444,6 +444,42 @@ impl Session {
         ready && self.spawned_at.elapsed() >= std::time::Duration::from_millis(SPAWN_SETTLE_MS)
     }
 
+    /// The agent process (or tmux client) if it still runs. Unlike
+    /// `has_exited` this doesn't wait for the reader thread to have noticed.
+    pub(crate) fn live_pid(&self) -> Option<i32> {
+        let SessionStatus::Running { pid } = *self.status.read().unwrap() else {
+            return None;
+        };
+        // SAFETY: `info` is a plain struct for waitid to fill in. WNOWAIT
+        // leaves the exit status to the reader thread's `wait`.
+        let mut info: libc::siginfo_t = unsafe { std::mem::zeroed() };
+        let flags = libc::WEXITED | libc::WNOHANG | libc::WNOWAIT;
+        let rc = unsafe { libc::waitid(libc::P_PID, pid as libc::id_t, &mut info, flags) };
+        // An error means that it isn't, or no longer, a child of ours.
+        (rc == 0 && info.si_signo == 0).then_some(pid as i32)
+    }
+
+    /// Wait for the agent to exit after `kill`, which only sends SIGHUP: one
+    /// that ignores that for `grace` gets SIGKILL. Whether it is gone.
+    pub(crate) async fn wait_killed(&self, grace: std::time::Duration) -> bool {
+        let start = std::time::Instant::now();
+        let mut forced = false;
+        while let Some(pid) = self.live_pid() {
+            if start.elapsed() >= grace {
+                if forced {
+                    return false;
+                }
+                // SAFETY: a child that wasn't reaped yet, so the pid is its.
+                unsafe { libc::kill(pid, libc::SIGKILL) };
+                forced = true;
+                tokio::time::sleep(std::time::Duration::from_secs(2)).await;
+                continue;
+            }
+            tokio::time::sleep(std::time::Duration::from_millis(50)).await;
+        }
+        true
+    }
+
     /// Whether the agent process has exited.
     pub fn has_exited(&self) -> bool {
         matches!(*self.status.read().unwrap(), SessionStatus::Exited { .. })

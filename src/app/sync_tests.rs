@@ -222,8 +222,9 @@ async fn a_handover_that_fails_leaves_the_workspace_here() {
     let store = Store::open(&fx.dirs.db_path()).unwrap();
     let ws = store.workspace_by_id(fx.ws).unwrap().unwrap();
     let stop = async || {
-        stop_agents(&fx.app, &store, &ws).await;
-        std::fs::write(&merge, "").unwrap();
+        stop_agents(&fx.app, &store, &ws).await?;
+        std::fs::write(&merge, "")?;
+        Ok(())
     };
     let mut link = fx.link().await;
     let failed = handover::hand_over(&store, &fx.dirs, &ws, &mut link, &stop).await;
@@ -320,4 +321,27 @@ async fn a_dashboard_stops_its_agent_when_another_process_hands_over() {
     assert!(agent.has_exited());
     assert!(fx.link().await.leaving, "not this process's to clear");
     drop(lock);
+}
+
+#[tokio::test(flavor = "multi_thread", worker_threads = 2)]
+async fn the_last_sync_waits_for_a_stubborn_agent_somebody_else_stopped() {
+    let fx = fx(false).await;
+    let ready = fx.tmp.path().join("ready");
+    let script = format!(
+        "#!/bin/sh\ntrap '' HUP\necho > '{}'\nwhile :; do sleep 0.1; done\n",
+        ready.display()
+    );
+    std::fs::write(fx.tmp.path().join("agent.sh"), script).unwrap();
+    let agent = fx.start().await;
+    while !ready.exists() {
+        tokio::time::sleep(Duration::from_millis(20)).await;
+    }
+    fx.request(false).await;
+    // As the poll does when it sees the link marked before the handover gets
+    // to stopping agents itself.
+    stop_own_agents(&mut *fx.app.lock().await, fx.ws);
+    assert!(!agent.has_exited());
+    fx.look(false, false).await.unwrap();
+    assert!(fx.released().await);
+    assert_eq!(agent.live_pid(), None, "gone by the time it was released");
 }

@@ -165,6 +165,7 @@ impl App {
             pending_create_gen: None,
             in_flight: std::collections::HashMap::new(),
             sync_errors: std::collections::HashMap::new(),
+            stopping: Vec::new(),
             next_archive_gen: 0,
             pending_archive_gen: None,
             remote_list: None,
@@ -674,6 +675,9 @@ pub struct App {
     pub pending_create_gen: Option<u64>,
     /// Why a synced workspace's last sync or handover failed, until one works.
     pub sync_errors: std::collections::HashMap<WorkspaceId, String>,
+    /// Agents killed because their workspace is leaving this machine, until
+    /// they have exited. A handover must wait for them, whoever killed them.
+    pub(crate) stopping: Vec<(WorkspaceId, std::sync::Arc<crate::pty::session::Session>)>,
     /// Background create/archive work, keyed by the workspace it targets.
     /// Sole source of truth for the dashboard's in-flight badges. An entry is
     /// inserted when the task is spawned and removed by the reconciler on

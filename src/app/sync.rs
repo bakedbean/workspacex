@@ -27,6 +27,8 @@ const ASK_EVERY: Duration = Duration::from_secs(10);
 const SYNC_EVERY: Duration = Duration::from_secs(30);
 /// How long to leave a host alone that failed.
 const RETRY_AFTER: Duration = Duration::from_secs(30);
+/// How long an agent gets to exit before it is killed the hard way.
+const EXIT_GRACE: Duration = Duration::from_secs(5);
 /// How long quitting may take for the last sync.
 const QUIT_WAIT: Duration = Duration::from_secs(60);
 
@@ -175,8 +177,10 @@ impl Poll {
 }
 
 /// Kill this dashboard's agents in `id`, and those in tmux it is attached to.
-/// A pane that showed one falls back to the dashboard on the next draw.
-fn stop_own_agents(app: &mut App, id: WorkspaceId) -> Vec<Arc<Session>> {
+/// They are in `App::stopping` until they have exited. A pane that showed one
+/// falls back to the dashboard on the next draw.
+fn stop_own_agents(app: &mut App, id: WorkspaceId) {
+    app.stopping.retain(|(_, s)| !s.has_exited());
     let agents = app.store.workspace_agents(id).unwrap_or_default();
     let mine: Vec<_> = agents
         .iter()
@@ -185,23 +189,32 @@ fn stop_own_agents(app: &mut App, id: WorkspaceId) -> Vec<Arc<Session>> {
     if !mine.is_empty() {
         app.harvest_session_identities();
     }
-    for (agent, _) in &mine {
-        app.sessions.remove(*agent);
+    for (agent, session) in mine {
+        app.sessions.remove(agent);
+        app.stopping.push((id, session));
     }
-    mine.into_iter().map(|(_, s)| s).collect()
 }
 
-async fn stop_agents(app: &SharedApp, store: &Store, ws: &Workspace) {
-    let stopped = stop_own_agents(&mut *app.lock().await, ws.id);
+/// Stop every agent of the workspace on this machine. An error if one is
+/// still there: it could write after the last sync.
+async fn stop_agents(app: &SharedApp, store: &Store, ws: &Workspace) -> Result<()> {
+    let stopping: Vec<_> = {
+        let mut g = app.lock().await;
+        stop_own_agents(&mut g, ws.id);
+        let of_ws = g.stopping.iter().filter(|(id, _)| *id == ws.id);
+        of_ws.map(|(_, s)| s.clone()).collect()
+    };
     // Includes a tmux session's agent, whose client is what stopped here.
-    handover::stop_other_agents(store, ws).await;
-    for _ in 0..50 {
-        if stopped.iter().all(|s| s.has_exited()) {
-            return;
+    handover::stop_other_agents(store, ws).await?;
+    for session in stopping {
+        if !session.wait_killed(EXIT_GRACE).await {
+            return Err(Error::UserInput(format!(
+                "an agent in {} could not be stopped",
+                ws.name
+            )));
         }
-        tokio::time::sleep(Duration::from_millis(100)).await;
     }
-    tracing::warn!(ws = ws.id.0, "an agent is slow to exit");
+    Ok(())
 }
 
 /// One look at an active workspace: hand it over if another machine wants
@@ -275,7 +288,7 @@ pub async fn on_quit(app: &SharedApp, dirs: &Dirs) {
             if !agents.is_empty() {
                 g.harvest_session_identities();
             }
-            let mut stopped = Vec::new();
+            let mut stopped: Vec<Arc<Session>> = Vec::new();
             for a in agents {
                 if let Some(s) = g.sessions.get(a.id).filter(|s| s.tmux_session.is_none()) {
                     g.sessions.remove(a.id);
@@ -288,11 +301,8 @@ pub async fn on_quit(app: &SharedApp, dirs: &Dirs) {
             };
             let (name, app, dirs) = (ws.name.clone(), app.clone(), dirs.clone());
             let job = on_thread(move || async move {
-                for _ in 0..30 {
-                    if stopped.iter().all(|s| s.has_exited()) {
-                        break;
-                    }
-                    tokio::time::sleep(Duration::from_millis(100)).await;
+                for session in stopped {
+                    session.wait_killed(EXIT_GRACE).await;
                 }
                 last_sync(&app, &dirs, id).await
             });

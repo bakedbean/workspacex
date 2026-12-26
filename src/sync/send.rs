@@ -90,19 +90,21 @@ async fn push(
     }
 }
 
-/// Refuse `sync_include` files that git doesn't ignore: the snapshot would
-/// put them in the object store, where secrets must not go.
+/// Refuse `sync_include` files that git doesn't ignore, tracked ones too: the
+/// snapshot would put their current content in the object store, where secrets
+/// must not go.
 async fn check_ignored(worktree: &Path, include: &[String]) -> Result<()> {
     if include.is_empty() {
         return Ok(());
     }
-    let list = ["--literal-pathspecs", "ls-files", "-o"];
+    let list = ["--literal-pathspecs", "ls-files", "-c", "-o"];
     let mut args = [&list[..], &["--exclude-standard", "--"]].concat();
     args.extend(include.iter().map(String::as_str));
     let seen = plumbing(worktree, &args).await?;
     match seen.lines().next() {
         Some(path) => Err(Error::UserInput(format!(
-            "{path} is in sync_include but git doesn't ignore it; add it to .gitignore first"
+            "{path} is in sync_include but git doesn't ignore it, so it would be stored in \
+             git; list only files that are untracked and in .gitignore"
         ))),
         None => Ok(()),
     }

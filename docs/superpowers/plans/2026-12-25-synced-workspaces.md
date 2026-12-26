@@ -189,4 +189,14 @@ Known gaps after stage 4:
   **This includes the untested step: a Linux conversation resumed on macOS, from
   the Mac's own terminal.**
 
-- [ ] `cargo fmt --check`, clippy and the full test suite pass.
+- [x] Book page, CLI reference, keybindings, settings and `skills/wsx/SKILL.md`.
+- [x] `docs/manual-tests/synced-workspaces.md` is written.
+- [ ] The manual test was run between a real Mac and Linux machine.
+- [x] `cargo fmt --check`, clippy and the full test suite pass.
+
+Known gaps after stage 5:
+
+- `sync_include` is set per machine. A pickup on a machine without it leaves the
+  files out without saying so.
+- A copy that is still marked active when its workspace was archived on the host
+  can't be archived until a dashboard ran there, or `wsx workspace sync off`.

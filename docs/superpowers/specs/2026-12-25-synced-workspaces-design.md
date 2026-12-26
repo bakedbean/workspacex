@@ -254,8 +254,11 @@ filesystem and git 2.50; large repos and transcripts.
 
 ## Phasing
 
-1. **Manual pickup:** `sync on|off`, `sync now` and `pickup` in the CLI, with the
-   per-workspace host store, epochs and both restore paths. An explicit `sync now` is needed before leaving a machine.
+1. **Manual pickup:** `sync on|off`, `release` and `pickup` in the CLI, with the
+   per-workspace host store, epochs and both restore paths. `wsx workspace release`
+   on the machine being left stops the agents, syncs and gives up ownership.
+   `pickup` refuses a workspace that has not been released, unless `--force` is
+   given, which takes over from the last sync.
 2. **Background sync:** automatic syncs, pickup requests, dashboard badges and
    prompts. This is the point where the goal is met.
 3. **Later:** divergence merging in the dashboard, then other agent kinds.

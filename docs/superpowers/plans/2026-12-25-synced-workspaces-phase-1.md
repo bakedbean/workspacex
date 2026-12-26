@@ -1,0 +1,131 @@
+# Synced Workspaces Phase 1 (manual pickup) Implementation Plan
+
+**Goal:** `wsx workspace release` on one machine and `wsx workspace pickup` on
+another carry a Claude workspace across with its code state and conversation.
+
+**Spec:** `docs/superpowers/specs/2026-12-25-synced-workspaces-design.md`
+
+**Not in this phase:** background sync, pickup requests, dashboard badges and
+prompts, divergence merging, agent kinds other than Claude, `--sync` on create.
+
+## CLI
+
+```
+wsx workspace sync on|off <repo> <slug>
+wsx workspace sync list [--json]            # hosted here + on every shared host
+wsx workspace release <repo> <slug>         # stop agents, sync, give up ownership
+wsx workspace pickup <repo> <slug> [--host <name>] [--force]
+wsx sync-host <verb> …                      # internal, run over ssh
+```
+
+## Global constraints
+
+- Never start an agent over ssh. Pickup prepares the workspace; the local
+  dashboard starts the agent on attach.
+- Nothing visible changes on the host until refs and bundle have both arrived.
+- Never replace worktree changes that have not been snapshotted.
+- `sync_include` contents never enter git objects or logs.
+- All remote calls go through the runner in `src/commands/shared_hosts.rs`
+  (`remote_arg` quoting, `WSX_SSH_BIN`, BatchMode, timeout).
+- Commits carry no attribution trailers.
+
+## Review focus
+
+- A release that fails at any step leaves this machine active.
+- Two machines picking up at once: exactly one wins.
+- A stale machine's sync is refused and its work is saved, not dropped.
+- Picking up over a worktree edited while inactive.
+- A malicious or corrupt bundle cannot write outside its roots.
+
+---
+
+### Task 1: Snapshot and restore (`src/git/snapshot.rs`)
+
+- `take(worktree) -> Snapshot { head, work }`: separate index, `git add -A`,
+  staged tree as second parent. Fixed identity, hooks and signing off.
+- `restore(worktree, from: &Snapshot, to: &Snapshot)`: two-tree `read-tree -u -m`,
+  move the branch, load the staged tree into the real index.
+- `check_syncable(worktree)`: refuses submodules, LFS, unmerged paths and
+  `git::operation_in_progress`; caps new untracked files at 100 MB.
+
+- [ ] Tests: staged + unstaged + deleted + untracked + mode + symlink round trip;
+  real index bytes unchanged by `take`; local edit and untracked collision refused
+  and left intact; each refusal; the cap.
+
+### Task 2: Schema and store (`src/data/schema.rs` v38, `src/data/sync.rs`)
+
+- `workspace_sync` (this machine's view): workspace id, sync UUID, host name (NULL
+  = hosted here), epoch, active flag, last handed-over snapshot.
+- `sync_host` (as host): UUID, origin URL, slug, active machine (NULL = released),
+  epoch, head, work, bundle path, synced_at.
+- `machine_id` setting, created on first use.
+- Epoch transitions as single immediate transactions: `commit_sync`, `release`,
+  `claim`.
+- Extend `delete_workspace` to clear `workspace_sync`.
+
+- [ ] Tests: migration from v37; stale epoch refused; two claims, one winner;
+  release then claim; force claim bumps the epoch.
+
+### Task 3: Bundle (`src/sync/bundle.rs`)
+
+- Adds the `tar` crate. Contents and versioned manifest as in the spec.
+- Transcript source: `session_detect::claude_session_file` plus the sibling
+  `<id>/` directory. Destination: the same encoding applied to the new path; add a
+  helper there that does not require the file to exist.
+- Written mode 0600 under the state directory.
+
+- [ ] Tests: round trip to a different path; `..`, absolute, symlink and hardlink
+  entries refused; unknown version refused; missing transcript is not an error.
+
+### Task 4: Host verbs (`wsx sync-host`, `src/sync/host.rs`)
+
+- `info`: protocol version and synced workspaces as JSON.
+- `begin <uuid>`: returns the repo path and a staging ref prefix.
+- `commit <uuid> --epoch <n> [--release]`: bundle on stdin; checks the epoch, then
+  promotes staged refs and records the sync.
+- `claim <uuid> --machine <id> [--force]`; `bundle <uuid>` streams it back.
+- A stale commit stores its refs under `diverged/<machine>-<epoch>`.
+- Hosted-here callers use the same functions without ssh.
+
+- [ ] Tests: interrupted staging leaves the last sync usable; stale commit is kept
+  as diverged.
+
+### Task 5: Stopping agents for a release
+
+- The CLI cannot kill a dashboard's direct agents. Follow `share_requests.rs` and
+  `drain_share_requests` (`src/app/session.rs`): enqueue, owning dashboard claims,
+  calls `harvest_session_identities`, kills the sessions, reports back.
+- tmux sessions are ended with `kill_tmux_sessions_for`.
+- Attaching to a workspace that is not active here is refused, beside
+  `attach_is_blocked`, naming the machine it is on and the pickup command. Message
+  delivery must not spawn an agent there either.
+
+- [ ] Tests: direct and tmux agents both stop; no dashboard and no agents still
+  releases; attach and message delivery refused while inactive.
+
+### Task 6: `sync on|off`, `sync list`, `release`, `pickup`
+
+- Parse and actions in `src/cli/parse/workspace.rs`, `src/cli/action.rs`; logic in
+  `src/commands/sync.rs`.
+- Repos matched by normalized `origin` URL (scp-style, ssh and https forms equal;
+  `.git` ignored).
+- Code travels by `git push` / `git fetch` with `GIT_SSH_COMMAND` set from
+  `WSX_SSH_BIN`, to `<dest>:<repo path from begin>`.
+- Pickup order: check the repo and any existing copy, claim, fetch, create or
+  reuse the worktree, restore, unpack the bundle, write rows, run setup on first
+  pickup, queue the "you moved" note to the agent.
+- `sync on` prints that other machines need ssh access to this one.
+
+- [ ] Integration tests with two state directories, two clones and a fake ssh:
+  A→B→A round trip; the host as either end; edited inactive copy; `--force` then
+  the stale side releasing; name clash gets a suffix; retry after a failed restore.
+
+### Task 7: Docs and manual test
+
+- Book: CLI reference and a "Synced workspaces" page. `skills/wsx/SKILL.md` CLI
+  surface.
+- `docs/manual-tests/synced-workspaces.md`: Mac ↔ Linux, hosting in each direction.
+  **This includes the untested step: a Linux conversation resumed on macOS, from
+  the Mac's own terminal.**
+
+- [ ] `cargo fmt --check`, clippy and the full test suite pass.

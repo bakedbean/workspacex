@@ -17,6 +17,7 @@ pub mod setup;
 pub mod setup_log;
 pub mod share_requests;
 pub mod store;
+pub mod sync;
 pub mod tags;
 pub mod workspace;
 

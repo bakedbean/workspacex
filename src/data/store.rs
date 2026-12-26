@@ -249,6 +249,8 @@ impl Store {
             .execute("DELETE FROM agent_status WHERE workspace_id = ?1", [id.0])?;
         self.conn
             .execute("DELETE FROM share_requests WHERE workspace_id = ?1", [id.0])?;
+        self.conn
+            .execute("DELETE FROM workspace_sync WHERE workspace_id = ?1", [id.0])?;
         self.conn.execute(
             "DELETE FROM workspace_agents WHERE workspace_id = ?1",
             [id.0],

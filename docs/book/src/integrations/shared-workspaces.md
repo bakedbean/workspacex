@@ -2,6 +2,8 @@
 
 A shared workspace runs its agents inside tmux instead of as children of wsx. Quitting wsx or dropping your ssh connection doesn't stop them, and you can attach to an agent from another terminal or another machine.
 
+The agent stays on its machine. To move the work itself to another machine, use a [synced workspace](synced-workspaces.md).
+
 Requires tmux 3.2 or later.
 
 ## Create or convert

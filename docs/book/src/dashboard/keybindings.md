@@ -38,11 +38,12 @@ Every key in the wsx TUI, grouped by where you press it. Capital letters mean `S
 
 | Key              | Action                                                       |
 | ---------------- | ------------------------------------------------------------ |
-| `enter` / `i`    | Attach; on a repo header, create a workspace there           |
+| `enter` / `i`    | Attach; on a repo header, create a workspace there; on a [synced workspace](../integrations/synced-workspaces.md#pick-a-workspace-up) active elsewhere, pick it up |
 | `n`              | Create a workspace in the selected repo                      |
 | `N`              | Create one in permissive mode (skips agent permission prompts) |
 | `S`              | Create a [tmux-shared](../integrations/shared-workspaces.md) workspace |
 | `T`              | Toggle the workspace between shared and direct               |
+| `Y`              | Turn [sync](../integrations/synced-workspaces.md) on or off, after a confirmation |
 | `d`              | Archive                                                      |
 | `e` / `t` / `v` / `g` | Open in [editor, terminal, diff, or lazygit](../integrations/editor-terminal-diff.md) |
 | `o`              | Open the workspace's PR in the browser, if it has one        |
@@ -107,6 +108,18 @@ Panels open in a drawer at the bottom of the screen.
 | `Tab`      | Cycle the agent                | —                              |
 | `Ctrl-s`   | Toggle shared                  | —                              |
 
+### Synced workspace prompts
+
+| Prompt                         | Keys                                                        |
+| ------------------------------ | ----------------------------------------------------------- |
+| Pick up workspace              | `y` now; `w` when the agent's turn ends, if it's mid-turn; `n` / `esc` cancel |
+| No answer                      | `w` keep waiting; `t` take over from the last sync; `esc` cancel |
+| Edited here                    | `r` replace the edits, which are saved; `esc` cancel         |
+| Stale copy                     | `y` archive it; `n` keep it                                  |
+| Pickup or sync in progress     | `esc` cancel while the other machine is being asked, hide after that |
+
+See [Synced workspaces](../integrations/synced-workspaces.md).
+
 ## Workspace actions card (`?`)
 
 | Key                 | Action                                     |
@@ -116,7 +129,7 @@ Panels open in a drawer at the bottom of the screen.
 | `x`                 | Cancel a create in progress                |
 | `C` / `#`           | Name color / tags                          |
 | `j` / `k`           | Move the selection, card stays open        |
-| `e` `t` `v` `g` `o` `enter` | Act on the workspace and close         |
+| `e` `t` `v` `g` `o` `Y` `enter` | Act on the workspace and close     |
 | `?` / `esc`         | Close                                      |
 
 ## Setup log viewer (`?` then `l`)

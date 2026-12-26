@@ -103,7 +103,7 @@ Bell values are `off`, `single`, `double` or `triple`. `off` silences the bell b
 | `remote_control` | on | Start claude with `--remote-control`, so claude.ai/code and the mobile app can reach it. See [Remote access](../integrations/remote-access.md). |
 | `remote_control_sandbox` | off | Also pass `--sandbox` when `remote_control` is on. |
 | `remotes` | unset | `name=command` lines run by `wsx remote <name>`. See [Remote access](../integrations/remote-access.md). |
-| `shared_hosts` | unset | `name=ssh-destination` lines for browsing and creating workspaces on other machines. See [Shared workspaces](../integrations/shared-workspaces.md). |
+| `shared_hosts` | unset | `name=ssh-destination` lines for browsing and creating workspaces on other machines, and for finding [synced workspaces](../integrations/synced-workspaces.md). See [Shared workspaces](../integrations/shared-workspaces.md). |
 
 ## Per-repo settings
 
@@ -118,6 +118,7 @@ Each repo can override or add these values:
 | Setup and archive scripts | `wsx repo set-setup`, `set-archive` | See [Setup and archive scripts](setup-scripts.md). |
 | Pinned commands | `wsx repo set-pinned-commands` | Replaces the global `pinned_commands`. |
 | Related repos | `wsx repo set-related-repos` | See [Related repos](../integrations/related-repos.md). |
+| Sync include | `wsx repo set-sync-include` | Ignored files that [synced workspaces](../integrations/synced-workspaces.md#ignored-files) carry. Command line only. |
 | Detail bar | drawer only | Merged over the global `detail_bar_config`. |
 
 You can also edit them in the repo settings drawer: press `s` on any dashboard row.

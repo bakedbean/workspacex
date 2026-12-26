@@ -37,6 +37,7 @@
   - [MCP server inheritance](integrations/mcp-inheritance.md)
   - [Remote access](integrations/remote-access.md)
   - [Shared workspaces](integrations/shared-workspaces.md)
+  - [Synced workspaces](integrations/synced-workspaces.md)
   - [Desktop widgets](integrations/desktop-widgets.md)
 - [CLI reference](cli-reference/index.md)
   - [wsx new](cli-reference/new.md)

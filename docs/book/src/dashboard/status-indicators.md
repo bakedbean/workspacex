@@ -55,6 +55,8 @@ In a workspace with several agents, a peer's bar in the agent strip turns into a
 | `◇`          | tmux-shared: green while its session runs, red when it doesn't |
 | columns icon | A saved split layout (nerd fonts only)                      |
 
+Synced workspaces also say where they stand, such as `synced` or `on <machine>`. See [Synced workspaces](../integrations/synced-workspaces.md#badges).
+
 ## PR chip
 
 The chip and the `⎇` glyph take the PR state's color: no PR, draft, open, conflicts, merged, or closed. Open PRs also carry a review mark:

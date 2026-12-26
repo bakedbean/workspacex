@@ -118,3 +118,14 @@ wsx repo edit-related-repos <name>
 ```
 
 Sets a comma-separated list of other registered repos, such as `frontend,marketing`, that agents in this repo can also read. Unknown names are skipped. See [Related repos](../integrations/related-repos.md).
+
+## wsx repo set-sync-include
+
+```
+wsx repo set-sync-include <name> <paths-or-@file>
+```
+
+Sets the ignored files, such as `.env`, that this repo's [synced workspaces](../integrations/synced-workspaces.md#ignored-files) carry between machines. Separate paths with commas or newlines. `""` clears the list.
+
+- Set it on every machine. Each one sends and accepts only the files on its own list.
+- Paths are relative to the worktree, and git must ignore them.

@@ -27,7 +27,7 @@ See [Coding agents](../agents/coding-agents.md).
 | Variable | Purpose |
 | --- | --- |
 | `WSX_TMUX_BIN` | Path to `tmux`, for [shared workspaces](../integrations/shared-workspaces.md). |
-| `WSX_SSH_BIN` | Path to `ssh`, for browsing [remote hosts](../integrations/shared-workspaces.md#browse-another-machine). |
+| `WSX_SSH_BIN` | Path to `ssh`, for browsing [remote hosts](../integrations/shared-workspaces.md#browse-another-machine) and for [synced workspaces](../integrations/synced-workspaces.md). |
 | `WSX_WAYBAR_MENU` | Menu command for the Waybar workspace picker. Default: `walker --dmenu`. |
 | `VISUAL`, `EDITOR` | Editor for `e` when `editor_cmd` is unset. |
 | `EDITOR` | Editor for `wsx config edit`, the `edit-*` commands, and repo settings. Default: `vi`. |

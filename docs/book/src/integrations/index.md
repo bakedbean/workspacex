@@ -8,4 +8,5 @@ wsx hands work off to the tools around it: your editor, terminal and difftool, a
 - [MCP server inheritance](mcp-inheritance.md): reuse the source repo's MCP servers in every workspace.
 - [Remote access](remote-access.md): reach wsx and its agents from another machine or your phone.
 - [Shared workspaces](shared-workspaces.md): run agents in tmux so they outlive wsx and can be attached from anywhere.
+- [Synced workspaces](synced-workspaces.md): move a workspace to another machine and carry on there, conversation included.
 - [Desktop widgets](desktop-widgets.md): show workspaces in Waybar, a KDE Plasma panel, or the macOS menu bar.

@@ -12,7 +12,16 @@ use std::time::{Duration, Instant};
 /// How long a command waits for a background sync to get out of the way.
 pub const WAIT: Duration = Duration::from_secs(60);
 
-pub struct SyncLock(#[allow(dead_code)] std::fs::File);
+pub struct SyncLock(std::fs::File);
+
+impl Drop for SyncLock {
+    fn drop(&mut self) {
+        // Closing the file isn't enough: a child that another thread is just
+        // starting has a copy of it until it runs its program.
+        // SAFETY: the file is still open.
+        unsafe { libc::flock(self.0.as_raw_fd(), libc::LOCK_UN) };
+    }
+}
 
 /// The lock for `uuid`, or `None` while another holds it.
 pub fn try_acquire(dirs: &Dirs, uuid: &str) -> Result<Option<SyncLock>> {
@@ -70,8 +79,11 @@ mod tests {
         assert!(acquire(&dirs, &id, Duration::ZERO).await.is_err());
         let other = crate::data::sync::new_uuid();
         assert!(try_acquire(&dirs, &other).unwrap().is_some());
+        // As a child process being started has.
+        let copy = held.as_ref().unwrap().0.try_clone().unwrap();
         drop(held);
         assert!(try_acquire(&dirs, &id).unwrap().is_some());
+        drop(copy);
         assert!(try_acquire(&dirs, "../x").is_err());
     }
 }

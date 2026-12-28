@@ -17,7 +17,7 @@ The host must be reachable whenever you pick a workspace up. If it isn't, the pi
 
 ## Turn sync on or off
 
-Select the workspace and press `Y`, or use the command line:
+Select the workspace on the dashboard and press `Y`, press `Ctrl-x Y` while attached to it, or use the command line:
 
 ```bash
 wsx workspace sync on <repo> <slug>

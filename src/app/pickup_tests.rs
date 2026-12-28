@@ -357,6 +357,72 @@ async fn the_toggle_asks_or_says_why_not() {
     assert!(matches!(fx.stage(), Stage::ConfirmOn));
 }
 
+/// From the `Ctrl-x` menu it is about the attached workspace, whatever is
+/// selected on the dashboard, and the user stays attached.
+#[tokio::test(flavor = "multi_thread", worker_threads = 2)]
+async fn the_attached_menu_toggles_sync() {
+    let mut fx = fx();
+    fx._env.set(
+        "WSX_CLAUDE_BIN",
+        crate::test_support::cat_ignore_args_path(),
+    );
+    fx.app.store.delete_workspace_sync(fx.ws).unwrap();
+    let target = crate::app::input::test_target(&fx.app, fx.ws);
+    fx.app
+        .sessions
+        .spawn(
+            target.instance,
+            fx.ws,
+            Path::new("."),
+            80,
+            24,
+            crate::pty::session::SpawnMode::Fresh {
+                rename_ctx: None,
+                custom_instructions: None,
+                doctrine: None,
+                additional_dirs: vec![],
+                yolo: false,
+                pin_session_id: None,
+            },
+            crate::agent::remote_control::RemoteOpts::disabled(),
+            AgentKind::Claude,
+            None,
+        )
+        .unwrap();
+    fx.app.view = View::Attached(crate::ui::AttachedState::single(target));
+    fx.app.dashboard.selection = None;
+
+    // By its letter, then by its row in the menu.
+    let row = crate::ui::attached::nav_menu_items(false)
+        .iter()
+        .position(|i| i.glyph == "Y")
+        .expect("the menu lists it");
+    for by_letter in [true, false] {
+        let leader = KeyEvent::new(KeyCode::Char('x'), KeyModifiers::CONTROL);
+        handle_event(&mut fx.app, &fx.shared, Event::Key(leader))
+            .await
+            .unwrap();
+        if by_letter {
+            fx.press(KeyCode::Char('Y')).await;
+            assert!(matches!(fx.stage(), Stage::ConfirmOn));
+            fx.press(KeyCode::Char('n')).await;
+        } else {
+            for _ in 0..row {
+                fx.press(KeyCode::Down).await;
+            }
+            fx.press(KeyCode::Enter).await;
+            assert!(matches!(fx.stage(), Stage::ConfirmOn));
+        }
+    }
+    fx.press(KeyCode::Char('y')).await;
+    assert!(matches!(fx.stage(), Stage::Switching { on: true }));
+    fx.answer(Ok(Done::Switched("sync is on for feat".into())));
+    assert!(matches!(fx.stage(), Stage::Report(t) if t.contains("is on")));
+    fx.press(KeyCode::Enter).await;
+    assert!(fx.app.modal.is_none());
+    assert!(matches!(fx.app.view, View::Attached(_)));
+}
+
 #[tokio::test]
 async fn quitting_cancels_a_pickup() {
     let mut fx = fx();

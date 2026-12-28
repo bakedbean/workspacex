@@ -78,6 +78,8 @@ wsx repo set-sync-include <repo> .env,config/local.json
 
 ## Badges
 
+A synced workspace has a `⇄` left of its branch, next to the `◇` of a tmux-shared one. It is green when the host is up to date and otherwise takes the color of the badge at the end of the row:
+
 | Badge | Meaning |
 | --- | --- |
 | `synced` | Active here, and the host is up to date. |

@@ -610,6 +610,25 @@ pub async fn claim(
     by: &Machine,
     take_over: Option<i64>,
 ) -> Result<Claimed> {
+    let claim = || store.claim_sync(uuid, by, take_over);
+    claim_with(store, dirs, uuid, by, claim).await
+}
+
+/// `claim` for this machine, the host, of what was sent back to it at
+/// `epoch`. An error if another machine has claimed it since.
+pub async fn claim_returned(store: &Store, dirs: &Dirs, uuid: &str, epoch: i64) -> Result<Claimed> {
+    let me = this_machine(store)?;
+    let claim = || store.claim_returned(uuid, &me, epoch);
+    claim_with(store, dirs, uuid, &me, claim).await
+}
+
+async fn claim_with(
+    store: &Store,
+    dirs: &Dirs,
+    uuid: &str,
+    by: &Machine,
+    claim: impl FnOnce() -> Result<ClaimOutcome>,
+) -> Result<Claimed> {
     check_ids(&[&by.id])?;
     let row = hosted(store, uuid)?;
     let repo = origin::find_repo(store, &row.origin).await?.path;
@@ -617,7 +636,7 @@ pub async fn claim(
         open_bundle(store, dirs, uuid)?;
         point_refs(store, &repo, uuid).await?;
     }
-    let epoch = match store.claim_sync(uuid, by, take_over)? {
+    let epoch = match claim()? {
         ClaimOutcome::Claimed(epoch) => epoch,
         ClaimOutcome::Held(by) => return Ok(Claimed::Held { by }),
     };

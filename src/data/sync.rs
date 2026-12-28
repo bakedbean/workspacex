@@ -569,8 +569,20 @@ impl Store {
         })
     }
 
-    /// The workspace that was sent back is here now, or it is left to the user
-    /// to pick it up.
+    /// Leave a workspace that was sent back for anyone to pick up, also when
+    /// `me`, the host, had claimed it already but not restored it.
+    pub fn leave_returned(&self, uuid: &str, me: &str) -> Result<()> {
+        self.conn().execute(
+            "UPDATE sync_host SET returned = 0, \
+                 active_name = CASE WHEN active_id = ?2 THEN NULL ELSE active_name END, \
+                 active_id = CASE WHEN active_id = ?2 THEN NULL ELSE active_id END \
+             WHERE uuid = ?1 AND returned",
+            [uuid, me],
+        )?;
+        Ok(())
+    }
+
+    /// The workspace that was sent back is here now.
     pub fn clear_returned(&self, uuid: &str) -> Result<()> {
         self.conn()
             .execute("UPDATE sync_host SET returned = 0 WHERE uuid = ?1", [uuid])?;
@@ -624,8 +636,32 @@ impl Store {
         by: &Machine,
         take_over: Option<i64>,
     ) -> Result<ClaimOutcome> {
+        self.claim_if(uuid, by, take_over, |_| Ok(()))
+    }
+
+    /// `claim_sync` for `me`, the host, if the workspace is still the one
+    /// that was sent back at `epoch`. An error if it isn't.
+    pub fn claim_returned(&self, uuid: &str, me: &Machine, epoch: i64) -> Result<ClaimOutcome> {
+        self.claim_if(uuid, me, None, |row| {
+            if row.returned && row.epoch == epoch {
+                return Ok(());
+            }
+            Err(Error::UserInput(
+                "another machine picked the workspace up first".into(),
+            ))
+        })
+    }
+
+    fn claim_if(
+        &self,
+        uuid: &str,
+        by: &Machine,
+        take_over: Option<i64>,
+        check: impl FnOnce(&HostedSync) -> Result<()>,
+    ) -> Result<ClaimOutcome> {
         let home = self.machine_id()? == by.id;
         self.with_hosted(uuid, |row| {
+            check(row)?;
             match &row.active {
                 Some(m) if m.id == by.id => return Ok(ClaimOutcome::Claimed(row.epoch)),
                 Some(m) if take_over != Some(row.epoch) => {
@@ -785,11 +821,28 @@ mod tests {
         s.claim_sync("u", &m("b"), None).unwrap();
         assert!(!returned(), "b was faster");
         send_back("b", 2);
-        s.claim_sync("u", &home, None).unwrap();
+        // b claims it again and releases it for a machine that asked.
+        s.claim_sync("u", &m("b"), None).unwrap();
+        commit(&s, "b", 3, "2", true);
+        assert!(s.claim_returned("u", &home, 2).is_err(), "not the host's");
+        s.claim_sync("u", &m("b"), None).unwrap();
+        send_back("b", 4);
+        assert!(s.claim_returned("u", &home, 2).is_err(), "an earlier one");
+        let claimed = ClaimOutcome::Claimed(5);
+        assert_eq!(s.claim_returned("u", &home, 4).unwrap(), claimed);
         assert!(returned(), "claimed, but not restored yet");
+        assert_eq!(s.claim_returned("u", &home, 5).unwrap(), claimed, "again");
+        s.leave_returned("u", &home.id).unwrap();
+        let row = s.hosted_sync("u").unwrap().unwrap();
+        assert_eq!((row.active, row.returned), (None, false));
+        s.claim_sync("u", &m("b"), None).unwrap();
+        s.leave_returned("u", &home.id).unwrap();
+        assert!(s.hosted_sync("u").unwrap().unwrap().active.is_some());
+        send_back("b", 6);
+        s.claim_returned("u", &home, 6).unwrap();
         s.clear_returned("u").unwrap();
         assert!(!returned());
-        commit(&s, &home.id, 4, "2", true);
+        commit(&s, &home.id, 7, "2", true);
         assert!(!returned(), "released for a machine that asked");
     }
 

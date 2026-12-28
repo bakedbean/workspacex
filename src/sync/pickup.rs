@@ -203,14 +203,10 @@ pub async fn take_back(store: &Store, dirs: &Dirs, uuid: &str) -> Result<Option<
     };
     match pickup(store, dirs, &repo, &row.slug, &opts, &|_| {}).await {
         Ok(up) => Ok(Some(up)),
+        Err(e @ Stopped::Edited(_)) => Err(e.into()),
         // Another dashboard here was faster, or another machine.
         Err(_) if waiting()?.is_none() => Ok(None),
-        Err(e) => {
-            if matches!(e, Stopped::Edited(_)) {
-                store.clear_returned(uuid)?;
-            }
-            Err(e.into())
-        }
+        Err(e) => Err(e.into()),
     }
 }
 
@@ -272,7 +268,9 @@ pub async fn pickup(
         // Before anything is asked of the other machine. When resuming, the
         // copy can be anywhere between the two states; that is checked below.
         if !resuming && ws.worktree_path.exists() {
-            expected_state(store, repo, ws, sync, None, opts.replace_edits).await?;
+            expected_state(store, repo, ws, sync, None, opts.replace_edits)
+                .await
+                .inspect_err(|e| leave_edited(store, &target.uuid, &me.id, opts, e))?;
         }
     }
 
@@ -297,7 +295,9 @@ pub async fn pickup(
     if !ws.worktree_path.exists() {
         make_worktree(store, repo, &mut ws, &mut sync, manifest, &to).await?;
     }
-    let expected = expected_state(store, repo, &ws, &sync, Some(&to), opts.replace_edits).await?;
+    let expected = expected_state(store, repo, &ws, &sync, Some(&to), opts.replace_edits)
+        .await
+        .inspect_err(|e| leave_edited(store, &target.uuid, &me.id, opts, e))?;
     snapshot::restore(&ws.worktree_path, &ws.branch, &expected, &to).await?;
     sync.left = Some(to.clone());
     store.put_workspace_sync(&sync)?;
@@ -354,6 +354,17 @@ pub async fn pickup(
         .workspace_by_id(ws.id)?
         .ok_or(Error::Store(rusqlite::Error::QueryReturnedNoRows))?;
     Ok(PickedUp { workspace, notes })
+}
+
+/// What was sent back finds its copy here edited: what happens next is up to
+/// the user, and until then any machine can have it. The lock is held.
+fn leave_edited(store: &Store, uuid: &str, me: &str, opts: &Options, why: &Stopped) {
+    if opts.returned
+        && matches!(why, Stopped::Edited(_))
+        && let Err(e) = store.leave_returned(uuid, me)
+    {
+        tracing::warn!(uuid, error = %e, "failed to leave an edited copy to the user");
+    }
 }
 
 fn archived(slug: &str) -> Stopped {
@@ -482,10 +493,13 @@ async fn take(
     if opts.cancel.is_cancelled() {
         return Err(Error::Cancelled.into());
     }
-    let claimed = target
-        .link
-        .claim(store, dirs, &target.uuid, &me, opts.take_over)
-        .await?;
+    let claimed = if opts.returned {
+        host::claim_returned(store, dirs, &target.uuid, row.epoch).await?
+    } else {
+        let link = &target.link;
+        link.claim(store, dirs, &target.uuid, &me, opts.take_over)
+            .await?
+    };
     match claimed {
         Claimed::Claimed {
             epoch,

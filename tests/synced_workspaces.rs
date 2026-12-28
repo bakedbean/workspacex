@@ -1120,6 +1120,67 @@ fn a_restore_that_failed_is_tried_again_when_wsx_opens_next() {
     assert_eq!(net.list("a")["workspaces"][0]["epoch"], 3);
 }
 
+/// `a` had claimed it, but any machine must be able to have it now.
+#[test]
+fn a_copy_edited_after_a_failed_restore_leaves_the_workspace_free() {
+    let net = Net::new(&["a", "b"]);
+    net.create("a", "feat", &["--sync"]);
+    net.picked_up("b", "feat", &["--take-over", "1"]);
+    net.converse("b", "feat", "hello\n");
+    net.ok("b", &["workspace", "archive", "its b", "feat"]);
+    let taken = net.root().join("a/.claude");
+    std::fs::write(&taken, "").unwrap();
+    let dash = net.dashboard("a");
+    let logs = net.root().join("a/state/wsx/logs");
+    until("the restore to fail", || {
+        sh(&logs, "cat *").contains("was not restored")
+    });
+    dash.quit();
+    std::fs::remove_file(&taken).unwrap();
+    let here = net.workspace("a", "feat").worktree_path;
+    sh(&here, "echo edited > f");
+
+    let _dash = net.dashboard("a");
+    until("a to let go", || {
+        net.list("a")["workspaces"][0]["active"].is_null()
+    });
+    assert_eq!(sh(&here, "cat f"), "edited");
+    net.picked_up("b", "feat", &[]);
+}
+
+/// The final sync never arrives, and meanwhile another machine takes over
+/// from the one before it, which has the same code but not all of the talk.
+#[test]
+fn a_take_over_is_not_taken_for_an_accepted_return() {
+    let net = Net::new(&["a", "b", "c"]);
+    net.create("a", "feat", &["--sync"]);
+    net.picked_up("b", "feat", &["--take-over", "1"]);
+    net.converse("b", "feat", "hello\n");
+    let copy = net.workspace("b", "feat").worktree_path;
+    // Runs in place of the commit on a, once.
+    let ssh = net.root().join("ssh");
+    let real = net.root().join("real-ssh");
+    std::fs::rename(&ssh, &real).unwrap();
+    let id = net.store("c").machine_id().unwrap();
+    let uuid = net.link("b", "feat").uuid;
+    let talk = net.talk("b", "feat");
+    std::fs::write(
+        &ssh,
+        format!(
+            "#!/bin/sh\ncase \"$*\" in *--return*)\n\
+             '{real}' m@a \"wsx sync-host claim {uuid} --machine {id} --name c --force 2\" >&2\n\
+             echo again >> '{talk}'; exit 255;; esac\nexec '{real}' \"$@\"\n",
+            real = real.display(),
+            talk = talk.display(),
+        ),
+    )
+    .unwrap();
+    std::fs::set_permissions(&ssh, std::fs::Permissions::from_mode(0o755)).unwrap();
+    net.fails("b", &["workspace", "archive", "its b", "feat"]);
+    assert_eq!(net.list("a")["workspaces"][0]["epoch"], 3, "c has it");
+    assert!(copy.exists() && talk.exists());
+}
+
 /// `b` still thinks it is active, as no wsx ran there since.
 #[test]
 fn a_copy_of_an_archived_workspace_goes_unless_it_has_work_of_its_own() {

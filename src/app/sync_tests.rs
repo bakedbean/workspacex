@@ -4,7 +4,7 @@
 use super::*;
 use crate::app::types::AttachReady;
 use crate::data::store::{AgentInstanceId, NewWorkspace};
-use crate::data::sync::{Machine, PickupRequest, WorkspaceSync, new_uuid};
+use crate::data::sync::{Machine, PickupRequest, Release, WorkspaceSync, new_uuid};
 use crate::pty::session::AgentKind;
 use crate::pty::tmux;
 use crate::test_support::EnvGuard;
@@ -244,7 +244,7 @@ async fn a_handover_that_died_is_sorted_out() {
         store.set_sync_leaving(fx.ws, true).unwrap();
         if release {
             let link = fx.link().await;
-            crate::sync::send::send(&store, &fx.dirs, &ws, &link, true)
+            crate::sync::send::send(&store, &fx.dirs, &ws, &link, Release::ToAny)
                 .await
                 .unwrap();
             assert!(fx.released().await);

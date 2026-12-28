@@ -4,7 +4,7 @@
 use crate::config::Dirs;
 use crate::data::messages::{Delivery, MessageScope};
 use crate::data::store::{Repo, Store, Workspace};
-use crate::data::sync::WorkspaceSync;
+use crate::data::sync::{Release, WorkspaceSync};
 use crate::error::{Error, Result};
 use crate::git::snapshot::{self, Snapshot, plumbing};
 use crate::pty::session::AgentKind;
@@ -101,8 +101,8 @@ pub struct Sent {
     pub queued: Vec<i64>,
 }
 
-/// Send the workspace's current state to its host, and with `release` give
-/// it up: once the host accepts that, another machine can claim it. The
+/// Send the workspace's current state to its host, and give it up if `release`
+/// says so: once the host accepts that, another machine can claim it. The
 /// caller holds the `sync::lock`, and has stopped the agents if releasing.
 ///
 /// An error means that the workspace is still active here as far as anyone
@@ -113,7 +113,7 @@ pub async fn send(
     dirs: &Dirs,
     ws: &Workspace,
     sync: &WorkspaceSync,
-    release: bool,
+    release: Release,
 ) -> Result<Sent> {
     let link = Link::new(store, sync.host.as_deref())?;
     let look = look(store, ws, sync).await?;
@@ -131,7 +131,7 @@ pub async fn send(
     let staging = host::staging_ref(&sync.uuid, &begun.token)?;
     let work = &look.snapshot.work;
     link.push(&ws.worktree_path, &begun, work, &staging).await?;
-    if release {
+    if release != Release::No {
         // First, so that it is known even if this process dies right after
         // the host lets go.
         store.set_sync_left(ws.id, &look.snapshot)?;
@@ -145,10 +145,12 @@ pub async fn send(
         release,
     };
     let outcome = match link.commit(store, dirs, &commit, &state).await {
-        Err(e) if release => match released_anyway(store, &link, sync, &look.snapshot).await {
-            true => Committed::Accepted,
-            false => return Err(e),
-        },
+        Err(e) if release != Release::No => {
+            match released_anyway(store, &link, sync, &look.snapshot).await {
+                true => Committed::Accepted,
+                false => return Err(e),
+            }
+        }
         done => done?,
     };
     if outcome == Committed::Accepted {
@@ -291,6 +293,7 @@ mod tests {
                 id: id.into(),
                 name: id.into(),
             }),
+            returned: false,
             head: Some("h".into()),
             work: Some(work.into()),
             synced_at: Some(1),

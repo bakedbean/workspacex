@@ -9,7 +9,7 @@
 
 use crate::config::Dirs;
 use crate::data::store::{Store, Workspace};
-use crate::data::sync::{Machine, PickupRequest, Presence, WorkspaceSync};
+use crate::data::sync::{Machine, PickupRequest, Presence, Release, WorkspaceSync};
 use crate::error::{Error, Result};
 use crate::sync::host::{self, Claimed, Committed, Hosted};
 use crate::sync::link::Link;
@@ -117,7 +117,7 @@ pub async fn sync_now(
     if sync.sent.as_ref() == Some(&now) {
         return Ok(Synced::Unchanged);
     }
-    let sent = send::send(store, dirs, ws, sync, false).await?;
+    let sent = send::send(store, dirs, ws, sync, Release::No).await?;
     match &sent.outcome {
         Committed::Accepted => {
             sync.sent = Some(sent.fingerprint.to_string());
@@ -197,7 +197,7 @@ pub async fn give_up(
     if !look.fingerprint.same_work(sync.sent.as_deref()) {
         // The host refuses it, and keeps it together with the conversation.
         // Failing that, keep the code here.
-        gone.diverged = match send::send(store, dirs, ws, sync, false).await {
+        gone.diverged = match send::send(store, dirs, ws, sync, Release::No).await {
             Ok(Sent {
                 outcome: Committed::Stale { saved },
                 snapshot,
@@ -261,7 +261,7 @@ pub async fn hand_over(
     // From here no dashboard starts an agent, and each stops its own.
     store.set_sync_leaving(ws.id, true)?;
     let sent = match stop().await {
-        Ok(()) => send::send(store, dirs, ws, sync, true).await,
+        Ok(()) => send::send(store, dirs, ws, sync, Release::ToAny).await,
         Err(e) => Err(e),
     };
     let sent = match sent {

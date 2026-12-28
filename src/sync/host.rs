@@ -20,7 +20,7 @@ use crate::commands::shared_hosts::remote_arg;
 use crate::config::Dirs;
 use crate::data::store::{ReportedState, Store, WorkspaceId, now_ms};
 use crate::data::sync::{
-    ClaimOutcome, CommitOutcome, HostedSync, Machine, NewSync, PickupRequest, Presence,
+    ClaimOutcome, CommitOutcome, HostedSync, Machine, NewSync, PickupRequest, Presence, Release,
     WorkspaceSync, is_uuid, new_uuid,
 };
 use crate::error::{Error, Result};
@@ -32,7 +32,7 @@ use std::os::unix::fs::OpenOptionsExt;
 use std::path::{Path, PathBuf};
 
 /// Bump when two versions of wsx could misunderstand each other's verbs.
-pub const PROTOCOL: u32 = 2;
+pub const PROTOCOL: u32 = 3;
 
 /// How long an unfinished sync's leftovers are kept: long enough that its
 /// sender can't still be at work.
@@ -82,7 +82,7 @@ pub struct Commit {
     pub staged: String,
     /// The bundle's size. A dropped connection just ends the input early.
     pub bytes: u64,
-    pub release: bool,
+    pub release: Release,
 }
 
 impl Verb {
@@ -106,7 +106,11 @@ impl Verb {
                 c.epoch,
                 remote_arg(&c.staged)?,
                 c.bytes,
-                flag(c.release, " --release"),
+                match c.release {
+                    Release::No => "",
+                    Release::ToAny => " --release",
+                    Release::ToHost => " --return",
+                },
             ),
             Verb::Request {
                 uuid,
@@ -165,6 +169,9 @@ pub struct Hosted {
     pub epoch: i64,
     /// `None` between a release and the next claim.
     pub active: Option<Machine>,
+    /// `HostedSync::returned`.
+    #[serde(default)]
+    pub returned: bool,
     pub head: Option<String>,
     pub work: Option<String>,
     /// Epoch ms; `None` before the first sync.
@@ -214,6 +221,7 @@ impl From<HostedSync> for Hosted {
             slug: h.slug,
             epoch: h.epoch,
             active: h.active,
+            returned: h.returned,
             head,
             work,
             synced_at,
@@ -834,7 +842,7 @@ mod tests {
                 epoch,
                 staged: token.into(),
                 bytes: bytes as u64,
-                release: false,
+                release: Release::No,
             };
             commit(&self.store, &self.dirs, &c, sent).await
         }
@@ -961,7 +969,7 @@ mod tests {
             epoch: 1,
             staged: token.clone(),
             bytes: b.len() as u64,
-            release: false,
+            release: Release::No,
         };
         let winner = || {
             let run = fx.commit(A, 1, &token, &b, b.len());

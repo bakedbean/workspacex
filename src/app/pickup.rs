@@ -257,16 +257,25 @@ impl App {
         })
     }
 
-    /// Show how far the job is, or what came of it.
+    /// Whether a prompt wouldn't be in the way of what the user is doing now.
+    fn is_free(&self) -> bool {
+        matches!(self.view, View::Dashboard)
+            && self.modal.is_none()
+            && self.dashboard.filter.is_none()
+    }
+
+    /// Show how far the job is, or what came of it, and archives that were
+    /// refused.
     pub(crate) fn poll_sync_job(&mut self) {
+        let free = self.is_free();
+        if free && !self.synced.refused.is_empty() {
+            self.modal = Some(error(self.synced.refused.remove(0)));
+            return;
+        }
         let Some(job) = &mut self.sync_job else {
             return;
         };
         let shown = matches!(&self.modal, Some(Modal::Sync(p)) if p.is_busy());
-        // Never in the way of what the user is doing now.
-        let free = matches!(self.view, View::Dashboard)
-            && self.modal.is_none()
-            && self.dashboard.filter.is_none();
         if !shown && !free {
             return;
         }

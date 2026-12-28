@@ -112,8 +112,10 @@ pub(crate) async fn reconcile_create_result(
 /// only as informational bookkeeping, mirroring `pending_create_gen`. There
 /// is no modal to touch on success or failure: a failed removal is logged
 /// (there is no persisted failure status for archive to badge off, unlike
-/// create's `SetupStatus::Failed`), and `refresh()` always runs so the
-/// dashboard reflects the store mutation (or lack of one, on failure).
+/// create's `SetupStatus::Failed`), except that `poll_sync_job` shows why a
+/// synced workspace wasn't archived, which its host can prevent. `refresh()`
+/// always runs so the dashboard reflects the store mutation (or lack of one,
+/// on failure).
 pub(crate) async fn reconcile_archive_result(
     app: SharedApp,
     my_gen: u64,
@@ -127,6 +129,11 @@ pub(crate) async fn reconcile_archive_result(
     g.in_flight.remove(&ws_id);
     if let Err(e) = &result {
         tracing::warn!(error = %e, workspace_id = ?ws_id, "archive failed");
+        let found = g.workspaces.iter().find(|(_, w)| w.id == ws_id);
+        if let Some((_, ws)) = found.filter(|_| g.synced.links.contains_key(&ws_id)) {
+            let why = format!("{} was not archived: {}", ws.name, e.reason());
+            g.synced.refused.push(why);
+        }
     }
     let _ = g.refresh();
 }

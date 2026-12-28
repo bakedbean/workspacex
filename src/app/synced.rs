@@ -33,6 +33,9 @@ pub struct Synced {
     /// When a workspace active here was last known to be the same as on its
     /// host (epoch ms).
     pub checked: HashMap<WorkspaceId, i64>,
+    /// Why archives of synced workspaces were refused, until the user has
+    /// seen it.
+    pub refused: Vec<String>,
     /// Asks the hosts now rather than at the next interval.
     pub ask_again: std::sync::Arc<tokio::sync::Notify>,
 }
@@ -178,6 +181,17 @@ impl App {
         if !(self.synced.links.is_empty() && self.synced.hosted.is_empty()) {
             self.machine_id = self.store.machine_id().unwrap_or_default();
         }
+    }
+
+    /// The machine that archiving workspace `id` sends it back to: its host,
+    /// if it is active here and not archived there already.
+    pub(crate) fn goes_back_to(&self, id: WorkspaceId) -> Option<String> {
+        let link = self.synced.links.get(&id).filter(|l| l.active)?;
+        let gone = |r: Hosted| r.archived_at.is_some();
+        if self.synced.record(&link.uuid).is_some_and(gone) {
+            return None;
+        }
+        link.host.clone()
     }
 
     /// The badge of workspace `id`, if it is synced.

@@ -43,6 +43,9 @@ pub struct Options {
     pub take_over: Option<i64>,
     /// Replace edits made to an inactive copy here. They are saved first.
     pub replace_edits: bool,
+    /// Only if it was sent back to this machine, its host, and is still
+    /// waiting for that. No agent starts until the user opens it.
+    pub returned: bool,
     /// Ask for a handover when the agents' turn ends rather than at once.
     pub wait_for_turn: bool,
     pub wait: Duration,
@@ -58,6 +61,7 @@ impl Default for Options {
             uuid: None,
             take_over: None,
             replace_edits: false,
+            returned: false,
             wait_for_turn: false,
             wait: WAIT,
             cancel: CancellationToken::new(),
@@ -174,6 +178,42 @@ impl From<Stopped> for Error {
     }
 }
 
+/// Pick up a workspace hosted here that another machine sent back, without
+/// anybody asking for it. `None` if there was nothing to do (anymore).
+///
+/// A copy here that was edited is left alone, and from then on it is up to
+/// the user to pick the workspace up. Any other failure can be tried again,
+/// also when this machine had claimed the workspace already.
+pub async fn take_back(store: &Store, dirs: &Dirs, uuid: &str) -> Result<Option<PickedUp>> {
+    let waiting = || -> Result<Option<_>> {
+        let row = store.hosted_sync(uuid)?;
+        Ok(row.filter(|r| r.returned && r.archived_at.is_none()))
+    };
+    let Some(row) = waiting()? else {
+        return Ok(None);
+    };
+    let repo = match find_copy(store, uuid)? {
+        Some((ws, _)) => crate::sync::send::repo_of(store, &ws)?,
+        None => origin::find_repo(store, &row.origin).await?,
+    };
+    let opts = Options {
+        uuid: Some(uuid.into()),
+        returned: true,
+        ..Options::default()
+    };
+    match pickup(store, dirs, &repo, &row.slug, &opts, &|_| {}).await {
+        Ok(up) => Ok(Some(up)),
+        // Another dashboard here was faster, or another machine.
+        Err(_) if waiting()?.is_none() => Ok(None),
+        Err(e) => {
+            if matches!(e, Stopped::Edited(_)) {
+                store.clear_returned(uuid)?;
+            }
+            Err(e.into())
+        }
+    }
+}
+
 /// What to pick up.
 struct Target {
     link: Link,
@@ -222,6 +262,10 @@ pub async fn pickup(
     let row = target.link.poll(store, &target.uuid).await?;
     if row.archived_at.is_some() {
         return Err(archived(slug));
+    }
+    if opts.returned && !row.returned {
+        let why = format!("{slug} is not waiting to come back here anymore");
+        return Err(Error::UserInput(why).into());
     }
     let resuming = row.active.as_ref().is_some_and(|m| m.id == me.id);
     if let Some((ws, sync)) = &copy {
@@ -295,6 +339,7 @@ pub async fn pickup(
     let files = bundle::files_stamp(manifest, &transcripts, &ws.worktree_path, &include)?;
     sync.sent = Some(Fingerprint::picked_up(&to, files));
     remove_agents(store, &ws, manifest)?;
+    sync.resting = opts.returned;
     activate(store, &ws, &sync, epoch, manifest)?;
     // Setup can take minutes, and the workspace is in use from here on.
     drop(lock);
@@ -892,6 +937,8 @@ fn activate(
         diverged: None,
         ..sync.clone()
     })?;
+    // Only has an effect on the host.
+    store.clear_returned(&sync.uuid)?;
     tx.commit()?;
     Ok(())
 }

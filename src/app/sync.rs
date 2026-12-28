@@ -15,7 +15,7 @@ use crate::pty::session::Session;
 use crate::sync::archive::{self, Archiving};
 use crate::sync::handover::{self, Handover, Standing};
 use crate::sync::link::Link;
-use crate::sync::{host, lock};
+use crate::sync::{host, lock, pickup};
 use std::collections::HashMap;
 use std::sync::Arc;
 use std::time::{Duration, Instant};
@@ -54,7 +54,53 @@ pub async fn poll(app: SharedApp, dirs: Dirs) {
         let store = Store::open(&swept.db_path())?;
         host::sweep_orphans(&store, &swept).await
     }));
-    tokio::join!(keep_listing(&app, &dirs), keep_syncing(&app, &dirs));
+    tokio::join!(
+        keep_listing(&app, &dirs),
+        keep_syncing(&app, &dirs),
+        keep_taking_back(&app, &dirs)
+    );
+}
+
+/// Restore the workspaces that other machines sent back to this one, their
+/// host. Each return is tried once: what fails is left to the user, or to
+/// the next time wsx starts.
+async fn keep_taking_back(app: &SharedApp, dirs: &Dirs) {
+    let mut tried = HashMap::new();
+    let mut tick = tokio::time::interval(TICK);
+    tick.set_missed_tick_behavior(tokio::time::MissedTickBehavior::Delay);
+    loop {
+        tick.tick().await;
+        let due = app
+            .lock()
+            .await
+            .synced
+            .to_take_back(crate::util::time::now_ms());
+        for (uuid, sent_at) in due {
+            if tried.insert(uuid.clone(), sent_at) == Some(sent_at) {
+                continue;
+            }
+            let dirs = dirs.clone();
+            let id = uuid.clone();
+            let done = on_thread(move || async move {
+                pickup::take_back(&Store::open(&dirs.db_path())?, &dirs, &id).await
+            });
+            match done.await {
+                Ok(Ok(None)) => continue,
+                Ok(Ok(Some(up))) => {
+                    tracing::info!(ws = up.workspace.id.0, notes = ?up.notes, "restored a workspace that was sent back");
+                }
+                Ok(Err(e)) => {
+                    tracing::warn!(uuid, error = %e, "a workspace that was sent back was not restored")
+                }
+                Err(_) => tracing::warn!(uuid, "restoring a workspace that was sent back crashed"),
+            }
+            let mut g = app.lock().await;
+            g.synced.ask_again.notify_one();
+            if let Err(e) = g.refresh() {
+                tracing::warn!(error = %e, "refresh after a restore failed");
+            }
+        }
+    }
 }
 
 /// Keep `App::synced` up to date with what the hosts have.

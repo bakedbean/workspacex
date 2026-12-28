@@ -174,3 +174,54 @@ fn only_workspaces_without_a_copy_here_get_a_row_of_their_own() {
     assert_eq!(items[0].badge.text(), "on laptop");
     assert!(app.has_elsewhere(&app.repos[0]));
 }
+
+#[test]
+fn what_was_sent_back_is_taken_back_unless_the_user_or_another_machine_has_a_say() {
+    use crate::data::sync::{HostedSync, LastSync, PickupRequest};
+    use crate::git::snapshot::Snapshot;
+    let row = HostedSync {
+        uuid: "u".into(),
+        origin: "o".into(),
+        slug: "feat".into(),
+        epoch: 3,
+        active: None,
+        returned: true,
+        last: Some(LastSync {
+            snapshot: Snapshot {
+                head: "h".into(),
+                work: "w".into(),
+            },
+            bundle: "b".into(),
+            synced_at: NOW - 2_000,
+        }),
+        request: None,
+        archived_at: None,
+        seen: None,
+    };
+    let due = |change: fn(&mut HostedSync, &mut WorkspaceSync), now| {
+        let mut row = row.clone();
+        let mut link = WorkspaceSync::active(WS, "u".into(), None, 1);
+        link.active = false;
+        change(&mut row, &mut link);
+        let mut s = Synced::default();
+        s.links.insert(WS, link);
+        s.hosted.insert("u".into(), row);
+        s.to_take_back(now).len() == 1
+    };
+    assert!(due(|_, _| {}, NOW));
+    assert!(!due(|r, _| r.returned = false, NOW));
+    assert!(!due(|r, _| r.archived_at = Some(1), NOW));
+    assert!(!due(|_, l| l.active = true, NOW), "it has yet to give up");
+    assert!(!due(|_, l| l.diverged = Some("ref".into()), NOW));
+    let asked = |r: &mut HostedSync, _: &mut WorkspaceSync| {
+        r.request = Some(PickupRequest {
+            by: Machine {
+                id: "c".into(),
+                name: "c".into(),
+            },
+            wait_for_turn: false,
+        });
+    };
+    assert!(!due(asked, NOW), "c gets to claim it first");
+    assert!(due(asked, NOW + 60_000), "but it is gone");
+}

@@ -151,6 +151,7 @@ fn ensure_primary_session(
                         tracing::warn!(error = %e, "failed to persist tmux session_ref");
                     }
                 }
+                woken(app, ws_id);
             }
             Err(crate::error::Error::AgentBinaryMissing(binary)) => {
                 if surface_missing {
@@ -169,6 +170,18 @@ fn ensure_primary_session(
         }
     }
     Ok(AttachReady::Ok)
+}
+
+/// An agent of `ws_id` was started, which only a user does while the workspace
+/// rests: messages may start the others from now on.
+fn woken(app: &mut App, ws_id: crate::data::store::WorkspaceId) {
+    if !matches!(app.store.workspace_sync(ws_id), Ok(Some(l)) if l.resting) {
+        return;
+    }
+    if let Err(e) = app.store.set_sync_resting(ws_id, false) {
+        tracing::warn!(error = %e, "failed to note that a workspace was opened");
+    }
+    app.schedule_mail_retry(crate::util::time::now_ms_u64());
 }
 
 /// Whether `ws_id`'s create has yet to make its worktree, so a missing one is
@@ -326,6 +339,7 @@ pub(crate) fn ensure_instance_session(
                         tracing::warn!(error = %e, "failed to persist tmux session_ref");
                     }
                 }
+                woken(app, ws_id);
             }
             Err(crate::error::Error::AgentBinaryMissing(binary)) => {
                 if surface_missing {

@@ -1168,8 +1168,9 @@ fn a_take_over_is_not_taken_for_an_accepted_return() {
         &ssh,
         format!(
             "#!/bin/sh\ncase \"$*\" in *--return*)\n\
-             '{real}' m@a \"wsx sync-host claim {uuid} --machine {id} --name c --force 2\" >&2\n\
+             '{real}' m@a \"'{wsx}' sync-host claim {uuid} --machine {id} --name c --force 2\" >&2\n\
              echo again >> '{talk}'; exit 255;; esac\nexec '{real}' \"$@\"\n",
+            wsx = env!("CARGO_BIN_EXE_wsx"),
             real = real.display(),
             talk = talk.display(),
         ),

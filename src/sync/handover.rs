@@ -268,8 +268,9 @@ pub async fn hand_over(
 }
 
 /// Give the workspace back to its host, which restores it unasked. `None`
-/// once the host has it. `Some` if another machine took over instead. On an
-/// error it is still active here, as with `hand_over`.
+/// once the host has it. `Some` if there was nothing to give back: another
+/// machine took over, or it was archived on its host. On an error it is still
+/// active here, as with `hand_over`.
 pub async fn send_back(
     store: &Store,
     dirs: &Dirs,
@@ -280,8 +281,7 @@ pub async fn send_back(
     let link = Link::new(store, sync.host.as_deref())?;
     match standing(store, dirs, &link, sync).await? {
         Standing::Active { .. } => {}
-        Standing::Archived => return Err(Error::UserInput("it was archived".into())),
-        Standing::Lost { .. } => {
+        Standing::Lost { .. } | Standing::Archived => {
             return give_up(store, dirs, ws, sync, stop).await.map(Some);
         }
     }

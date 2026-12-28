@@ -103,7 +103,7 @@ Retires a workspace, like the dashboard's archive action. In order, it:
 | `--keep-worktree` | Keep the worktree directory and leave its processes running. |
 | `--force-delete-branch` | Delete the branch even if it isn't merged. Without it, an unmerged branch is kept. |
 
-- A [synced workspace](../integrations/synced-workspaces.md#archive) can be archived only on its host, while it's active there. Archiving a copy that isn't active removes only that copy.
+- A [synced workspace](../integrations/synced-workspaces.md#archive) is archived for good only on its host, while it's active there. On another machine where it's active, the command first sends it back to its host, and fails without removing anything if it can't. Archiving a copy that isn't active removes only that copy.
 
 ## wsx workspace share
 

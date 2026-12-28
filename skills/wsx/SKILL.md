@@ -35,6 +35,8 @@ wsx workspace path <repo> <slug>            # prints just the worktree path (scr
 wsx workspace rename <repo> <old> <new>     # renames slug AND git branch in sync;
                                             # the worktree directory does NOT move
 wsx workspace archive <repo> <slug> [--keep-worktree] [--force-delete-branch]
+                                            # a synced workspace active here but hosted
+                                            # elsewhere goes back to its host first
 wsx workspace sync on|off <repo> <slug>     # let the user continue it on another machine;
                                             # `on` again syncs now and says what's wrong
 wsx workspace sync list [--json]            # synced workspaces, here and on every shared host

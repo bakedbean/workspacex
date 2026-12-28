@@ -586,25 +586,38 @@ pub(crate) fn kill_tmux_sessions_for(store: &Store, ws: &Workspace) {
     }
 }
 
+/// What `archive` did.
+#[derive(Debug)]
+pub struct Archived {
+    pub script: SetupResult,
+    /// The host of a synced workspace that was active here, which has it now.
+    pub sent_back_to: Option<String>,
+}
+
 pub async fn archive<F: FnMut(SetupLine) + Send>(
     store: &Store,
+    dirs: &crate::config::Dirs,
     repo: &Repo,
     ws: &Workspace,
     opts: ArchiveOpts,
     on_archive_line: F,
-) -> Result<SetupResult> {
-    let synced = crate::sync::archive::begin(store, ws)?;
-    let result = tear_down(store, repo, ws, opts, on_archive_line).await;
-    if let Some(synced) = synced {
-        match &result {
-            Ok(_) => {
-                synced.forget_sync(store);
-                synced.remove_files(&repo.path).await;
-            }
-            Err(_) => synced.undo(store),
+) -> Result<Archived> {
+    let stop = async || crate::sync::handover::stop_other_agents(store, ws).await;
+    let synced = crate::sync::archive::begin(store, dirs, ws, &stop).await?;
+    match tear_down(store, repo, ws, opts, on_archive_line).await {
+        Ok(script) => {
+            synced.forget_sync(store);
+            synced.remove_files(&repo.path).await;
+            Ok(Archived {
+                script,
+                sent_back_to: synced.sent_back_to,
+            })
+        }
+        Err(e) => {
+            synced.undo(store);
+            Err(e)
         }
     }
-    result
 }
 
 async fn tear_down<F: FnMut(SetupLine) + Send>(
@@ -663,7 +676,11 @@ async fn tear_down<F: FnMut(SetupLine) + Send>(
 /// Record archive progress for the row badge and the progress viewer.
 /// Replaces the old modal-step mutation: with the archive backgrounded,
 /// there is no modal to advance.
-async fn note_archive_step(app: &crate::app::SharedApp, ws_id: WorkspaceId, label: &str) {
+pub(crate) async fn note_archive_step(
+    app: &crate::app::SharedApp,
+    ws_id: WorkspaceId,
+    label: &str,
+) {
     let g = app.lock().await;
     if let Some(f) = g.in_flight.get(&ws_id)
         && let Ok(mut p) = f.progress.lock()
@@ -683,17 +700,15 @@ pub async fn archive_with_app(
     ws: Workspace,
     opts: ArchiveOpts,
 ) -> Result<SetupResult> {
-    let synced = crate::sync::archive::begin(&app.lock().await.store, &ws)?;
+    let synced = crate::app::sync::begin_archive(&app, &ws).await?;
     let repo_path = repo.path.clone();
     let result = tear_down_with_app(app.clone(), repo, ws, opts).await;
-    if let Some(synced) = synced {
-        match &result {
-            Ok(_) => {
-                synced.forget_sync(&app.lock().await.store);
-                synced.remove_files(&repo_path).await;
-            }
-            Err(_) => synced.undo(&app.lock().await.store),
+    match &result {
+        Ok(_) => {
+            synced.forget_sync(&app.lock().await.store);
+            synced.remove_files(&repo_path).await;
         }
+        Err(_) => synced.undo(&app.lock().await.store),
     }
     result
 }
@@ -1075,6 +1090,7 @@ mod tests {
         );
         archive(
             &store,
+            &crate::config::Dirs::for_test("/nonexistent"),
             &repo,
             &created.workspace,
             ArchiveOpts::default(),
@@ -1335,6 +1351,7 @@ mod tests {
         .unwrap();
         archive(
             &store,
+            &crate::config::Dirs::for_test("/nonexistent"),
             &repo,
             &created.workspace,
             ArchiveOpts {
@@ -1477,6 +1494,7 @@ mod tests {
         };
         archive(
             &store,
+            &crate::config::Dirs::for_test("/nonexistent"),
             &repo,
             &ws,
             ArchiveOpts {
@@ -1505,6 +1523,7 @@ mod tests {
         };
         archive(
             &store,
+            &crate::config::Dirs::for_test("/nonexistent"),
             &repo,
             &ws,
             ArchiveOpts {
@@ -1615,6 +1634,7 @@ mod tests {
 
         archive(
             &store,
+            &crate::config::Dirs::for_test("/nonexistent"),
             &repo,
             &created.workspace,
             ArchiveOpts {
@@ -1832,6 +1852,7 @@ mod tests {
         .unwrap();
         archive(
             &store,
+            &crate::config::Dirs::for_test("/nonexistent"),
             &repo,
             &created.workspace,
             ArchiveOpts {
@@ -3557,6 +3578,7 @@ mod tests {
 
         let result = archive(
             &store,
+            &crate::config::Dirs::for_test("/nonexistent"),
             &repo,
             &created.workspace,
             ArchiveOpts {

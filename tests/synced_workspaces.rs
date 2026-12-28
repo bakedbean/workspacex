@@ -878,12 +878,7 @@ fn archiving_a_copy_and_the_workspace() {
     net.picked_up("b", "feat", &["--take-over", "1"]);
     let archive = |m: &str| net.wsx(m, &["workspace", "archive", &format!("its {m}"), "feat"]);
 
-    // Active on b: neither can archive it.
-    let (ok, _, err) = archive("b");
-    assert!(
-        !ok && err.contains("hosted on a; pick it up there"),
-        "{err}"
-    );
+    // Active on b, so its host can't archive it.
     let (ok, _, err) = archive("a");
     assert!(!ok && err.contains("pick it up here first"), "{err}");
     assert!(ws.worktree_path.exists());

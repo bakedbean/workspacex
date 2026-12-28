@@ -12,6 +12,7 @@ use crate::config::Dirs;
 use crate::data::store::{ReportedState, Store, Workspace, WorkspaceId, WorkspaceState};
 use crate::error::{Error, Result};
 use crate::pty::session::Session;
+use crate::sync::archive::{self, Archiving};
 use crate::sync::handover::{self, Handover, Standing};
 use crate::sync::link::Link;
 use crate::sync::{host, lock};
@@ -322,6 +323,31 @@ async fn look_after(
         return Ok(!matches!(done, handover::Synced::Gone(_)));
     }
     Ok(false)
+}
+
+/// `sync::archive::begin` for the dashboard, off its event loop: sending a
+/// workspace back to its host takes ssh.
+pub(crate) async fn begin_archive(app: &SharedApp, ws: &Workspace) -> Result<Archiving> {
+    let (dirs, link) = {
+        let g = app.lock().await;
+        (g.dirs.clone(), g.store.workspace_sync(ws.id)?)
+    };
+    let Some(link) = link else {
+        return Ok(Archiving::default());
+    };
+    let dirs = dirs.ok_or_else(|| Error::UserInput("no state directory".into()))?;
+    if let Some(host) = link.host.filter(|_| link.active) {
+        let step = format!("sending it back to {host}");
+        crate::data::workspace::note_archive_step(app, ws.id, &step).await;
+    }
+    let (app, ws) = (app.clone(), ws.clone());
+    on_thread(move || async move {
+        let store = Store::open(&dirs.db_path())?;
+        let stop = async || stop_agents(&app, &store, &ws).await;
+        archive::begin(&store, &dirs, &ws, &stop).await
+    })
+    .await
+    .unwrap_or_else(|_| Err(Error::UserInput("archiving it crashed; see the log".into())))
 }
 
 /// Sync what is active here one last time, so that another machine can take

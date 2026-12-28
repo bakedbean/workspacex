@@ -1,11 +1,12 @@
 //! The machine being left: keeping the host up to date, handing the
-//! workspace over when another machine asks, and giving it up when one took
-//! over without asking.
+//! workspace over when another machine asks, sending it back to its host, and
+//! giving it up when another machine took over without asking.
 //!
 //! Everything here runs under the workspace's `sync::lock`. The order in
-//! `hand_over` is what makes a failure harmless: the state is sent once while
-//! the agents still run, they are stopped only when that worked, and the
-//! workspace stays active here until the host has said that it let go.
+//! `hand_over` and `send_back` is what makes a failure harmless: the state is
+//! sent once while the agents still run, they are stopped only when that
+//! worked, and the workspace stays active here until the host has said that it
+//! let go.
 
 use crate::config::Dirs;
 use crate::data::store::{Store, Workspace};
@@ -258,10 +259,53 @@ pub async fn hand_over(
         }
     }
 
+    Ok(
+        match let_go(store, dirs, ws, sync, Release::ToAny, stop).await? {
+            None => Handover::Done,
+            Some(gone) => Handover::Gone(gone),
+        },
+    )
+}
+
+/// Give the workspace back to its host, which restores it unasked. `None`
+/// once the host has it. `Some` if another machine took over instead. On an
+/// error it is still active here, as with `hand_over`.
+pub async fn send_back(
+    store: &Store,
+    dirs: &Dirs,
+    ws: &Workspace,
+    sync: &mut WorkspaceSync,
+    stop: &impl AsyncFn() -> Result<()>,
+) -> Result<Option<Gone>> {
+    let link = Link::new(store, sync.host.as_deref())?;
+    match standing(store, dirs, &link, sync).await? {
+        Standing::Active { .. } => {}
+        Standing::Archived => return Err(Error::UserInput("it was archived".into())),
+        Standing::Lost { .. } => {
+            return give_up(store, dirs, ws, sync, stop).await.map(Some);
+        }
+    }
+    // As in `hand_over`, once with the agents still running.
+    if let Synced::Gone(gone) = sync_now(store, dirs, ws, sync, stop).await? {
+        return Ok(Some(gone));
+    }
+    let_go(store, dirs, ws, sync, Release::ToHost, stop).await
+}
+
+/// The end of every handover: stop the agents, send the final state and
+/// release the workspace. `Some` if another machine took over meanwhile.
+async fn let_go(
+    store: &Store,
+    dirs: &Dirs,
+    ws: &Workspace,
+    sync: &WorkspaceSync,
+    release: Release,
+    stop: &impl AsyncFn() -> Result<()>,
+) -> Result<Option<Gone>> {
     // From here no dashboard starts an agent, and each stops its own.
     store.set_sync_leaving(ws.id, true)?;
     let sent = match stop().await {
-        Ok(()) => send::send(store, dirs, ws, sync, Release::ToAny).await,
+        Ok(()) => send::send(store, dirs, ws, sync, release).await,
         Err(e) => Err(e),
     };
     let sent = match sent {
@@ -273,7 +317,7 @@ pub async fn hand_over(
     };
     if let Committed::Stale { saved } = &sent.outcome {
         let saved = saved.clone();
-        return Ok(Handover::Gone(refused(store, sync, sent, saved)?));
+        return refused(store, sync, sent, saved).map(Some);
     }
     let link = WorkspaceSync {
         left: Some(sent.snapshot),
@@ -282,7 +326,7 @@ pub async fn hand_over(
         ..sync.clone()
     };
     store.leave_workspace(&link, &sent.queued)?;
-    Ok(Handover::Done)
+    Ok(None)
 }
 
 /// Stop the workspace's agents that don't belong to this process: those in

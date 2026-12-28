@@ -172,6 +172,9 @@ pub struct Hosted {
     /// `HostedSync::returned`.
     #[serde(default)]
     pub returned: bool,
+    /// The token of the last sync, which tells its sender that it arrived.
+    #[serde(default)]
+    pub token: Option<String>,
     pub head: Option<String>,
     pub work: Option<String>,
     /// Epoch ms; `None` before the first sync.
@@ -214,6 +217,8 @@ impl Hosted {
 impl From<HostedSync> for Hosted {
     fn from(h: HostedSync) -> Self {
         let synced_at = h.last.as_ref().map(|l| l.synced_at);
+        let token = h.last.as_ref().and_then(|l| l.bundle.split('.').next());
+        let token = token.map(String::from);
         let (head, work) = h.last.map(|l| (l.snapshot.head, l.snapshot.work)).unzip();
         Self {
             uuid: h.uuid,
@@ -222,6 +227,7 @@ impl From<HostedSync> for Hosted {
             epoch: h.epoch,
             active: h.active,
             returned: h.returned,
+            token,
             head,
             work,
             synced_at,

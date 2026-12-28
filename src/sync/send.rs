@@ -9,7 +9,7 @@ use crate::error::{Error, Result};
 use crate::git::snapshot::{self, Snapshot, plumbing};
 use crate::pty::session::AgentKind;
 use crate::sync::bundle::{self, Agent, Manifest, Recap};
-use crate::sync::host::{self, Commit, Committed, Hosted};
+use crate::sync::host::{self, Commit, Committed};
 use crate::sync::link::Link;
 use std::path::{Path, PathBuf};
 use std::time::Duration;
@@ -136,6 +136,7 @@ pub async fn send(
         // the host lets go.
         store.set_sync_left(ws.id, &look.snapshot)?;
     }
+    let token = begun.token.clone();
     let commit = Commit {
         uuid: sync.uuid.clone(),
         machine: store.machine_id()?,
@@ -146,7 +147,7 @@ pub async fn send(
     };
     let outcome = match link.commit(store, dirs, &commit, &state).await {
         Err(e) if release != Release::No => {
-            match released_anyway(store, &link, sync, &look.snapshot).await {
+            match released_anyway(store, &link, sync, &token).await {
                 true => Committed::Accepted,
                 false => return Err(e),
             }
@@ -164,29 +165,19 @@ pub async fn send(
     })
 }
 
-/// Whether a release whose answer got lost did arrive. Sending it again with
-/// a new token can't tell, because that is refused either way.
-async fn released_anyway(
-    store: &Store,
-    link: &Link,
-    sync: &WorkspaceSync,
-    sent: &Snapshot,
-) -> bool {
+/// Whether a release whose answer got lost did arrive: only if the host has
+/// the very sync that carried it. That another machine is active says nothing,
+/// as it can have taken over from an earlier sync with the same code. If the
+/// host has a later one by now, it isn't known, which counts as no. Sending it
+/// again with a new token can't tell, because that is refused either way.
+async fn released_anyway(store: &Store, link: &Link, sync: &WorkspaceSync, token: &str) -> bool {
     for wait in [0, 1, 3] {
         tokio::time::sleep(Duration::from_secs(wait)).await;
         if let Ok(row) = link.poll(store, &sync.uuid).await {
-            return has_released(&row, sync.epoch, &sent.work);
+            return row.token.as_deref() == Some(token);
         }
     }
     false
-}
-
-/// Whether the host's `row` shows that the machine that was active at `epoch`
-/// released the workspace with `work`. Only that machine can end its epoch
-/// with nobody active; a higher epoch means that someone claimed it since.
-fn has_released(row: &Hosted, epoch: i64, work: &str) -> bool {
-    row.work.as_deref() == Some(work)
-        && (row.epoch > epoch || (row.epoch == epoch && row.active.is_none()))
 }
 
 /// Refuse `sync_include` files that git doesn't ignore, tracked ones too: the
@@ -267,7 +258,6 @@ fn describe(store: &Store, ws: &Workspace, sync: &WorkspaceSync) -> Result<(Mani
 #[cfg(test)]
 mod tests {
     use super::*;
-    use crate::data::sync::Machine;
 
     #[test]
     fn a_numbered_copy_goes_by_its_shared_name() {
@@ -280,35 +270,6 @@ mod tests {
         ] {
             assert_eq!(shared_name(name, alias), shared, "{name} {alias:?}");
         }
-    }
-
-    #[test]
-    fn what_a_row_says_about_a_release_whose_answer_got_lost() {
-        let row = |epoch, active: Option<&str>, work: &str| Hosted {
-            uuid: "u".into(),
-            origin: "o".into(),
-            slug: "s".into(),
-            epoch,
-            active: active.map(|id| Machine {
-                id: id.into(),
-                name: id.into(),
-            }),
-            returned: false,
-            head: Some("h".into()),
-            work: Some(work.into()),
-            synced_at: Some(1),
-            request: None,
-            archived_at: None,
-            seen: None,
-        };
-        assert!(has_released(&row(3, None, "w"), 3, "w"));
-        assert!(has_released(&row(4, Some("b"), "w"), 3, "w"), "and claimed");
-        assert!(!has_released(&row(3, Some("a"), "w"), 3, "w"), "never came");
-        assert!(!has_released(&row(3, Some("a"), "old"), 3, "w"));
-        assert!(
-            !has_released(&row(4, Some("b"), "old"), 3, "w"),
-            "taken over"
-        );
     }
 
     #[test]

@@ -124,11 +124,10 @@ pub async fn sync_now(
             sync.sent = Some(sent.fingerprint.to_string());
             Ok(Synced::Sent)
         }
-        Committed::Stale { saved } => {
-            let saved = saved.clone();
-            store.set_sync_leaving(ws.id, true)?;
-            stop().await?;
-            Ok(Synced::Gone(refused(store, sync, sent, saved)?))
+        // The agents worked on since that was sent: look again without them.
+        Committed::Stale { .. } => {
+            let gone = give_up(store, dirs, ws, sync, stop).await?;
+            Ok(Synced::Gone(gone))
         }
     }
 }

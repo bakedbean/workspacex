@@ -18,6 +18,7 @@ fn hosted(slug: &str, active: Option<(&str, &str)>) -> Hosted {
             name: name.into(),
         }),
         returned: false,
+        token: None,
         work: None,
         head: None,
         synced_at: Some(NOW - 240_000),

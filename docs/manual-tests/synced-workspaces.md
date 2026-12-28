@@ -38,8 +38,8 @@ Don't drive the Mac over ssh: Claude on macOS answers "Not logged in" there.
    `shared_hosts`:
 
    ```
-   ssh -o BatchMode=yes you@linux-machine "sh -lc 'wsx sync-host --protocol 2 info'"
-   ssh -o BatchMode=yes you@mac.local "sh -lc 'wsx sync-host --protocol 2 info'"
+   ssh -o BatchMode=yes you@linux-machine "sh -lc 'wsx sync-host --protocol 3 info'"
+   ssh -o BatchMode=yes you@mac.local "sh -lc 'wsx sync-host --protocol 3 info'"
    ```
 
    Expected: one line of JSON with the machine's name, and no password prompt.
@@ -225,16 +225,35 @@ this time with the Mac as the host.
 
 ## Archiving and turning sync off
 
-### Test 9
+### Test 9: send it back
 
-1. `trip` is active on the Mac and hosted on Linux. On the Mac, run
-   `wsx workspace archive sync-test trip`. Expected: refused, because it is
-   hosted on `linux`.
-2. Pick `trip` up on Linux and archive it there with `d`. Expected: the Mac's
-   row turns to `stale copy` within a minute. `Enter`, then `y`, archives it.
-3. At the Mac, press `Y` on `tour`, then `y`. Expected: "sync is off for tour".
+`trip` is active on the Mac and hosted on Linux, and wsx runs on both. In its
+worktree on the Mac, run `echo back >> notes.txt`, then `state trip` and keep
+the output.
+
+1. On the Mac, change the `linux` entry in `shared_hosts` to `you@192.0.2.1`
+   as in test 7. Press `d` on `trip`, then `y`. Expected: the prompt asks to
+   send it back to `linux` and remove this copy. Then an error names the host,
+   and `trip` is still there and Claude still runs. Put the entry back.
+2. Press `d` and `y` again. Expected:
+   - The copy and its worktree are gone from the Mac. The row becomes `⇄ trip`
+     with the badge `on <linux>` within a minute.
+   - On Linux, `trip` becomes active within seconds, without a prompt and
+     without Claude starting. `state trip` prints what it printed on the Mac.
+   - When you open it on Linux, Claude continues the conversation.
+3. Pick `trip` up on the Mac again, then quit wsx on Linux. On the Mac, run
+   `wsx workspace archive sync-test trip`. Expected: `sent sync-test/trip back
+   to linux and removed the copy here`. Open wsx on Linux: `trip` is restored
+   within seconds, again without Claude starting.
+
+### Test 10: archive for good, and sync off
+
+1. Pick `trip` up on the Mac and then on Linux again, so that the Mac has an
+   inactive copy. Archive it on Linux with `d`. Expected: the Mac's row turns
+   to `stale copy` within a minute. `Enter`, then `y`, archives it.
+2. At the Mac, press `Y` on `tour`, then `y`. Expected: "sync is off for tour".
    On Linux its row turns to `stale copy`. Archive that copy too.
-4. `wsx workspace sync list` prints `no synced workspaces` on both, unless you
+3. `wsx workspace sync list` prints `no synced workspaces` on both, unless you
    sync others.
 
 ## Cleanup
@@ -264,4 +283,5 @@ them only for this.
 | 6 edited inactive copy | not run | |
 | 7 unreachable host | not run | |
 | 8 hosted on the Mac | not run | |
-| 9 archiving, sync off | not run | |
+| 9 send it back | not run | |
+| 10 archive for good, sync off | not run | |

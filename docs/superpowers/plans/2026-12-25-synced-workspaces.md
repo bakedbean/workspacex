@@ -142,7 +142,10 @@ wsx sync-host <verb> …                      # internal, run over ssh
   It marks the `sync_host` row archived before teardown, undoes that if teardown
   fails, and then removes refs and bundle; the row stays as a tombstone.
 - Archiving an inactive copy elsewhere removes only that copy. A copy that is
-  active but hosted elsewhere is refused: only its host archives it.
+  active but hosted elsewhere is sent back to its host first (added after stage 5;
+  schema 42, `PROTOCOL` 3): `handover::send_back` releases it with `Release::ToHost`,
+  and `pickup::take_back` restores it from the host's dashboard. `resting` on the
+  link keeps queued messages from starting its agents until the user opens it.
 - `sync::host::sweep_orphans`, on dashboard start, removes refs and bundles left by
   a `sync off` or archive that was killed while cleaning up. It goes by the bundle,
   which is removed last; refs without one are left, because another install can
@@ -198,5 +201,3 @@ Known gaps after stage 5:
 
 - `sync_include` is set per machine. A pickup on a machine without it leaves the
   files out without saying so.
-- A copy that is still marked active when its workspace was archived on the host
-  can't be archived until a dashboard ran there, or `wsx workspace sync off`.

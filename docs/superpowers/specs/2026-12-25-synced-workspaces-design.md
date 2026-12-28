@@ -219,6 +219,13 @@ The workspace is archived on its host, while active there. That leaves a
 tombstone; other machines offer to archive their stale copy and never do so on
 their own. Archiving an inactive copy on another machine removes only that copy.
 
+Archiving on the active machine when that isn't the host sends the workspace back:
+a handover nobody asked for, and the copy goes only once the host confirmed it. The
+final commit marks the host's row as returned, which tells it from a release that a
+requester is about to claim. A dashboard on the host picks such a workspace up by
+itself, without starting agents, and never over an edited copy. Another machine that
+claims it first keeps it.
+
 ## Failure handling
 
 | Failure | Behavior |

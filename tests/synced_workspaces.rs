@@ -910,6 +910,238 @@ fn archiving_a_copy_and_the_workspace() {
     assert_eq!(net.list("b")["workspaces"], serde_json::json!([]));
 }
 
+/// The copy goes only once its host has the state, and the host restores that
+/// by itself, without starting an agent.
+#[test]
+fn archiving_an_active_copy_sends_it_back() {
+    let net = Net::new(&["a", "b"]);
+    net.create("a", "feat", &["--sync"]);
+    net.picked_up("b", "feat", &["--take-over", "1"]);
+    let there = net.workspace("b", "feat");
+    sh(
+        &there.worktree_path,
+        &format!("echo 2 >> f; {GIT} commit -qam two; echo 3 >> f; git add f; echo n > n"),
+    );
+    net.converse("b", "feat", "hello\n");
+    let state = net.state("b", "feat");
+    let archive = ["workspace", "archive", "its b", "feat"];
+
+    // Unreachable from the start, and lost before the last step.
+    std::fs::write(net.root().join("a/down"), "").unwrap();
+    let err = net.fails("b", &archive);
+    assert!(
+        err.contains("back to a") && err.contains("No route"),
+        "{err}"
+    );
+    std::fs::remove_file(net.root().join("a/down")).unwrap();
+    std::fs::write(net.root().join("a/refuse"), "--return").unwrap();
+    let err = net.fails("b", &archive);
+    assert!(err.contains("still active here"), "{err}");
+    assert!(net.link("b", "feat").usable());
+    assert_eq!(net.state("b", "feat"), state);
+    std::fs::remove_file(net.root().join("a/refuse")).unwrap();
+
+    let out = net.ok("b", &archive);
+    assert!(out.contains("sent its b/feat back to a"), "{out}");
+    assert!(!there.worktree_path.exists());
+    assert!(net.store("b").all_workspaces().unwrap().is_empty());
+    let row = &net.list("a")["workspaces"][0];
+    assert!(row["active"].is_null(), "wsx isn't open there yet: {row}");
+
+    let dash = net.dashboard("a");
+    until("a to restore it", || net.link("a", "feat").resting);
+    assert_eq!(net.state("a", "feat"), state);
+    assert_eq!(net.list("a")["workspaces"][0]["active_here"], true);
+    // Not for the messages waiting there either, nor after a restart.
+    let send = [
+        "agent",
+        "send",
+        "--workspace",
+        "its a/feat",
+        "primary",
+        "hi",
+    ];
+    net.ok("a", &send);
+    std::thread::sleep(std::time::Duration::from_secs(3));
+    dash.quit();
+    let dash = net.dashboard("a");
+    dash.shows("feat");
+    std::thread::sleep(std::time::Duration::from_secs(3));
+    assert!(!net.root().join("a/pid").exists(), "no agent yet");
+
+    dash.press("j");
+    dash.press("\r");
+    net.agent("a");
+    let starts = std::fs::read_to_string(net.root().join("a/starts")).unwrap();
+    assert!(starts.contains(&format!("--resume {SESSION}")), "{starts}");
+}
+
+/// Two dashboards: `d` on the active one is all it takes.
+#[test]
+fn archiving_from_one_dashboard_returns_it_to_another() {
+    let net = Net::new(&["a", "b"]);
+    net.create("a", "feat", &["--sync"]);
+    let there = net.dashboard("a");
+    there.shows("synced");
+    net.picked_up("b", "feat", &[]);
+    let copy = net.workspace("b", "feat").worktree_path;
+    let here = net.dashboard("b");
+    let agent = net.agent("b");
+    sh(&copy, "echo b > g");
+    here.press("j");
+    let archive = || {
+        here.press("d");
+        here.shows("Send 'feat' back to a and remove this copy?");
+        here.press("y");
+    };
+
+    std::fs::write(net.root().join("a/down"), "").unwrap();
+    archive();
+    here.shows("feat was not archived: can't send feat back to a");
+    assert!(copy.join("g").exists() && net.link("b", "feat").usable());
+    assert!(alive(agent), "it failed before the agent was stopped");
+    std::fs::remove_file(net.root().join("a/down")).unwrap();
+    // Right before another key it would be read as Alt.
+    here.press("\x1b");
+    until("the error to close", || {
+        !here.text().contains("was not archived")
+    });
+
+    archive();
+    until("a to restore it", || net.link("a", "feat").resting);
+    until("b's copy to go", || {
+        net.store("b").all_workspaces().unwrap().is_empty()
+    });
+    assert!(!alive(agent) && !copy.exists());
+    let back = net.workspace("a", "feat").worktree_path;
+    assert_eq!(sh(&back, "cat g"), "b");
+    there.shows("synced");
+    std::thread::sleep(std::time::Duration::from_secs(2));
+    assert!(!net.root().join("a/pid").exists(), "no agent yet");
+    let text = there.text();
+    assert!(
+        text.contains("feat") && !text.contains("picked up"),
+        "{text}"
+    );
+}
+
+#[test]
+fn a_workspace_sent_back_does_not_replace_edits_there() {
+    let net = Net::new(&["a", "b"]);
+    net.create("a", "feat", &["--sync"]);
+    let dash = net.dashboard("a");
+    dash.shows("synced");
+    net.picked_up("b", "feat", &[]);
+    let here = net.workspace("a", "feat").worktree_path;
+    sh(&here, "echo edited > f");
+    sh(&net.workspace("b", "feat").worktree_path, "echo from-b > g");
+    net.ok("b", &["workspace", "archive", "its b", "feat"]);
+    dash.shows("free to pick up");
+    until("a to notice the edits", || {
+        !net.store("a").hosted_syncs().unwrap()[0].returned
+    });
+    assert_eq!(sh(&here, "cat f; ls"), "edited\nf");
+    assert!(!net.link("a", "feat").active);
+
+    let (ok, _, err) = net.pickup("a", "feat", &[]);
+    assert!(!ok && err.contains("was edited while"), "{err}");
+    net.picked_up("a", "feat", &["--replace-edits"]);
+    assert_eq!(sh(&here, "cat f g"), "1\nfrom-b");
+}
+
+#[test]
+fn a_machine_that_is_faster_than_the_host_keeps_what_was_sent_back() {
+    let net = Net::new(&["a", "b", "c"]);
+    net.create("a", "feat", &["--sync"]);
+    net.picked_up("b", "feat", &["--take-over", "1"]);
+    net.ok("b", &["workspace", "archive", "its b", "feat"]);
+    net.picked_up("c", "feat", &["--host", "a"]);
+    let _dash = net.dashboard("a");
+    until("a to notice", || !net.link("a", "feat").active);
+    std::thread::sleep(std::time::Duration::from_secs(3));
+    let row = &net.list("a")["workspaces"][0];
+    assert_eq!(
+        (&row["epoch"], &row["returned"]),
+        (&3.into(), &false.into())
+    );
+    assert!(net.link("c", "feat").usable() && !net.link("a", "feat").active);
+}
+
+#[test]
+fn a_copy_that_was_sent_back_but_not_removed_can_be_archived_again() {
+    let net = Net::new(&["a", "b"]);
+    net.create("a", "feat", &["--sync"]);
+    net.picked_up("b", "feat", &["--take-over", "1"]);
+    let copy = net.workspace("b", "feat").worktree_path;
+    let archive = ["workspace", "archive", "its b", "feat"];
+    sh(&copy, "echo b > g; chmod a-w .");
+    net.fails("b", &archive);
+    sh(&copy, "chmod u+w .");
+    assert!(!net.link("b", "feat").active, "a has it");
+    let out = net.ok("b", &archive);
+    assert!(out.contains("archived workspace its b/feat"), "{out}");
+    assert!(!copy.exists());
+
+    // Two on one machine restore it once.
+    let _both = (net.dashboard("a"), net.dashboard("a"));
+    until("a to restore it", || net.link("a", "feat").resting);
+    let back = net.workspace("a", "feat").worktree_path;
+    assert_eq!(sh(&back, "cat g"), "b");
+    std::thread::sleep(std::time::Duration::from_secs(3));
+    assert_eq!(net.list("a")["workspaces"][0]["epoch"], 3);
+}
+
+#[test]
+fn a_restore_that_failed_is_tried_again_when_wsx_opens_next() {
+    let net = Net::new(&["a", "b"]);
+    net.create("a", "feat", &["--sync"]);
+    net.picked_up("b", "feat", &["--take-over", "1"]);
+    net.converse("b", "feat", "hello\n");
+    net.ok("b", &["workspace", "archive", "its b", "feat"]);
+    // In the way of the transcript, which comes after the claim.
+    let taken = net.root().join("a/.claude");
+    std::fs::write(&taken, "").unwrap();
+    let dash = net.dashboard("a");
+    dash.shows("pickup unfinished");
+    // The badge is there from the claim on, before the attempt has failed.
+    let logs = net.root().join("a/state/wsx/logs");
+    until("the restore to fail", || {
+        sh(&logs, "cat *").contains("was not restored")
+    });
+    std::fs::remove_file(&taken).unwrap();
+    std::thread::sleep(std::time::Duration::from_secs(3));
+    assert!(!net.link("a", "feat").active, "once is enough");
+    dash.quit();
+
+    let _dash = net.dashboard("a");
+    until("a to restore it", || net.link("a", "feat").resting);
+    let talk = std::fs::read_to_string(net.talk("a", "feat")).unwrap();
+    assert_eq!(talk, "hello\n");
+    assert_eq!(net.list("a")["workspaces"][0]["epoch"], 3);
+}
+
+/// `b` still thinks it is active, as no wsx ran there since.
+#[test]
+fn a_copy_of_an_archived_workspace_goes_unless_it_has_work_of_its_own() {
+    let net = Net::new(&["a", "b"]);
+    net.create("a", "feat", &["--sync"]);
+    net.picked_up("b", "feat", &["--take-over", "1"]);
+    let copy = net.workspace("b", "feat").worktree_path;
+    sh(&copy, "echo only here > g");
+    net.picked_up("a", "feat", &["--take-over", "2"]);
+    net.ok("a", &["workspace", "archive", "its a", "feat"]);
+    assert!(net.link("b", "feat").active);
+
+    let archive = ["workspace", "archive", "its b", "feat"];
+    let err = net.fails("b", &archive);
+    let saved = err.split("saved as ").nth(1).unwrap().split('.').next();
+    let show = format!("git show {}:g", saved.unwrap());
+    assert_eq!(sh(&net.repo("b"), &show), "only here");
+    assert!(copy.exists());
+    net.ok("b", &archive);
+    assert!(!copy.exists());
+}
+
 /// Turned on, seen and picked up without a command.
 #[test]
 fn from_one_dashboard_to_another() {

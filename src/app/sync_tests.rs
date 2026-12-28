@@ -4,7 +4,7 @@
 use super::*;
 use crate::app::types::AttachReady;
 use crate::data::store::{AgentInstanceId, NewWorkspace};
-use crate::data::sync::{Machine, PickupRequest, WorkspaceSync, new_uuid};
+use crate::data::sync::{Machine, PickupRequest, Release, WorkspaceSync, new_uuid};
 use crate::pty::session::AgentKind;
 use crate::pty::tmux;
 use crate::test_support::EnvGuard;
@@ -244,7 +244,7 @@ async fn a_handover_that_died_is_sorted_out() {
         store.set_sync_leaving(fx.ws, true).unwrap();
         if release {
             let link = fx.link().await;
-            crate::sync::send::send(&store, &fx.dirs, &ws, &link, true)
+            crate::sync::send::send(&store, &fx.dirs, &ws, &link, Release::ToAny)
                 .await
                 .unwrap();
             assert!(fx.released().await);
@@ -344,4 +344,49 @@ async fn the_last_sync_waits_for_a_stubborn_agent_somebody_else_stopped() {
     fx.look(false, false).await.unwrap();
     assert!(fx.released().await);
     assert_eq!(agent.live_pid(), None, "gone by the time it was released");
+}
+
+/// What an agent writes until it is stopped is not lost with the copy.
+#[tokio::test(flavor = "multi_thread", worker_threads = 2)]
+async fn work_done_while_a_refused_sync_travelled_is_saved() {
+    let fx = fx(false).await;
+    fx.look(true, false).await.unwrap();
+    let store = Store::open(&fx.dirs.db_path()).unwrap();
+    let other = Machine {
+        id: OTHER.into(),
+        name: "other".into(),
+    };
+    store.claim_sync(&fx.link.uuid, &other, Some(1)).unwrap();
+    // Only the recap differs from what the host has, when it is sent.
+    store
+        .set_workspace_recap(fx.ws, Some("goal"), None, None, None, None, None)
+        .unwrap();
+    let ws = store.workspace_by_id(fx.ws).unwrap().unwrap();
+    let late = fx.tmp.path().join("w/late");
+    let stop = async || Ok(std::fs::write(&late, "late")?);
+    let mut link = fx.link().await;
+    let done = handover::sync_now(&store, &fx.dirs, &ws, &mut link, &stop).await;
+    let handover::Synced::Gone(gone) = done.unwrap() else {
+        panic!("still active");
+    };
+    let saved = gone.saved.expect("the late file is nowhere else");
+    let repo = fx.tmp.path().join("repo");
+    sh(&repo, &format!("git show {saved}:late"));
+}
+
+/// Another machine took over from a sync with the same code, and the final
+/// one never got there.
+#[tokio::test(flavor = "multi_thread", worker_threads = 2)]
+async fn only_the_sync_that_released_proves_a_release() {
+    let fx = fx(false).await;
+    fx.look(true, false).await.unwrap();
+    let store = Store::open(&fx.dirs.db_path()).unwrap();
+    let token = || host::poll(&store, &fx.link.uuid).unwrap().token.unwrap();
+    let before = token();
+    let ws = store.workspace_by_id(fx.ws).unwrap().unwrap();
+    let link = fx.link().await;
+    crate::sync::send::send(&store, &fx.dirs, &ws, &link, Release::ToHost)
+        .await
+        .unwrap();
+    assert_ne!(token(), before, "same code, another sync");
 }

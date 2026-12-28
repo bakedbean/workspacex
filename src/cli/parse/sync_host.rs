@@ -5,7 +5,7 @@
 use super::Args;
 use crate::cli::action::CliAction;
 use crate::data::store::ReportedState;
-use crate::data::sync::{Machine, Presence};
+use crate::data::sync::{Machine, Presence, Release};
 use crate::error::{Error, Result};
 use crate::sync::host::{Commit, PROTOCOL, Verb};
 
@@ -42,7 +42,7 @@ pub(in crate::cli) fn parse_sync_host(it: &mut Args) -> Result<CliAction> {
     let uuid = it.next().ok_or_else(|| usage("missing id"))?;
     let (mut machine, mut name, mut epoch) = (None, None, None);
     let (mut staged, mut bytes, mut agent) = (None, None, None);
-    let (mut release, mut wait_for_turn, mut take_over) = (false, false, None);
+    let (mut release, mut wait_for_turn, mut take_over) = (Release::No, false, None);
     while let Some(arg) = it.next() {
         match arg.as_str() {
             "--machine" => machine = it.next(),
@@ -54,7 +54,8 @@ pub(in crate::cli) fn parse_sync_host(it: &mut Args) -> Result<CliAction> {
                 let state = it.next().and_then(|s| ReportedState::from_stored(&s));
                 agent = Some(state.ok_or_else(|| usage("bad --agent"))?);
             }
-            "--release" => release = true,
+            "--release" => release = Release::ToAny,
+            "--return" => release = Release::ToHost,
             "--wait" => wait_for_turn = true,
             "--force" => take_over = Some(number("--force", it.next())?),
             other => return Err(usage(format!("unknown arg: {other}"))),
@@ -126,8 +127,9 @@ mod tests {
         for verb in [
             Verb::Info,
             Verb::Begin { uuid: uuid.clone() },
-            commit(false),
-            commit(true),
+            commit(Release::No),
+            commit(Release::ToAny),
+            commit(Release::ToHost),
             Verb::Request {
                 uuid: uuid.clone(),
                 by: by.clone(),

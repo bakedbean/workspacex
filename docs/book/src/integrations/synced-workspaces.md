@@ -85,7 +85,7 @@ wsx repo set-sync-include <repo> .env,config/local.json
 | `on <machine>` | Active on that machine. |
 | `on another machine` | Active elsewhere. The host hasn't said where. |
 | `handing over` | Being handed to another machine. |
-| `free to pick up` | Handed over, but no machine has it now. |
+| `free to pick up` | Handed over or sent back to its host, but no machine has it now. |
 | `pickup unfinished` | A pickup here was cut short. Press `Enter` to finish it. |
 | `diverged` | Work was done here after another machine took over. |
 | `stale copy` | Archived on its host, or its sync was turned off. Press `Enter` to archive the copy. |
@@ -109,7 +109,27 @@ git checkout <ref> -- <path>             # take a file from it
 
 ## Archive
 
-Archive a synced workspace on its host, while it's active there. Copies on other machines then become stale, and each machine offers to archive its own. Archiving a copy that isn't active removes only that copy.
+What archiving does depends on where you do it:
+
+| Where | What happens |
+| --- | --- |
+| On the host, while it's active there | The workspace is archived for good. Copies on other machines become stale, and each machine offers to archive its own. |
+| On another machine, while it's active there | wsx sends the workspace back to its host, then removes the copy here. |
+| Where it isn't active | Only that copy is removed. On the host, wsx refuses; pick the workspace up there first. |
+
+### Send a workspace back to its host
+
+When you're done with a workspace on a machine that doesn't host it, press `d` there and confirm with `y`, or run [`wsx workspace archive`](../cli-reference/workspace.md#wsx-workspace-archive). wsx stops the agents, sends the final state to the host and lets go. It removes the copy only once the host has the state. If the host can't be reached or the sync fails, nothing is removed and the workspace stays active here.
+
+The host restores the workspace by itself: at once if a dashboard runs there, otherwise the next time you open wsx. It leaves these to you:
+
+- **Agents don't start** until you open the workspace. Messages for them wait until then.
+- **Edits to the host's own copy** are never overwritten. The workspace stays `free to pick up`, and picking it up asks about the [edits](#diverged-work). A copy marked `diverged` is also left for you to pick up.
+- **A restore that fails** is tried again the next time you open wsx there. Press `Enter` on the workspace to try sooner.
+
+If another machine picks the workspace up before the host does, it stays on that machine.
+
+### When the host is gone
 
 If a host is gone for good, remove it from `shared_hosts` on the machine where the workspace is active, then turn sync on there. That machine becomes the host.
 

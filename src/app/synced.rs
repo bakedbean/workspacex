@@ -14,6 +14,10 @@ use std::collections::HashMap;
 /// for twice as long is behind.
 const BEHIND_MS: i64 = 60_000;
 
+/// How long a machine that asked for a workspace gets to claim it, once it is
+/// free: it looks every second.
+const REQUEST_MS: i64 = 10_000;
+
 #[derive(Default)]
 pub struct Synced {
     /// This machine's links, by workspace.
@@ -29,6 +33,9 @@ pub struct Synced {
     /// When a workspace active here was last known to be the same as on its
     /// host (epoch ms).
     pub checked: HashMap<WorkspaceId, i64>,
+    /// Why archives of synced workspaces were refused, until the user has
+    /// seen it.
+    pub refused: Vec<String>,
     /// Asks the hosts now rather than at the next interval.
     pub ask_again: std::sync::Arc<tokio::sync::Notify>,
 }
@@ -75,6 +82,26 @@ impl Synced {
         }
         let mut listed = self.listed.iter();
         Some(listed.find(|w| w.hosted.uuid == uuid)?.hosted.clone())
+    }
+
+    /// The workspaces hosted here that another machine sent back and that this
+    /// one should restore now, each with when that was.
+    pub fn to_take_back(&self, now_ms: i64) -> Vec<(String, i64)> {
+        let due = |h: &&HostedSync| {
+            let sent_at = h.last.as_ref().map_or(0, |l| l.synced_at);
+            let mut links = self.links.values();
+            let link = links.find(|l| l.uuid == h.uuid);
+            h.returned
+                && h.archived_at.is_none()
+                // `look_after` gives a copy up that lost the workspace. Work
+                // done there that is nowhere else is for the user to see.
+                && link.is_none_or(|l| !l.active && l.diverged.is_none())
+                // A machine that asked for it before it was sent back.
+                && (h.request.is_none() || now_ms - sent_at >= REQUEST_MS)
+        };
+        let due = self.hosted.values().filter(due);
+        due.filter_map(|h| Some((h.uuid.clone(), h.last.as_ref()?.synced_at)))
+            .collect()
     }
 
     /// Why the copy linked by `link` is of no more use, if so.
@@ -154,6 +181,17 @@ impl App {
         if !(self.synced.links.is_empty() && self.synced.hosted.is_empty()) {
             self.machine_id = self.store.machine_id().unwrap_or_default();
         }
+    }
+
+    /// The machine that archiving workspace `id` sends it back to: its host,
+    /// if it is active here and not archived there already.
+    pub(crate) fn goes_back_to(&self, id: WorkspaceId) -> Option<String> {
+        let link = self.synced.links.get(&id).filter(|l| l.active)?;
+        let gone = |r: Hosted| r.archived_at.is_some();
+        if self.synced.record(&link.uuid).is_some_and(gone) {
+            return None;
+        }
+        link.host.clone()
     }
 
     /// The badge of workspace `id`, if it is synced.

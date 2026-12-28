@@ -81,6 +81,9 @@ pub enum Modal {
     ConfirmArchive {
         workspace_id: crate::data::store::WorkspaceId,
         name: String,
+        /// The host of a synced workspace that is active here: it goes back
+        /// there before the copy is removed.
+        back_to: Option<String>,
     },
     ConfirmShare {
         workspace_id: crate::data::store::WorkspaceId,
@@ -341,6 +344,16 @@ fn panel_frame<'a>(
     crate::ui::drawer::frame(f, area, body_h, title, &[], theme)
 }
 
+/// `text` with its lines wrapped to what a drawer in `area` shows.
+fn wrap(text: &str, area: Rect) -> String {
+    let width = usize::from(area.width).saturating_sub(4).max(1);
+    let lines = text.lines().flat_map(|l| match l {
+        "" => vec![String::new()],
+        l => crate::ui::detail_modules::session_summary::wrap_lines(l, width),
+    });
+    lines.collect::<Vec<_>>().join("\n")
+}
+
 /// Render the small fixed-size modals — confirmations, prompts, reference
 /// cards. Anything that tails live App state (the panels, and the setup-log
 /// viewer) has its own renderer called from `draw_modal` instead.
@@ -423,12 +436,19 @@ pub fn render(f: &mut Frame, area: Rect, modal: &Modal, tick: u32, theme: &Theme
         }
         Modal::Sync(prompt) => {
             let (title, text, hints) = prompt.view(spinner);
-            let width = usize::from(area.width).saturating_sub(4).max(1);
-            let lines = text.lines().flat_map(|l| match l {
-                "" => vec![String::new()],
-                l => crate::ui::detail_modules::session_summary::wrap_lines(l, width),
-            });
-            (title, lines.collect::<Vec<_>>().join("\n").into(), hints)
+            (title, wrap(&text, area).into(), hints)
+        }
+        Modal::ConfirmArchive {
+            name,
+            back_to: Some(host),
+            ..
+        } => {
+            let text = format!(
+                "Send '{name}' back to {host} and remove this copy?\n\n\
+                 Its agents here stop. {host} restores the workspace by itself, now if wsx \
+                 runs there and otherwise when it is opened next."
+            );
+            ("archive workspace", wrap(&text, area).into(), CONFIRM)
         }
         Modal::ConfirmArchive { name, .. } => (
             "archive workspace",

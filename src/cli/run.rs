@@ -990,8 +990,15 @@ pub async fn run_cli(action: CliAction, dirs: &Dirs) -> Result<()> {
                 keep_worktree,
                 force_branch_delete: force_delete_branch,
             };
-            crate::data::workspace::archive(&store, &r, &w, opts, |_| {}).await?;
-            println!("archived workspace {}/{}", r.name, name);
+            let dirs = crate::config::Dirs::discover();
+            let done = crate::data::workspace::archive(&store, &dirs, &r, &w, opts, |_| {}).await?;
+            match done.sent_back_to {
+                Some(host) => println!(
+                    "sent {}/{name} back to {host} and removed the copy here",
+                    r.name
+                ),
+                None => println!("archived workspace {}/{name}", r.name),
+            }
         }
         CliAction::WorkspaceShare {
             repo,

@@ -288,6 +288,8 @@ mod tests {
                 id: "b".into(),
                 name: "laptop".into(),
             }),
+            returned: false,
+            token: None,
             work: None,
             head: None,
             synced_at: Some(1_000_000 - 240_000),

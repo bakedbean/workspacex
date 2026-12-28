@@ -43,6 +43,9 @@ pub struct Options {
     pub take_over: Option<i64>,
     /// Replace edits made to an inactive copy here. They are saved first.
     pub replace_edits: bool,
+    /// Only if it was sent back to this machine, its host, and is still
+    /// waiting for that. No agent starts until the user opens it.
+    pub returned: bool,
     /// Ask for a handover when the agents' turn ends rather than at once.
     pub wait_for_turn: bool,
     pub wait: Duration,
@@ -58,6 +61,7 @@ impl Default for Options {
             uuid: None,
             take_over: None,
             replace_edits: false,
+            returned: false,
             wait_for_turn: false,
             wait: WAIT,
             cancel: CancellationToken::new(),
@@ -174,6 +178,38 @@ impl From<Stopped> for Error {
     }
 }
 
+/// Pick up a workspace hosted here that another machine sent back, without
+/// anybody asking for it. `None` if there was nothing to do (anymore).
+///
+/// A copy here that was edited is left alone, and from then on it is up to
+/// the user to pick the workspace up. Any other failure can be tried again,
+/// also when this machine had claimed the workspace already.
+pub async fn take_back(store: &Store, dirs: &Dirs, uuid: &str) -> Result<Option<PickedUp>> {
+    let waiting = || -> Result<Option<_>> {
+        let row = store.hosted_sync(uuid)?;
+        Ok(row.filter(|r| r.returned && r.archived_at.is_none()))
+    };
+    let Some(row) = waiting()? else {
+        return Ok(None);
+    };
+    let repo = match find_copy(store, uuid)? {
+        Some((ws, _)) => crate::sync::send::repo_of(store, &ws)?,
+        None => origin::find_repo(store, &row.origin).await?,
+    };
+    let opts = Options {
+        uuid: Some(uuid.into()),
+        returned: true,
+        ..Options::default()
+    };
+    match pickup(store, dirs, &repo, &row.slug, &opts, &|_| {}).await {
+        Ok(up) => Ok(Some(up)),
+        Err(e @ Stopped::Edited(_)) => Err(e.into()),
+        // Another dashboard here was faster, or another machine.
+        Err(_) if waiting()?.is_none() => Ok(None),
+        Err(e) => Err(e.into()),
+    }
+}
+
 /// What to pick up.
 struct Target {
     link: Link,
@@ -223,12 +259,18 @@ pub async fn pickup(
     if row.archived_at.is_some() {
         return Err(archived(slug));
     }
+    if opts.returned && !row.returned {
+        let why = format!("{slug} is not waiting to come back here anymore");
+        return Err(Error::UserInput(why).into());
+    }
     let resuming = row.active.as_ref().is_some_and(|m| m.id == me.id);
     if let Some((ws, sync)) = &copy {
         // Before anything is asked of the other machine. When resuming, the
         // copy can be anywhere between the two states; that is checked below.
         if !resuming && ws.worktree_path.exists() {
-            expected_state(store, repo, ws, sync, None, opts.replace_edits).await?;
+            expected_state(store, repo, ws, sync, None, opts.replace_edits)
+                .await
+                .inspect_err(|e| leave_edited(store, &target.uuid, &me.id, opts, e))?;
         }
     }
 
@@ -253,7 +295,9 @@ pub async fn pickup(
     if !ws.worktree_path.exists() {
         make_worktree(store, repo, &mut ws, &mut sync, manifest, &to).await?;
     }
-    let expected = expected_state(store, repo, &ws, &sync, Some(&to), opts.replace_edits).await?;
+    let expected = expected_state(store, repo, &ws, &sync, Some(&to), opts.replace_edits)
+        .await
+        .inspect_err(|e| leave_edited(store, &target.uuid, &me.id, opts, e))?;
     snapshot::restore(&ws.worktree_path, &ws.branch, &expected, &to).await?;
     sync.left = Some(to.clone());
     store.put_workspace_sync(&sync)?;
@@ -295,6 +339,7 @@ pub async fn pickup(
     let files = bundle::files_stamp(manifest, &transcripts, &ws.worktree_path, &include)?;
     sync.sent = Some(Fingerprint::picked_up(&to, files));
     remove_agents(store, &ws, manifest)?;
+    sync.resting = opts.returned;
     activate(store, &ws, &sync, epoch, manifest)?;
     // Setup can take minutes, and the workspace is in use from here on.
     drop(lock);
@@ -309,6 +354,17 @@ pub async fn pickup(
         .workspace_by_id(ws.id)?
         .ok_or(Error::Store(rusqlite::Error::QueryReturnedNoRows))?;
     Ok(PickedUp { workspace, notes })
+}
+
+/// What was sent back finds its copy here edited: what happens next is up to
+/// the user, and until then any machine can have it. The lock is held.
+fn leave_edited(store: &Store, uuid: &str, me: &str, opts: &Options, why: &Stopped) {
+    if opts.returned
+        && matches!(why, Stopped::Edited(_))
+        && let Err(e) = store.leave_returned(uuid, me)
+    {
+        tracing::warn!(uuid, error = %e, "failed to leave an edited copy to the user");
+    }
 }
 
 fn archived(slug: &str) -> Stopped {
@@ -437,10 +493,13 @@ async fn take(
     if opts.cancel.is_cancelled() {
         return Err(Error::Cancelled.into());
     }
-    let claimed = target
-        .link
-        .claim(store, dirs, &target.uuid, &me, opts.take_over)
-        .await?;
+    let claimed = if opts.returned {
+        host::claim_returned(store, dirs, &target.uuid, row.epoch).await?
+    } else {
+        let link = &target.link;
+        link.claim(store, dirs, &target.uuid, &me, opts.take_over)
+            .await?
+    };
     match claimed {
         Claimed::Claimed {
             epoch,
@@ -892,6 +951,8 @@ fn activate(
         diverged: None,
         ..sync.clone()
     })?;
+    // Only has an effect on the host.
+    store.clear_returned(&sync.uuid)?;
     tx.commit()?;
     Ok(())
 }

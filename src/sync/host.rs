@@ -20,7 +20,7 @@ use crate::commands::shared_hosts::remote_arg;
 use crate::config::Dirs;
 use crate::data::store::{ReportedState, Store, WorkspaceId, now_ms};
 use crate::data::sync::{
-    ClaimOutcome, CommitOutcome, HostedSync, Machine, NewSync, PickupRequest, Presence,
+    ClaimOutcome, CommitOutcome, HostedSync, Machine, NewSync, PickupRequest, Presence, Release,
     WorkspaceSync, is_uuid, new_uuid,
 };
 use crate::error::{Error, Result};
@@ -32,7 +32,7 @@ use std::os::unix::fs::OpenOptionsExt;
 use std::path::{Path, PathBuf};
 
 /// Bump when two versions of wsx could misunderstand each other's verbs.
-pub const PROTOCOL: u32 = 2;
+pub const PROTOCOL: u32 = 3;
 
 /// How long an unfinished sync's leftovers are kept: long enough that its
 /// sender can't still be at work.
@@ -82,7 +82,7 @@ pub struct Commit {
     pub staged: String,
     /// The bundle's size. A dropped connection just ends the input early.
     pub bytes: u64,
-    pub release: bool,
+    pub release: Release,
 }
 
 impl Verb {
@@ -106,7 +106,11 @@ impl Verb {
                 c.epoch,
                 remote_arg(&c.staged)?,
                 c.bytes,
-                flag(c.release, " --release"),
+                match c.release {
+                    Release::No => "",
+                    Release::ToAny => " --release",
+                    Release::ToHost => " --return",
+                },
             ),
             Verb::Request {
                 uuid,
@@ -165,6 +169,12 @@ pub struct Hosted {
     pub epoch: i64,
     /// `None` between a release and the next claim.
     pub active: Option<Machine>,
+    /// `HostedSync::returned`.
+    #[serde(default)]
+    pub returned: bool,
+    /// The token of the last sync, which tells its sender that it arrived.
+    #[serde(default)]
+    pub token: Option<String>,
     pub head: Option<String>,
     pub work: Option<String>,
     /// Epoch ms; `None` before the first sync.
@@ -207,6 +217,8 @@ impl Hosted {
 impl From<HostedSync> for Hosted {
     fn from(h: HostedSync) -> Self {
         let synced_at = h.last.as_ref().map(|l| l.synced_at);
+        let token = h.last.as_ref().and_then(|l| l.bundle.split('.').next());
+        let token = token.map(String::from);
         let (head, work) = h.last.map(|l| (l.snapshot.head, l.snapshot.work)).unzip();
         Self {
             uuid: h.uuid,
@@ -214,6 +226,8 @@ impl From<HostedSync> for Hosted {
             slug: h.slug,
             epoch: h.epoch,
             active: h.active,
+            returned: h.returned,
+            token,
             head,
             work,
             synced_at,
@@ -596,6 +610,25 @@ pub async fn claim(
     by: &Machine,
     take_over: Option<i64>,
 ) -> Result<Claimed> {
+    let claim = || store.claim_sync(uuid, by, take_over);
+    claim_with(store, dirs, uuid, by, claim).await
+}
+
+/// `claim` for this machine, the host, of what was sent back to it at
+/// `epoch`. An error if another machine has claimed it since.
+pub async fn claim_returned(store: &Store, dirs: &Dirs, uuid: &str, epoch: i64) -> Result<Claimed> {
+    let me = this_machine(store)?;
+    let claim = || store.claim_returned(uuid, &me, epoch);
+    claim_with(store, dirs, uuid, &me, claim).await
+}
+
+async fn claim_with(
+    store: &Store,
+    dirs: &Dirs,
+    uuid: &str,
+    by: &Machine,
+    claim: impl FnOnce() -> Result<ClaimOutcome>,
+) -> Result<Claimed> {
     check_ids(&[&by.id])?;
     let row = hosted(store, uuid)?;
     let repo = origin::find_repo(store, &row.origin).await?.path;
@@ -603,7 +636,7 @@ pub async fn claim(
         open_bundle(store, dirs, uuid)?;
         point_refs(store, &repo, uuid).await?;
     }
-    let epoch = match store.claim_sync(uuid, by, take_over)? {
+    let epoch = match claim()? {
         ClaimOutcome::Claimed(epoch) => epoch,
         ClaimOutcome::Held(by) => return Ok(Claimed::Held { by }),
     };
@@ -834,7 +867,7 @@ mod tests {
                 epoch,
                 staged: token.into(),
                 bytes: bytes as u64,
-                release: false,
+                release: Release::No,
             };
             commit(&self.store, &self.dirs, &c, sent).await
         }
@@ -961,7 +994,7 @@ mod tests {
             epoch: 1,
             staged: token.clone(),
             bytes: b.len() as u64,
-            release: false,
+            release: Release::No,
         };
         let winner = || {
             let run = fx.commit(A, 1, &token, &b, b.len());

@@ -234,6 +234,15 @@ impl crate::app::App {
         matches!(self.next_mail_drain_ms, Some(t) if now_ms >= t)
     }
 
+    /// Workspaces whose agents no message may start (`WorkspaceSync::resting`).
+    fn resting_workspaces(
+        &self,
+    ) -> crate::error::Result<std::collections::HashSet<crate::data::store::WorkspaceId>> {
+        let links = self.store.workspace_syncs()?;
+        let resting = links.into_iter().filter(|l| l.resting);
+        Ok(resting.map(|l| l.workspace_id).collect())
+    }
+
     /// Ask for another drain `MAIL_RETRY_INTERVAL_MS` from `now_ms`, because
     /// something is still queued that no DB commit or outcome will announce.
     pub(crate) fn schedule_mail_retry(&mut self, now_ms: u64) {
@@ -498,7 +507,16 @@ impl crate::app::App {
             }
         }
 
+        let Ok(resting) = self.resting_workspaces() else {
+            self.schedule_mail_retry(now_ms);
+            return;
+        };
         for (target, msgs) in groups {
+            // It came back here unasked: the user starts its agents, which
+            // also schedules the next drain.
+            if msgs.iter().any(|m| resting.contains(&m.workspace_id)) {
+                continue;
+            }
             // One injection worker per target. Messages that arrive while a
             // worker is mid-flight wait for it to finish rather than racing it
             // through the same PTY — checked before `ensure_instance_session`

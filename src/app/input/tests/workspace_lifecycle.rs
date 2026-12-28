@@ -297,6 +297,7 @@ async fn y_in_confirm_archive_backgrounds_immediately_and_spawns_task() {
         g.modal = Some(Modal::ConfirmArchive {
             workspace_id: ws_id,
             name: created.workspace.name.clone(),
+            back_to: None,
         });
     }
     // Send 'y'.
@@ -389,6 +390,7 @@ async fn y_in_confirm_archive_registers_in_flight_and_keeps_running_past_esc() {
         g.modal = Some(Modal::ConfirmArchive {
             workspace_id: ws_id,
             name: created.workspace.name.clone(),
+            back_to: None,
         });
     }
     // Press 'y' to start archiving.

@@ -76,6 +76,8 @@ fn row(active: Option<&str>, agent: Option<ReportedState>) -> Hosted {
             id: format!("id of {name}"),
             name: name.into(),
         }),
+        returned: false,
+        token: None,
         work: None,
         head: None,
         synced_at: Some(now_ms() - 240_000),

@@ -899,9 +899,11 @@ pub(in crate::app::input) async fn handle_key_dashboard(
                     .find(|(_, w)| w.id == id)
                     .map(|(_, w)| w.name.clone());
                 if let Some(name) = name {
+                    app.refresh_synced();
                     app.modal = Some(Modal::ConfirmArchive {
                         workspace_id: id,
                         name,
+                        back_to: app.goes_back_to(id),
                     });
                 }
             }

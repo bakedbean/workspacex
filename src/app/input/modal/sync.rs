@@ -75,6 +75,7 @@ pub(super) async fn sync(
                 app.modal = Some(Modal::ConfirmArchive {
                     workspace_id: id,
                     name: subject.name,
+                    back_to: None,
                 });
                 super::workspace::confirm_archive(app, shared, k, id).await?;
             }

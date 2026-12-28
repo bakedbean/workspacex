@@ -3,7 +3,7 @@
 use crate::commands::shared_hosts;
 use crate::config::Dirs;
 use crate::data::store::{Store, Workspace, WorkspaceState, now_ms};
-use crate::data::sync::{WorkspaceSync, new_uuid};
+use crate::data::sync::{Release, WorkspaceSync, new_uuid};
 use crate::error::{Error, Result};
 use crate::sync::handover::{self, Gone, Standing, Synced};
 use crate::sync::host::{self, Hosted, Info, Verb};
@@ -62,7 +62,7 @@ pub async fn on(store: &Store, dirs: &Dirs, ws: &Workspace) -> Result<String> {
     let me = host::this_machine(store)?;
     let sync = WorkspaceSync::active(ws.id, new_uuid(), None, 1);
     store.start_hosting(&sync, before.as_ref(), &url, &ws.name, &me)?;
-    if let Err(e) = send::send(store, dirs, ws, &sync, false).await {
+    if let Err(e) = send::send(store, dirs, ws, &sync, Release::No).await {
         // The first error is the one to report.
         let repo = send::repo_of(store, ws)?.path;
         let _ = host::forget(

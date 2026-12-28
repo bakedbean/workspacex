@@ -38,6 +38,9 @@ pub struct WorkspaceSync {
     /// in every dashboard. Left behind by one that died doing it, which the
     /// next holder of `sync::lock` notices.
     pub leaving: bool,
+    /// Active here because another machine sent it back, and not opened
+    /// since: messages for its agents wait rather than start them.
+    pub resting: bool,
     /// What the last accepted sync held (`sync::send::Fingerprint`).
     pub sent: Option<String>,
     /// Where work done here after another machine took over is kept
@@ -60,6 +63,7 @@ impl WorkspaceSync {
             active: true,
             left: None,
             leaving: false,
+            resting: false,
             sent: None,
             diverged: None,
             alias_slug: None,
@@ -109,6 +113,10 @@ pub struct HostedSync {
     pub epoch: i64,
     /// `None` once released and until the next claim.
     pub active: Option<Machine>,
+    /// Released for this machine to pick up again by itself
+    /// (`Release::ToHost`), and that isn't finished: neither has another
+    /// machine claimed it.
+    pub returned: bool,
     pub last: Option<LastSync>,
     pub request: Option<PickupRequest>,
     /// Epoch ms. The row stays behind so that other machines can tell that
@@ -132,6 +140,16 @@ pub struct NewSync<'a> {
     pub slug: &'a str,
     pub snapshot: &'a Snapshot,
     pub bundle: &'a str,
+}
+
+/// Whether a sync's sender gives the workspace up with it.
+#[derive(Debug, Clone, Copy, PartialEq, Eq)]
+pub enum Release {
+    No,
+    /// To whichever machine claims it: one has asked for it.
+    ToAny,
+    /// Back to the host, which picks it up unasked.
+    ToHost,
 }
 
 #[derive(Debug, Clone, PartialEq, Eq)]
@@ -177,7 +195,7 @@ pub fn is_uuid(s: &str) -> bool {
 
 const HOSTED: &str = "SELECT uuid, origin, slug, epoch, active_id, active_name, head, work, \
      bundle, synced_at, requested_id, requested_name, requested_wait, archived_at, \
-     seen_at, agent_state FROM sync_host";
+     seen_at, agent_state, returned FROM sync_host";
 
 fn machine(id: Option<String>, name: Option<String>) -> Option<Machine> {
     id.map(|id| Machine {
@@ -207,6 +225,7 @@ fn row_to_hosted(r: &rusqlite::Row<'_>) -> rusqlite::Result<HostedSync> {
         slug: r.get(2)?,
         epoch: r.get(3)?,
         active: machine(r.get(4)?, r.get(5)?),
+        returned: r.get(16)?,
         last,
         request: machine(r.get(10)?, r.get(11)?).map(|by| PickupRequest { by, wait_for_turn }),
         archived_at: r.get(13)?,
@@ -233,11 +252,12 @@ fn row_to_sync(r: &rusqlite::Row<'_>) -> rusqlite::Result<WorkspaceSync> {
         diverged: r.get(9)?,
         alias_slug: r.get(10)?,
         alias_branch: r.get(11)?,
+        resting: r.get(12)?,
     })
 }
 
 const SYNC: &str = "SELECT workspace_id, uuid, host, epoch, active, left_head, left_work, \
-     leaving, sent, diverged, alias_slug, alias_branch FROM workspace_sync";
+     leaving, sent, diverged, alias_slug, alias_branch, resting FROM workspace_sync";
 
 impl Store {
     /// This install's id, created on first use.
@@ -303,8 +323,8 @@ impl Store {
         self.conn().execute(
             "INSERT OR REPLACE INTO workspace_sync \
                  (workspace_id, uuid, host, epoch, active, left_head, left_work, \
-                  leaving, sent, diverged, alias_slug, alias_branch) \
-             VALUES (?1, ?2, ?3, ?4, ?5, ?6, ?7, ?8, ?9, ?10, ?11, ?12)",
+                  leaving, sent, diverged, alias_slug, alias_branch, resting) \
+             VALUES (?1, ?2, ?3, ?4, ?5, ?6, ?7, ?8, ?9, ?10, ?11, ?12, ?13)",
             params![
                 s.workspace_id.0,
                 s.uuid,
@@ -318,6 +338,7 @@ impl Store {
                 s.diverged,
                 s.alias_slug,
                 s.alias_branch,
+                s.resting,
             ],
         )?;
         Ok(())
@@ -333,6 +354,10 @@ impl Store {
 
     pub fn set_sync_leaving(&self, id: WorkspaceId, leaving: bool) -> Result<()> {
         self.set_sync(id, "leaving", &leaving)
+    }
+
+    pub fn set_sync_resting(&self, id: WorkspaceId, resting: bool) -> Result<()> {
+        self.set_sync(id, "resting", &resting)
     }
 
     pub fn set_sync_epoch(&self, id: WorkspaceId, epoch: i64) -> Result<()> {
@@ -358,6 +383,7 @@ impl Store {
         let sync = WorkspaceSync {
             active: false,
             leaving: false,
+            resting: false,
             ..sync.clone()
         };
         let tx = Transaction::new_unchecked(self.conn(), TransactionBehavior::Immediate)?;
@@ -506,15 +532,15 @@ impl Store {
         Ok(out)
     }
 
-    /// Record a finished sync from `from`, and give up ownership with
-    /// `release`.
+    /// Record a finished sync from `from`, and give up ownership if `release`
+    /// says so.
     pub fn commit_sync(
         &self,
         uuid: &str,
         from: &str,
         epoch: i64,
         new: &NewSync<'_>,
-        release: bool,
+        release: Release,
     ) -> Result<CommitOutcome> {
         self.with_hosted(uuid, |row| {
             if row.epoch != epoch || row.active.as_ref().is_none_or(|m| m.id != from) {
@@ -532,15 +558,35 @@ impl Store {
                     now_ms()
                 ],
             )?;
-            if release {
+            if release != Release::No {
                 self.conn().execute(
                     "UPDATE sync_host SET active_id = NULL, active_name = NULL, \
-                         seen_at = NULL, agent_state = NULL WHERE uuid = ?1",
-                    [uuid],
+                         seen_at = NULL, agent_state = NULL, returned = ?2 WHERE uuid = ?1",
+                    params![uuid, release == Release::ToHost],
                 )?;
             }
             Ok(CommitOutcome::Accepted)
         })
+    }
+
+    /// Leave a workspace that was sent back for anyone to pick up, also when
+    /// `me`, the host, had claimed it already but not restored it.
+    pub fn leave_returned(&self, uuid: &str, me: &str) -> Result<()> {
+        self.conn().execute(
+            "UPDATE sync_host SET returned = 0, \
+                 active_name = CASE WHEN active_id = ?2 THEN NULL ELSE active_name END, \
+                 active_id = CASE WHEN active_id = ?2 THEN NULL ELSE active_id END \
+             WHERE uuid = ?1 AND returned",
+            [uuid, me],
+        )?;
+        Ok(())
+    }
+
+    /// The workspace that was sent back is here now.
+    pub fn clear_returned(&self, uuid: &str) -> Result<()> {
+        self.conn()
+            .execute("UPDATE sync_host SET returned = 0 WHERE uuid = ?1", [uuid])?;
+        Ok(())
     }
 
     /// Note that a dashboard on the active machine was just heard from.
@@ -581,14 +627,41 @@ impl Store {
     /// `take_over`, also when it is still held, provided the epoch is the one
     /// given: the user agreed to take over from the owner they were shown, not
     /// from whoever has claimed it since. Claiming again while already active
-    /// changes nothing, so a pickup that failed half way can be repeated.
+    /// changes nothing, so a pickup that failed half way can be repeated. For
+    /// the same reason a workspace that was sent back stays `returned` when
+    /// this machine, its host, claims it: `clear_returned` ends that.
     pub fn claim_sync(
         &self,
         uuid: &str,
         by: &Machine,
         take_over: Option<i64>,
     ) -> Result<ClaimOutcome> {
+        self.claim_if(uuid, by, take_over, |_| Ok(()))
+    }
+
+    /// `claim_sync` for `me`, the host, if the workspace is still the one
+    /// that was sent back at `epoch`. An error if it isn't.
+    pub fn claim_returned(&self, uuid: &str, me: &Machine, epoch: i64) -> Result<ClaimOutcome> {
+        self.claim_if(uuid, me, None, |row| {
+            if row.returned && row.epoch == epoch {
+                return Ok(());
+            }
+            Err(Error::UserInput(
+                "another machine picked the workspace up first".into(),
+            ))
+        })
+    }
+
+    fn claim_if(
+        &self,
+        uuid: &str,
+        by: &Machine,
+        take_over: Option<i64>,
+        check: impl FnOnce(&HostedSync) -> Result<()>,
+    ) -> Result<ClaimOutcome> {
+        let home = self.machine_id()? == by.id;
         self.with_hosted(uuid, |row| {
+            check(row)?;
             match &row.active {
                 Some(m) if m.id == by.id => return Ok(ClaimOutcome::Claimed(row.epoch)),
                 Some(m) if take_over != Some(row.epoch) => {
@@ -605,9 +678,9 @@ impl Store {
             self.conn().execute(
                 "UPDATE sync_host SET epoch = epoch + 1, active_id = ?2, active_name = ?3, \
                      requested_id = NULL, requested_name = NULL, requested_wait = 0, \
-                     seen_at = NULL, agent_state = NULL \
+                     seen_at = NULL, agent_state = NULL, returned = returned AND ?4 \
                  WHERE uuid = ?1",
-                params![uuid, by.id, by.name],
+                params![uuid, by.id, by.name, home],
             )?;
             Ok(ClaimOutcome::Claimed(row.epoch + 1))
         })
@@ -638,6 +711,7 @@ mod tests {
             snapshot: &snap(n),
             bundle: n,
         };
+        let release = if release { Release::ToAny } else { Release::No };
         s.commit_sync("u", from, epoch, &new, release).unwrap()
     }
 
@@ -726,6 +800,53 @@ mod tests {
     }
 
     #[test]
+    fn a_host_can_tell_what_was_sent_back_until_it_has_it() {
+        let s = hosted();
+        let home = Machine {
+            id: s.machine_id().unwrap(),
+            name: "home".into(),
+        };
+        let returned = || s.hosted_sync("u").unwrap().unwrap().returned;
+        let send_back = |from, epoch| {
+            let new = NewSync {
+                slug: "slug",
+                snapshot: &snap("1"),
+                bundle: "1",
+            };
+            let done = s.commit_sync("u", from, epoch, &new, Release::ToHost);
+            assert_eq!(done.unwrap(), CommitOutcome::Accepted);
+            assert!(returned());
+        };
+        send_back("a", 1);
+        s.claim_sync("u", &m("b"), None).unwrap();
+        assert!(!returned(), "b was faster");
+        send_back("b", 2);
+        // b claims it again and releases it for a machine that asked.
+        s.claim_sync("u", &m("b"), None).unwrap();
+        commit(&s, "b", 3, "2", true);
+        assert!(s.claim_returned("u", &home, 2).is_err(), "not the host's");
+        s.claim_sync("u", &m("b"), None).unwrap();
+        send_back("b", 4);
+        assert!(s.claim_returned("u", &home, 2).is_err(), "an earlier one");
+        let claimed = ClaimOutcome::Claimed(5);
+        assert_eq!(s.claim_returned("u", &home, 4).unwrap(), claimed);
+        assert!(returned(), "claimed, but not restored yet");
+        assert_eq!(s.claim_returned("u", &home, 5).unwrap(), claimed, "again");
+        s.leave_returned("u", &home.id).unwrap();
+        let row = s.hosted_sync("u").unwrap().unwrap();
+        assert_eq!((row.active, row.returned), (None, false));
+        s.claim_sync("u", &m("b"), None).unwrap();
+        s.leave_returned("u", &home.id).unwrap();
+        assert!(s.hosted_sync("u").unwrap().unwrap().active.is_some());
+        send_back("b", 6);
+        s.claim_returned("u", &home, 6).unwrap();
+        s.clear_returned("u").unwrap();
+        assert!(!returned());
+        commit(&s, &home.id, 7, "2", true);
+        assert!(!returned(), "released for a machine that asked");
+    }
+
+    #[test]
     fn a_machine_that_was_taken_over_from_is_stale() {
         let s = hosted();
         commit(&s, "a", 1, "1", false);
@@ -787,6 +908,7 @@ mod tests {
         sync.active = false;
         sync.left = Some(snap("1"));
         sync.leaving = true;
+        sync.resting = true;
         sync.sent = Some("s".into());
         sync.diverged = Some("d".into());
         sync.alias_slug = Some("as".into());

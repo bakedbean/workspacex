@@ -17,7 +17,7 @@ The host must be reachable whenever you pick a workspace up. If it isn't, the pi
 
 ## Turn sync on or off
 
-Select the workspace and press `Y`, or use the command line:
+Select the workspace on the dashboard and press `Y`, press `Ctrl-x Y` while attached to it, or use the command line:
 
 ```bash
 wsx workspace sync on <repo> <slug>
@@ -77,6 +77,8 @@ wsx repo set-sync-include <repo> .env,config/local.json
 - wsx refuses to sync if a listed file isn't ignored by git.
 
 ## Badges
+
+A synced workspace has a `⇄` left of its branch, next to the `◇` of a tmux-shared one. It is green when the host is up to date and otherwise takes the color of the badge at the end of the row:
 
 | Badge | Meaning |
 | --- | --- |

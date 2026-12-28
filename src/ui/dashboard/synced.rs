@@ -3,10 +3,14 @@
 
 use crate::data::store::RepoId;
 use crate::ui::dashboard::row::{ColumnWidths, ELBOW_WIDTH, GLYPH_WIDTH, GUTTER_WIDTH};
+use crate::ui::dashboard::status::Status;
 use crate::ui::text::{display_width, truncate, truncate_pad};
 use crate::ui::theme::Theme;
 use ratatui::style::Style;
 use ratatui::text::{Line, Span};
+
+/// Marks a synced workspace, with or without a copy here.
+pub(crate) const SYNC_ICON: &str = "⇄";
 
 /// The most cells a machine's name takes in a badge.
 const MACHINE_WIDTH: usize = 20;
@@ -60,6 +64,15 @@ impl SyncBadge {
             SyncBadge::Diverged => theme.err_style(),
         }
     }
+
+    /// The icon's color: the text's, but green when all is well, like the
+    /// shared badge beside it.
+    pub fn icon_style(&self, theme: &Theme) -> Style {
+        match self {
+            SyncBadge::Synced => theme.status_style(Status::Complete),
+            _ => self.style(theme),
+        }
+    }
 }
 
 /// A synced workspace without a copy here.
@@ -95,8 +108,8 @@ pub fn elsewhere_line(
     let dim = theme.row_dim_style();
     let gutter = if selected { "▍" } else { "▎" };
     let name = match repo_prefix {
-        Some(repo) => format!("⇄ {repo}/{}", item.slug),
-        None => format!("⇄ {}", item.slug),
+        Some(repo) => format!("{SYNC_ICON} {repo}/{}", item.slug),
+        None => format!("{SYNC_ICON} {}", item.slug),
     };
     let left = widths.agent + GUTTER_WIDTH + ELBOW_WIDTH + GLYPH_WIDTH + widths.branch;
     let ago = item.ago_secs.map_or(String::new(), |s| {

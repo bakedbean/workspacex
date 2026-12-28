@@ -21,7 +21,7 @@ use crate::pty::session::AgentKind;
 use crate::ui::dashboard::column_content::{ColumnBody, ColumnEmphasis, RecapSegment, RowColumn};
 use crate::ui::dashboard::spinner;
 use crate::ui::dashboard::status::Status;
-use crate::ui::dashboard::synced::SyncBadge;
+use crate::ui::dashboard::synced::{SYNC_ICON, SyncBadge};
 use crate::ui::text::{display_width, fit_tags, truncate, truncate_pad, truncate_words};
 use crate::ui::theme::Theme;
 use ratatui::style::{Color, Modifier, Style};
@@ -36,6 +36,8 @@ pub const MAX_PR_WIDTH: usize = 24;
 const PROCS_WIDTH: usize = 6;
 pub const DIFF_WIDTH: usize = 12;
 const AGE_WIDTH: usize = 10;
+/// The synced icon and the space after it.
+const SYNC_ICON_WIDTH: usize = 2;
 pub(crate) const GUTTER_WIDTH: usize = 1;
 pub(crate) const ELBOW_WIDTH: usize = 3;
 pub(crate) const GLYPH_WIDTH: usize = 2;
@@ -198,8 +200,9 @@ pub struct RowInputs {
     /// `badge`: that one tracks the workspace's own lifecycle, this one the
     /// mail queue, and both can be showing at once.
     pub undelivered_mail: bool,
-    /// Where a synced workspace stands. Drawn at the end of the message
-    /// column, or in place of the age when that column has no room.
+    /// Where a synced workspace stands. Drawn as an icon before the branch
+    /// glyph, and as text at the end of the message column, or in place of
+    /// the age when that column has no room.
     pub sync: Option<SyncBadge>,
     /// Workspace is tmux-backed ("shared"): its agent sessions live in a
     /// tmux server and survive wsx quitting. Renders a badge before the
@@ -444,12 +447,25 @@ pub fn render(
     // so it stays attached to the branch even when truncated to `…`.
     let setup_badge_width = inputs.badge.map(|b| b.width()).unwrap_or(0);
     let mail_badge_width = if inputs.undelivered_mail { 3 } else { 0 };
+    let other_badges_width =
+        layout_badge_width + shared_badge_width + setup_badge_width + mail_badge_width;
+    // Synced icon, right of the shared badge. Dropped where the other badges
+    // fill the column: the badge text at the row's end still says it.
+    let sync_icon = inputs
+        .sync
+        .as_ref()
+        .filter(|_| other_badges_width + SYNC_ICON_WIDTH < branch_width);
+    let sync_icon_width = sync_icon.map_or(0, |_| SYNC_ICON_WIDTH);
+    if let Some(sync) = sync_icon {
+        spans.push(Span::styled(
+            format!("{SYNC_ICON} "),
+            sync.icon_style(theme),
+        ));
+    }
     let branch_glyph = crate::ui::theme::branch_glyph(inputs.lifecycle, inputs.nerd_fonts);
     let branch_text = format!("{} {}", branch_glyph, inputs.branch);
     let branch_target = branch_width
-        .saturating_sub(
-            layout_badge_width + shared_badge_width + setup_badge_width + mail_badge_width,
-        )
+        .saturating_sub(other_badges_width + sync_icon_width)
         .max(1);
     let branch_truncated = truncate(&branch_text, branch_target);
     let branch_visible_width = display_width(&branch_truncated);
@@ -500,12 +516,7 @@ pub fn render(
     if inputs.undelivered_mail {
         spans.push(Span::styled(" ✉!".to_string(), theme.err_style()));
     }
-    let consumed = layout_badge_width
-        + shared_badge_width
-        + branch_visible_width
-        + tags_width
-        + setup_badge_width
-        + mail_badge_width;
+    let consumed = other_badges_width + sync_icon_width + branch_visible_width + tags_width;
     if consumed < branch_width {
         spans.push(Span::raw(" ".repeat(branch_width - consumed)));
     }

@@ -25,6 +25,7 @@ use crate::pty::session::AgentKind;
 use crate::ui::dashboard::column_content::{ColumnBody, ColumnEmphasis};
 use crate::ui::dashboard::row::{self, ColumnWidths, RowInputs};
 use crate::ui::dashboard::sparkline::BLOCKS;
+use crate::ui::dashboard::synced::SYNC_ICON;
 use crate::ui::text::{display_width, truncate, truncate_words};
 use crate::ui::theme::Theme;
 use ratatui::Frame;
@@ -1026,7 +1027,7 @@ fn dim_cell(text: Option<String>, theme: &Theme) -> Vec<Span<'static>> {
 }
 
 /// Agents (primary first, each led by its icon; active peers in their
-/// hue), shared/layout badges, then tags each fitted to `width`, as parts
+/// hue), shared/synced/layout badges, then tags each fitted to `width`, as parts
 /// for [`pack`].
 fn footer_parts(
     row: &RowInputs,
@@ -1069,7 +1070,7 @@ fn footer_parts(
         }
         spans
     });
-    // Shared-session and layout badges, as the dashboard row draws them.
+    // Shared-session, synced and layout badges, as the dashboard row draws them.
     let mut badges = Vec::new();
     if row.shared {
         let (glyph, label, style) = match (row.nerd_fonts, row.shared_active) {
@@ -1079,6 +1080,10 @@ fn footer_parts(
             (false, false) => ("◇", "shared, no session", theme.err_style()),
         };
         badges.push(vec![Span::styled(format!("{glyph} {label}"), style)]);
+    }
+    if let Some(sync) = &row.sync {
+        let text = format!("{SYNC_ICON} {}", sync.text());
+        badges.push(vec![Span::styled(text, sync.icon_style(theme))]);
     }
     if row.has_multi_pane_layout {
         let label = if row.nerd_fonts {
@@ -3292,7 +3297,8 @@ mod tests {
     }
 
     #[test]
-    fn footer_shows_shared_and_layout_badges() {
+    fn footer_shows_shared_synced_and_layout_badges() {
+        use crate::ui::dashboard::synced::SyncBadge;
         let detail = WorkspaceDetail::default();
         let footer = |row: &RowInputs| {
             let rows = [TallRow {
@@ -3311,6 +3317,12 @@ mod tests {
             "{}",
             footer(&row)
         );
+        assert!(!footer(&row).contains('⇄'), "{}", footer(&row));
+        row.sync = Some(SyncBadge::Synced);
+        assert!(footer(&row).contains("⇄ synced"), "{}", footer(&row));
+        row.sync = Some(SyncBadge::On(Some("laptop".into())));
+        assert!(footer(&row).contains("⇄ on laptop"), "{}", footer(&row));
+        row.sync = None;
         row.shared = false;
         row.has_multi_pane_layout = true;
         assert!(footer(&row).contains("layout"), "{}", footer(&row));

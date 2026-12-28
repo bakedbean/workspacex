@@ -165,6 +165,11 @@ pub(in crate::app::input) async fn dispatch_leader_action(
         KeyCode::Char('<') => Panel::PromptTag.open(app, Surface::Attached(id)),
         KeyCode::Char('#') => Panel::WorkspaceTags.open(app, Surface::Attached(id)),
         KeyCode::Char('R') => Panel::Recap.open(app, Surface::Attached(id)),
+        // Sync the workspace between machines, or stop; `Y` as on the dashboard.
+        KeyCode::Char('Y') => {
+            app.offer_sync_toggle_of(id);
+            Ok(())
+        }
         // The commits / files side panel: `c` toggles it, `C` switches its
         // tab (opening it if closed).
         KeyCode::Char('c') => {

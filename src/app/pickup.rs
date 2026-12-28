@@ -391,37 +391,40 @@ impl App {
     /// The sync toggle for the selected row: ask first, or say why it can't
     /// be used.
     pub(crate) fn offer_sync_toggle(&mut self) {
-        if self.dirs.is_none() {
-            return;
-        }
-        self.refresh_synced();
-        self.modal = match self.selected_target() {
-            Some(SelectionTarget::Workspace(id)) => {
-                let Some(subject) = self.sync_subject(id) else {
-                    return;
-                };
-                if let Some(job) = self.sync_job.as_ref() {
-                    Some(job.prompt())
-                } else {
-                    Some(match self.toggle_stage(id) {
-                        Ok(stage) => show(subject, stage),
-                        Err(why) => error(why),
-                    })
-                }
-            }
-            Some(SelectionTarget::Elsewhere { uuid, .. }) => {
+        match self.selected_target() {
+            Some(SelectionTarget::Workspace(id)) => self.offer_sync_toggle_of(id),
+            Some(SelectionTarget::Elsewhere { uuid, .. }) if self.dirs.is_some() => {
+                self.refresh_synced();
                 let Some(subject) = self.elsewhere_subject(&uuid) else {
                     return;
                 };
-                Some(error(format!(
+                self.modal = Some(error(format!(
                     "{} has no copy on this machine. Its sync is turned off on {}, the \
                      machine that hosts it.",
                     subject.name,
                     subject.host.as_deref().unwrap_or("this machine"),
-                )))
+                )));
             }
-            _ => return,
+            _ => {}
+        }
+    }
+
+    /// The sync toggle for workspace `id`.
+    pub(crate) fn offer_sync_toggle_of(&mut self, id: WorkspaceId) {
+        if self.dirs.is_none() {
+            return;
+        }
+        self.refresh_synced();
+        let Some(subject) = self.sync_subject(id) else {
+            return;
         };
+        self.modal = Some(match self.sync_job.as_ref() {
+            Some(job) => job.prompt(),
+            None => match self.toggle_stage(id) {
+                Ok(stage) => show(subject, stage),
+                Err(why) => error(why),
+            },
+        });
     }
 
     fn toggle_stage(&self, id: WorkspaceId) -> std::result::Result<Stage, String> {

@@ -53,9 +53,10 @@ In a workspace with several agents, a peer's bar in the agent strip turns into a
 | `✗`          | The worktree was never created. Archive it with `d`         |
 | `✉!`         | A message to the agent couldn't be delivered                |
 | `◇`          | tmux-shared: green while its session runs, red when it doesn't |
+| `⇄`          | [Synced](../integrations/synced-workspaces.md#badges): green when up to date, otherwise the color of its badge |
 | columns icon | A saved split layout (nerd fonts only)                      |
 
-Synced workspaces also say where they stand, such as `synced` or `on <machine>`. See [Synced workspaces](../integrations/synced-workspaces.md#badges).
+Synced workspaces also say where they stand at the end of the row, such as `synced` or `on <machine>`. See [Synced workspaces](../integrations/synced-workspaces.md#badges).
 
 ## PR chip
 

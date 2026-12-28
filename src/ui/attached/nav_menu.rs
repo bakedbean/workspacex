@@ -79,6 +79,10 @@ pub fn nav_menu_items(multi_pane: bool) -> Vec<NavItem> {
             label: "recap",
         },
         NavItem {
+            glyph: "Y",
+            label: "sync on/off",
+        },
+        NavItem {
             glyph: "c",
             label: "commits & files",
         },

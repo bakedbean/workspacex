@@ -31,7 +31,7 @@
 pub fn agent_switch_keys(count: usize) -> Vec<char> {
     // Pool excludes every letter the attached `^x` leader already binds
     // (d, x, u, a, e, t, v, g, k, `<` for prompt tags, `#` for workspace tags,
-    // `R` for the recap, `c` / `C` / `f` for the side panel) plus all
+    // `R` for the recap, `Y` for sync, `c` / `C` / `f` for the side panel) plus all
     // digits (pinned chips 1-9).
     const POOL: &[char] = &['q', 'w', 'r', 'y', 'i', 'o', 'p', 's', 'h', 'j'];
     POOL.iter().copied().take(count).collect()
@@ -47,7 +47,7 @@ mod tests {
         let keys = agent_switch_keys(64);
         // No reserved `^x`-leader letter may appear anywhere in the pool.
         for reserved in [
-            'd', 'x', 'u', 'a', 'e', 't', 'v', 'g', 'k', 'c', 'C', 'f', 'R',
+            'd', 'x', 'u', 'a', 'e', 't', 'v', 'g', 'k', 'c', 'C', 'f', 'R', 'Y',
         ] {
             assert!(
                 !keys.contains(&reserved),

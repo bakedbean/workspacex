@@ -2207,6 +2207,46 @@ fn badges_are_on_the_row_at_any_width() {
     }
 }
 
+#[test]
+fn a_synced_row_has_an_icon_left_of_its_branch() {
+    use synced::SyncBadge::*;
+    let theme = Theme::wsx();
+    let draw = |r: &row::RowInputs, widths| {
+        let line = row::render(r, widths, 0, &theme, 160);
+        let text: String = line.spans.iter().map(|s| s.content.as_ref()).collect();
+        let icon = line.spans.iter().find(|s| s.content == "⇄ ");
+        (text, icon.map(|s| s.style))
+    };
+    let widths = row::ColumnWidths::default();
+    let mut r = base_row();
+    let (plain, icon) = draw(&r, widths);
+    assert_eq!(icon, None, "{plain}");
+
+    r.shared = true;
+    for (badge, style) in [
+        (Synced, theme.status_style(status::Status::Complete)),
+        (Pending(None), theme.warn_style()),
+        (On(None), theme.header_style()),
+        (Diverged, theme.err_style()),
+    ] {
+        r.sync = Some(badge);
+        let (text, icon) = draw(&r, widths);
+        assert!(text.contains("◇ ⇄ ⎇ "), "{text}");
+        assert_eq!(icon, Some(style), "{text}");
+        assert_eq!(
+            crate::ui::text::display_width(&text),
+            crate::ui::text::display_width(&plain)
+        );
+    }
+
+    // It gives way where the other badges fill the branch column.
+    r.badge = Some(row::LifecycleBadge::SetupFailed);
+    r.undelivered_mail = true;
+    let narrow = row::ColumnWidths::clamped(row::MIN_BRANCH_WIDTH, row::DEFAULT_PR_WIDTH);
+    let (text, icon) = draw(&r, narrow);
+    assert_eq!(icon, None, "{text}");
+}
+
 /// A long name is cut to the room there is, and the age stays.
 #[test]
 fn a_long_machine_name_keeps_most_of_its_badge() {

@@ -407,6 +407,7 @@ async fn remote_bottom_bar_shows_global_pinned_and_pr_chip() {
                 pr_number: Some(142),
                 tags: vec![],
                 hidden: None,
+                synced: false,
             }],
         }
     });
@@ -508,6 +509,7 @@ async fn remote_bar_lists_the_hosts_agents_and_switches_between_them() {
                 pr_number: None,
                 tags: vec![],
                 hidden: None,
+                synced: false,
             }],
         }
     });
@@ -893,6 +895,7 @@ fn shareable_remote_list() -> crate::app::RemoteList {
             pr_number: None,
             tags: vec![],
             hidden: None,
+            synced: false,
         }],
     }
 }
@@ -966,6 +969,118 @@ async fn enter_on_dormant_row_confirms_then_shares_and_attaches() {
         "the listed record is replaced by the fresh one"
     );
     crate::app::detach_remote(&mut g);
+}
+
+/// `Y` runs `workspace sync on` on the host, and stays on the list.
+#[tokio::test]
+async fn sync_is_turned_on_at_the_host_from_the_list() {
+    use crossterm::event::KeyCode;
+    let dir = tempfile::tempdir().unwrap();
+    let log = dir.path().join("log");
+    let (app, _env, _tmp) = app_on_shareable_list(
+        dir.path(),
+        &format!(
+            "echo \"$*\" >> {}\n\
+             case \"$*\" in\n\
+             *'workspace sync on r w'*) echo 'sync is on for w';;\n\
+             *) echo '{{\"machine\":{{\"id\":\"i\",\"name\":\"mini\"}},\"workspaces\":[{{\
+             \"uuid\":\"u\",\"origin\":\"example.com/r\",\"slug\":\"w\",\"epoch\":1}}]}}';;\n\
+             esac\n",
+            log.display()
+        ),
+    );
+
+    // Backing out does nothing.
+    key(&app, KeyCode::Char('Y')).await;
+    assert!(matches!(
+        app.lock().await.modal,
+        Some(Modal::RemoteSyncConfirm { .. })
+    ));
+    key(&app, KeyCode::Char('n')).await;
+    assert!(app.lock().await.pending_remote_gen.is_none() && !log.exists());
+
+    key(&app, KeyCode::Char('Y')).await;
+    key(&app, KeyCode::Char('y')).await;
+    assert!(matches!(
+        app.lock().await.modal,
+        Some(Modal::RemoteSyncRunning { .. })
+    ));
+    wait_until(&app, "sync to be on", |g| g.pending_remote_gen.is_none()).await;
+    {
+        let g = app.lock().await;
+        assert!(matches!(g.view, crate::ui::View::Dashboard));
+        assert!(g.remote_list.as_ref().unwrap().records[0].synced);
+        let Some(Modal::RemoteWorkspaceList {
+            notice: Some(n), ..
+        }) = &g.modal
+        else {
+            panic!("expected the list with a notice, got {:?}", g.modal);
+        };
+        // No repo here has that origin.
+        assert!(n.contains("sync is on for r/w"), "{n}");
+        assert!(n.contains("add a clone of example.com/r here"), "{n}");
+    }
+
+    // Once is enough.
+    key(&app, KeyCode::Char('Y')).await;
+    match &app.lock().await.modal {
+        Some(Modal::RemoteWorkspaceList {
+            notice: Some(n), ..
+        }) => assert!(n.contains("synced already"), "{n}"),
+        other => panic!("expected the list, got {other:?}"),
+    }
+}
+
+#[tokio::test]
+async fn sync_that_the_host_refuses_leaves_the_workspace_unsynced() {
+    use crossterm::event::KeyCode;
+    let dir = tempfile::tempdir().unwrap();
+    for (said, shown) in [
+        (
+            "error: invalid input: it has submodules",
+            "): it has submodules",
+        ),
+        (
+            "error: unknown workspace command: sync",
+            "too old to sync workspaces",
+        ),
+    ] {
+        let (app, _env, _tmp) =
+            app_on_shareable_list(dir.path(), &format!("echo '{said}' >&2\nexit 1\n"));
+        key(&app, KeyCode::Char('Y')).await;
+        key(&app, KeyCode::Char('y')).await;
+        wait_until(&app, "the refusal", |g| g.pending_remote_gen.is_none()).await;
+        let g = app.lock().await;
+        assert!(!g.remote_list.as_ref().unwrap().records[0].synced);
+        match &g.modal {
+            Some(Modal::RemoteWorkspaceList {
+                notice: Some(n), ..
+            }) => assert!(n.contains(shown), "{n}"),
+            other => panic!("expected the list with the error, got {other:?}"),
+        }
+    }
+}
+
+/// Leaving the wait doesn't lose that sync came on.
+#[tokio::test]
+async fn esc_while_sync_turns_on_keeps_the_result() {
+    use crossterm::event::KeyCode;
+    let dir = tempfile::tempdir().unwrap();
+    let (app, _env, _tmp) = app_on_shareable_list(dir.path(), "sleep 0.3\n");
+    key(&app, KeyCode::Char('Y')).await;
+    key(&app, KeyCode::Char('y')).await;
+    key(&app, KeyCode::Esc).await;
+    assert!(matches!(
+        app.lock().await.modal,
+        Some(Modal::RemoteWorkspaceList { .. })
+    ));
+    key(&app, KeyCode::Esc).await;
+    // The list is gone, but the dashboard still asks for the new workspace.
+    let again = app.lock().await.synced.ask_again.clone();
+    tokio::time::timeout(std::time::Duration::from_secs(10), again.notified())
+        .await
+        .expect("the hosts are asked again");
+    assert!(app.lock().await.modal.is_none());
 }
 
 #[tokio::test]
@@ -1457,6 +1572,7 @@ async fn remote_tag_editor(tags: &[&str]) -> (Arc<Mutex<App>>, tempfile::TempDir
             pr_number: None,
             tags: tags.iter().map(|t| t.to_string()).collect(),
             hidden: None,
+            synced: false,
         }],
     });
     crate::app::attach_remote(

@@ -368,8 +368,36 @@ pub async fn sync_host(
     if out.status.success() {
         return Ok(out.stdout);
     }
+    Err(sync_failure(host, &out))
+}
+
+/// Run `wsx workspace sync on <repo> <workspace>` on `host`: it does what
+/// turning sync on there does, first sync included.
+pub async fn sync_on_remote(host: &SharedHost, repo: &str, workspace: &str) -> Result<()> {
+    let args = format!(
+        "workspace sync on {} {}",
+        remote_arg(repo)?,
+        remote_arg(workspace)?
+    );
+    let out = run_remote_wsx_output(&host.dest, &args, None, SYNC_TIMEOUT)
+        .await
+        .map_err(|e| sync_error(host, &e.reason()))?;
+    if out.status.success() {
+        return Ok(());
+    }
+    Err(sync_failure(host, &out))
+}
+
+/// Why a sync command that exited non-zero on `host` failed.
+fn sync_failure(host: &SharedHost, out: &std::process::Output) -> crate::error::Error {
     let stderr = String::from_utf8_lossy(&out.stderr);
-    Err(if stderr.contains("unknown command: sync-host") {
+    if [
+        "unknown command: sync-host",
+        "unknown workspace command: sync",
+    ]
+    .iter()
+    .any(|e| stderr.contains(e))
+    {
         crate::error::Error::UserInput(format!(
             "the wsx on {} is too old to sync workspaces; upgrade it there",
             host.name
@@ -381,7 +409,7 @@ pub async fn sync_host(
         let why = stderr.trim();
         let why = why.strip_prefix("error: ").unwrap_or(why);
         sync_error(host, why.strip_prefix("invalid input: ").unwrap_or(why))
-    })
+    }
 }
 
 fn sync_error(host: &SharedHost, why: &str) -> crate::error::Error {

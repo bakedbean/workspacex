@@ -225,6 +225,7 @@ pub(super) fn mixed_liveness_remote_list() -> crate::app::RemoteList {
             pr_number: None,
             tags: vec![],
             hidden: None,
+            synced: false,
         }],
     }
 }
@@ -252,6 +253,7 @@ pub(super) fn all_dead_remote_list() -> crate::app::RemoteList {
             pr_number: None,
             tags: vec![],
             hidden: None,
+            synced: false,
         }],
     }
 }

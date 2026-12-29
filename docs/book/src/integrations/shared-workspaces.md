@@ -86,10 +86,12 @@ Workspaces that the host's [hide rules](../dashboard/tags-and-hiding.md#hiding-w
 | `Enter` | Attach to a live agent. On a `not shared` or `stopped` row, share and restart it on the host after a confirmation, then attach. On a group row, show or collapse its workspaces. |
 | `l` / `h` | Show a group's workspaces, or collapse the group. `h` also works from a row inside the group. |
 | `n` / `N` | Create a workspace on the host, normal or yolo. |
+| `Y` | Turn [sync](synced-workspaces.md) on for the workspace, on the host, after a confirmation. |
 | `r` | Refresh the list. |
 | `Esc` | Close. |
 
 - Sharing from the list restarts the agent, which cuts off what it was doing. Its conversation resumes.
+- A `⇄` left of the branch marks a synced workspace. After `Y` you stay on the list, and the workspace gets a row on your dashboard, where you can [pick it up](synced-workspaces.md#pick-a-workspace-up). The host doesn't need a running dashboard for this.
 - Expanded groups stay open across `r` and reopening the list, until wsx restarts.
 - The no-PR rule spares a workspace the host's dashboard sees in progress, one with a live agent session, and one created in the last 3 days. While no dashboard runs on the host, it hides nothing. If that dashboard crashed rather than quit, the list goes by what it last saw until a dashboard starts again.
 - `Ctrl-x d` detaches from a remote agent and returns to the dashboard. The agent keeps running on the host.

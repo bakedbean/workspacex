@@ -1238,6 +1238,39 @@ fn from_one_dashboard_to_another() {
     there.shows(&format!("on {name}"));
 }
 
+/// Turned on at its host from another machine's list of the host's
+/// workspaces. It shows on the dashboard there, and isn't picked up.
+#[test]
+fn turned_on_from_another_machine() {
+    let net = Net::new(&["a", "b"]);
+    net.create("a", "feat", &[]);
+    let here = net.dashboard("b");
+    here.press("H");
+    here.shows("m@a");
+    here.press("\r");
+    here.shows("not shared");
+    assert!(!here.text().contains('⇄'), "{}", here.text());
+    here.press("Y");
+    here.shows("Turn sync on for its a/feat on a?");
+    here.press("y");
+    here.shows("sync is on for its a/feat; pick it up from the dashboard");
+    here.press("\x1b");
+    here.shows("⇄ feat");
+
+    // As if it was done there.
+    let link = net.link("a", "feat");
+    assert!(link.active && link.host.is_none());
+    let row = &net.list("b")["workspaces"][0];
+    assert_eq!(row["host"], "a");
+    assert_eq!(row["active_here"], false);
+    assert!(net.store("b").all_workspaces().unwrap().is_empty());
+
+    here.press("H");
+    here.shows("m@a");
+    here.press("\r");
+    here.shows("not shared  ⇄ ");
+}
+
 #[test]
 fn a_dashboard_names_the_host_it_cannot_reach() {
     let net = Net::new(&["a", "b"]);

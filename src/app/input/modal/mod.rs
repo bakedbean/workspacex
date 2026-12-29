@@ -195,6 +195,18 @@ pub(in crate::app::input) async fn handle_key_modal(
         Modal::RemoteShareRunning { selected, .. } => {
             remote::remote_share_running(app, k, selected).await?
         }
+        Modal::RemoteSyncConfirm {
+            selected,
+            host_name,
+            repo,
+            workspace,
+        } => {
+            remote::remote_sync_confirm(app, shared, k, selected, host_name, repo, workspace)
+                .await?
+        }
+        Modal::RemoteSyncRunning { selected, .. } => {
+            remote::remote_sync_running(app, k, selected).await?
+        }
         Modal::RemoteReposLoading { selected, .. } => {
             remote::remote_repos_loading(app, k, selected).await?
         }

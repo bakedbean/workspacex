@@ -189,6 +189,11 @@ async fn in_flight_cards_keep_summon_keys_and_chords() {
             host_name: "h".into(),
             workspace: "w".into(),
         },
+        Modal::RemoteSyncRunning {
+            selected: 0,
+            host_name: "h".into(),
+            workspace: "w".into(),
+        },
         Modal::RemoteReposLoading {
             selected: 0,
             host_name: "h".into(),

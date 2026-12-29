@@ -232,6 +232,8 @@ pub(crate) struct RemoteRow<'a> {
     /// The workspace's tags (see `SharedWorkspaceRecord::tags`), drawn dim
     /// after the branch name when there's room.
     pub tags: &'a [String],
+    /// Whether it is synced (see `SharedWorkspaceRecord::synced`).
+    pub synced: bool,
     /// The hidden group the row is listed under, when it is in one.
     pub group: Option<crate::data::hide_rules::HideRule>,
 }
@@ -414,6 +416,7 @@ fn record_rows<'a>(
             lifecycle: rec.lifecycle,
             pr_number: rec.pr_number,
             tags: &rec.tags,
+            synced: rec.synced,
             group: group.cloned(),
         };
         // One row per workspace. The host lists agents primary first, so
@@ -475,6 +478,7 @@ mod remote_rows_tests {
                 pr_number: None,
                 tags: vec![],
                 hidden: None,
+                synced: false,
             }],
         };
         let rows = remote_rows(&list);
@@ -507,6 +511,7 @@ mod remote_rows_tests {
                 pr_number: None,
                 tags: vec![],
                 hidden: None,
+                synced: false,
             }],
         };
         assert!(remote_rows(&list).is_empty());
@@ -534,6 +539,7 @@ mod remote_rows_tests {
                 pr_number: None,
                 tags: vec![],
                 hidden: None,
+                synced: false,
             }],
         };
         assert!(remote_rows(&list).is_empty());
@@ -562,6 +568,7 @@ mod remote_rows_tests {
             pr_number: None,
             tags: vec![],
             hidden: None,
+            synced: false,
         }
     }
 
@@ -1032,6 +1039,56 @@ pub(crate) async fn reconcile_remote_share(
     }
 }
 
+/// Reconcile a spawned `commands::sync::on_remote` for `repo`/`workspace`,
+/// started from the row at `selected`. That sync is on is taken in even when
+/// the user has moved on; only the list, with what came of it, is left to the
+/// generation guard.
+pub(crate) async fn reconcile_remote_sync(
+    app: SharedApp,
+    my_gen: u64,
+    selected: usize,
+    dest: String,
+    (repo, workspace): (String, String),
+    result: Result<crate::commands::sync::RepoHere>,
+) {
+    use crate::commands::sync::RepoHere;
+    let mut g = app.lock().await;
+    if result.is_ok() {
+        if let Some(rec) = remote_record_mut(&mut g, &dest, &repo, &workspace) {
+            rec.synced = true;
+        }
+        // Its row on the dashboard comes from the hosts' listings.
+        g.synced.ask_again.notify_one();
+    }
+    if g.pending_remote_gen != Some(my_gen) {
+        return;
+    }
+    g.pending_remote_gen = None;
+    if g.remote_list.is_none() {
+        g.modal = None;
+        return;
+    }
+    let notice = match result {
+        Ok(RepoHere::Yes) => {
+            format!("sync is on for {repo}/{workspace}; pick it up from the dashboard")
+        }
+        Ok(RepoHere::Unknown) => format!(
+            "sync is on for {repo}/{workspace}; the dashboard shows it if its repo is \
+             registered here"
+        ),
+        Ok(RepoHere::No { origin }) => format!(
+            "sync is on for {repo}/{workspace}; to see it on the dashboard, add a clone of \
+             {origin} here (wsx repo add)"
+        ),
+        Err(e) => e.reason(),
+    };
+    g.modal = Some(crate::ui::modal::Modal::RemoteWorkspaceList {
+        selected,
+        // It may carry what the host said.
+        notice: Some(notice.replace(|c: char| c.is_control(), " ")),
+    });
+}
+
 /// Put `rec` — fresh from a share or create on the host — into the listing,
 /// replacing the stale record for the same workspace, and attach to its
 /// first live agent. Returns `None` once attached (or when no listing is
@@ -1245,6 +1302,7 @@ mod reconcile_remote_tests {
             pr_number: None,
             tags: vec![],
             hidden: None,
+            synced: false,
         };
         // Stale gen: ignored entirely.
         reconcile_remote_list(
@@ -1320,6 +1378,7 @@ mod reconcile_remote_tests {
             pr_number: None,
             tags: vec![],
             hidden: None,
+            synced: false,
         };
         reconcile_remote_list(
             shared.clone(),
@@ -1382,6 +1441,7 @@ mod record_poll_tests {
             pr_number: None,
             tags: vec![],
             hidden: None,
+            synced: false,
         }
     }
 

@@ -54,6 +54,10 @@ pub struct SharedWorkspaceRecord {
     /// `None` when the dashboard shows it, and from an older host.
     #[serde(default, skip_serializing_if = "Option::is_none")]
     pub hidden: Option<String>,
+    /// Whether the workspace is synced, wherever it is hosted or active.
+    /// False from an older host, which never sends the key.
+    #[serde(default)]
+    pub synced: bool,
 }
 
 /// What `wsx workspace create --start --json` prints: the new workspace's
@@ -117,6 +121,11 @@ pub fn shared_list_records_only(
     liveness: impl Fn(&str) -> bool,
 ) -> Result<Vec<SharedWorkspaceRecord>> {
     let mut out = Vec::new();
+    let synced: std::collections::HashSet<_> = store
+        .workspace_syncs()?
+        .into_iter()
+        .map(|s| s.workspace_id)
+        .collect();
     for r in crate::data::repo::list(store)? {
         if only.is_some_and(|(repo, _)| repo != r.name) {
             continue;
@@ -160,6 +169,7 @@ pub fn shared_list_records_only(
                 tags: w.tags.iter().map(|t| t.to_string()).collect(),
                 // Needs the PR status; see `apply_hide_rules`.
                 hidden: None,
+                synced: synced.contains(&w.id),
             });
         }
     }
@@ -756,6 +766,7 @@ mod tests {
                 pr_number: None,
                 tags: vec![],
                 hidden: None,
+                synced: false,
             },
             setup_exit_code: None,
             setup_log: None,
@@ -856,6 +867,7 @@ mod tests {
             pr_number: None,
             tags: vec![],
             hidden: None,
+            synced: false,
         }];
         enrich_with_pr_status(&mut records).await;
         assert_eq!(records[0].lifecycle, None);
@@ -979,6 +991,7 @@ mod tests {
             pr_number: None,
             tags: vec![],
             hidden: None,
+            synced: false,
         };
         let json = serde_json::to_string(&rec).unwrap();
         assert!(!json.contains("hidden"), "{json}");

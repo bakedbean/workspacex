@@ -107,6 +107,13 @@ Expected:
 - `state trip` prints a commit, `MM notes.txt`, `D  gone.txt`,
   `?? new.txt` and a hash. Keep this output.
 
+Also turn it on from the other machine: create a second workspace on Linux,
+then on the Mac press `H`, open `linux`, and press `Y` and `y` on it.
+
+Expected: the list says that sync is on and marks the row with `⇄`. After
+`Esc`, the workspace has a `⇄` row on the Mac's dashboard, and Linux's
+dashboard shows it as `synced`. Nothing was picked up.
+
 ### Test 2: a Linux conversation resumed on macOS
 
 At the Mac, in its own terminal:

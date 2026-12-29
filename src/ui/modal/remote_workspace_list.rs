@@ -6,6 +6,7 @@
 
 use super::*;
 use crate::app::{RemoteExpanded, RemoteItem, RemoteList, remote_items, remote_rows};
+use crate::ui::dashboard::synced::SYNC_ICON;
 use crate::ui::text::{display_width, fit_tags, truncate, truncate_pad};
 
 /// Render the floating remote-workspace-list modal, laid out like the host's
@@ -112,7 +113,7 @@ pub fn render_remote_workspace_list(
 
         // Desired column widths derive from content (capped) so rows line up,
         // then shrink to fit the panel. Layout per row:
-        // indent(1) + agent + gap(2) + branch + gap(2) + ws [+ gap(2) + tags].
+        // indent(1) + agent + gap(2) [+ sync(2)] + branch + gap(2) + ws [+ gap(2) + tags].
         let agent_desired = rows
             .iter()
             .map(|r| display_width(&agent_cell(r)))
@@ -140,7 +141,10 @@ pub fn render_remote_workspace_list(
             .max()
             .unwrap_or(0)
             .min(24);
-        let budget = (body_area.width as usize).saturating_sub(1 + 2 + 2);
+        // `⇄` left of the branch, as on the dashboard; no room is kept for it
+        // when nothing is synced.
+        let sync_w = if rows.iter().any(|r| r.synced) { 2 } else { 0 };
+        let budget = (body_area.width as usize).saturating_sub(1 + 2 + 2 + sync_w);
         let desired = [agent_desired, branch_desired, ws_desired, tags_desired];
         // The tags column brings its own gap; once squeezed too narrow to show
         // any row's tags it gives that room back, so the other columns lay out
@@ -212,6 +216,10 @@ pub fn render_remote_workspace_list(
                             format!(" {}  ", truncate_pad(&agent_cell(row), agent_w)),
                             rest_style,
                         ),
+                        Span::styled(
+                            truncate_pad(if row.synced { SYNC_ICON } else { "" }, sync_w),
+                            theme.header_style(),
+                        ),
                         Span::styled(prefix, prefix_style),
                         Span::styled(name, name_style),
                         Span::styled(
@@ -276,6 +284,9 @@ pub fn render_remote_workspace_list(
             }
             if list.can_share {
                 hints.push(("n", "new"));
+            }
+            if items.iter().any(|i| i.row().is_some_and(|r| !r.synced)) {
+                hints.push(("Y", "sync"));
             }
             hints.extend([("r", "refresh"), ("esc", "close")]);
             crate::ui::drawer::hint_line(&hints, theme)
@@ -358,6 +369,7 @@ mod tests {
                 pr_number: None,
                 tags: vec![],
                 hidden: None,
+                synced: false,
             }],
         }
     }
@@ -409,6 +421,7 @@ mod tests {
             pr_number: None,
             tags: vec![],
             hidden: None,
+            synced: false,
         };
         list.records.push(dormant("direct", false));
         list.records.push(dormant("idle", true));
@@ -456,6 +469,7 @@ mod tests {
                 pr_number: None,
                 tags: vec![],
                 hidden: None,
+                synced: false,
             }],
         };
         let mut term = Terminal::new(TestBackend::new(80, 20)).unwrap();
@@ -535,6 +549,7 @@ mod tests {
                 pr_number: None,
                 tags: vec![],
                 hidden: None,
+                synced: false,
             }],
         };
         let text = render_to_string(&list, 0, None);
@@ -638,6 +653,7 @@ mod tests {
                 pr_number: Some(42),
                 tags: vec![],
                 hidden: None,
+                synced: false,
             }],
         };
         // Selected, so the row also carries the selection background: it must
@@ -699,6 +715,7 @@ mod tests {
             pr_number: num,
             tags: vec![],
             hidden: None,
+            synced: false,
         };
         RemoteList {
             host_name: "mini".into(),
@@ -744,6 +761,7 @@ mod tests {
                 pr_number: None,
                 tags: vec![],
                 hidden: None,
+                synced: false,
             }],
         };
         let text = render_to_string(&list, usize::MAX, None);
@@ -1088,6 +1106,7 @@ mod tests {
                 pr_number: None,
                 tags: vec![],
                 hidden: None,
+                synced: false,
             }],
         };
         let theme = Theme::wsx();

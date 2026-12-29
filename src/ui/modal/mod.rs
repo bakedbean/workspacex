@@ -279,6 +279,22 @@ pub enum Modal {
         host_name: String,
         workspace: String,
     },
+    /// `Y` on a row of `RemoteWorkspaceList`: confirm turning sync on for
+    /// `repo/workspace` on `host_name`. `selected` is the list row to return
+    /// to.
+    RemoteSyncConfirm {
+        selected: usize,
+        host_name: String,
+        repo: String,
+        workspace: String,
+    },
+    /// Shown while the host turns sync on. Esc returns to the list like
+    /// `RemoteShareRunning`.
+    RemoteSyncRunning {
+        selected: usize,
+        host_name: String,
+        workspace: String,
+    },
     /// `n`/`N` in `RemoteWorkspaceList`: fetching the host's repos for the
     /// new-workspace form. Esc returns to the list like `RemoteShareRunning`.
     /// `yolo` and `repo` seed the form once the repos arrive.
@@ -723,6 +739,30 @@ pub fn render(f: &mut Frame, area: Rect, modal: &Modal, tick: u32, theme: &Theme
             .into(),
             &[("esc", "back to the list")],
         ),
+        Modal::RemoteSyncConfirm {
+            host_name,
+            repo,
+            workspace,
+            ..
+        } => (
+            "sync remote workspace",
+            format!(
+                "Turn sync on for {repo}/{workspace} on {host_name}?\n\n\
+                 {host_name} will host it, and its agents keep running there.\n\
+                 It then shows on this dashboard, to pick up when you want it here."
+            )
+            .into(),
+            &[("y", "turn sync on"), ("n", "back")],
+        ),
+        Modal::RemoteSyncRunning {
+            host_name,
+            workspace,
+            ..
+        } => (
+            "sync remote workspace",
+            format!("{spinner} turning sync on for {workspace} on {host_name}…").into(),
+            &[("esc", "back to the list")],
+        ),
         Modal::RemoteReposLoading { host_name, .. } => (
             "new remote workspace",
             format!("{spinner} fetching repos from {host_name}…").into(),
@@ -1004,6 +1044,14 @@ mod tests {
                     workspace: "ws".into(),
                 },
                 "sharing ws on beta",
+            ),
+            (
+                Modal::RemoteSyncRunning {
+                    selected: 0,
+                    host_name: "beta".into(),
+                    workspace: "ws".into(),
+                },
+                "turning sync on for ws on beta",
             ),
             (
                 Modal::RemoteReposLoading {

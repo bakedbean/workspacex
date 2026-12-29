@@ -106,6 +106,9 @@ pub(super) async fn remote_workspace_list(
                 }
             }
         }
+        // Turns sync on at the host, as `Y` on its dashboard would. Nothing is
+        // picked up here.
+        KeyCode::Char('Y') => app.modal = Some(offer_remote_sync(app, selected, notice)),
         // `N` opens the form in yolo mode, as on the dashboard.
         KeyCode::Char(c @ ('n' | 'N')) => {
             let Some(list) = &app.remote_list else {
@@ -186,6 +189,108 @@ pub(super) async fn remote_workspace_list(
         }
     }
 
+    Ok(())
+}
+
+/// What `Y` on the entry at `selected` opens: the question whether to turn
+/// sync on for it, or the list with why not.
+fn offer_remote_sync(app: &App, selected: usize, notice: Option<String>) -> Modal {
+    let back = |notice| Modal::RemoteWorkspaceList { selected, notice };
+    let Some(list) = &app.remote_list else {
+        return back(notice);
+    };
+    let entries = crate::app::remote_entries(list, &app.remote_expanded);
+    let Some(row) = entries.get(selected).and_then(|e| e.row()) else {
+        return back(notice);
+    };
+    if row.synced {
+        return back(Some(format!(
+            "{}/{} is synced already",
+            row.repo, row.workspace
+        )));
+    }
+    Modal::RemoteSyncConfirm {
+        selected,
+        host_name: list.host_name.clone(),
+        repo: row.repo.to_string(),
+        workspace: row.workspace.to_string(),
+    }
+}
+
+/// `y`/Enter turns sync on at the host in the background and swaps to
+/// `RemoteSyncRunning`; `n`/Esc goes back to the list.
+pub(super) async fn remote_sync_confirm(
+    app: &mut App,
+    shared: &SharedApp,
+    k: crossterm::event::KeyEvent,
+    selected: usize,
+    host_name: String,
+    repo: String,
+    workspace: String,
+) -> Result<()> {
+    match k.code {
+        KeyCode::Char('y') | KeyCode::Enter => {
+            let Some(dest) = app.remote_list.as_ref().map(|l| l.dest.clone()) else {
+                app.modal = None;
+                return Ok(());
+            };
+            let sync_gen = app.alloc_remote_gen();
+            app.modal = Some(Modal::RemoteSyncRunning {
+                selected,
+                host_name: host_name.clone(),
+                workspace: format!("{repo}/{workspace}"),
+            });
+            let here: Vec<_> = app.repos.iter().map(|r| r.path.clone()).collect();
+            let host = crate::commands::shared_hosts::SharedHost {
+                name: host_name,
+                dest,
+            };
+            let shared_clone = shared.clone();
+            tokio::spawn(async move {
+                let result =
+                    crate::commands::sync::on_remote(&host, &repo, &workspace, &here).await;
+                crate::app::reconcile_remote_sync(
+                    shared_clone,
+                    sync_gen,
+                    selected,
+                    host.dest,
+                    (repo, workspace),
+                    result,
+                )
+                .await;
+            });
+        }
+        KeyCode::Char('n') | KeyCode::Esc => {
+            app.modal = Some(Modal::RemoteWorkspaceList {
+                selected,
+                notice: None,
+            });
+        }
+        _ => {
+            app.modal = Some(Modal::RemoteSyncConfirm {
+                selected,
+                host_name,
+                repo,
+                workspace,
+            });
+        }
+    }
+    Ok(())
+}
+
+/// Esc while the host turns sync on: back to the list. The host carries on.
+pub(super) async fn remote_sync_running(
+    app: &mut App,
+    k: crossterm::event::KeyEvent,
+    selected: usize,
+) -> Result<()> {
+    if k.code == KeyCode::Esc {
+        app.pending_remote_gen = None;
+        app.modal = Some(Modal::RemoteWorkspaceList {
+            selected,
+            notice: Some("the first sync carries on on the host; [r] refreshes".to_string()),
+        });
+    }
     Ok(())
 }
 

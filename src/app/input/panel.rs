@@ -307,6 +307,7 @@ fn in_flight(modal: &Modal) -> bool {
         modal,
         Modal::RemoteListLoading { .. }
             | Modal::RemoteShareRunning { .. }
+            | Modal::RemoteSyncRunning { .. }
             | Modal::RemoteReposLoading { .. }
             | Modal::RemoteCreateRunning(_)
     )

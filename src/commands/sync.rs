@@ -85,37 +85,49 @@ pub async fn on(store: &Store, dirs: &Dirs, ws: &Workspace) -> Result<String> {
     ))
 }
 
-/// Turn sync on for a workspace of `host`'s, there. Returns the origin of its
-/// repo if none of the repos at `here` has it: then this machine has no place
-/// for the workspace, and its dashboard doesn't list it.
+/// Whether this machine has the repo of a workspace that `on_remote` turned
+/// sync on for. Its dashboard only lists workspaces of repos it has.
+#[derive(Debug, Clone, PartialEq, Eq)]
+pub enum RepoHere {
+    Yes,
+    /// None of its repos has this origin.
+    No {
+        origin: String,
+    },
+    /// The host didn't say, or has another synced workspace of that name.
+    Unknown,
+}
+
+/// Turn sync on for a workspace of `host`'s, there. `here` are the paths of
+/// this machine's repos.
 pub async fn on_remote(
     host: &SharedHost,
     repo: &str,
     workspace: &str,
     here: &[std::path::PathBuf],
-) -> Result<Option<String>> {
+) -> Result<RepoHere> {
     shared_hosts::sync_on_remote(host, repo, workspace).await?;
     // It is on, whatever comes of the rest.
     let Ok(out) = shared_hosts::sync_host(host, &Verb::Info, None).await else {
-        return Ok(None);
+        return Ok(RepoHere::Unknown);
     };
-    let Ok(info) = serde_json::from_slice::<Info>(&out) else {
-        return Ok(None);
+    let Ok(mut info) = serde_json::from_slice::<Info>(&out) else {
+        return Ok(RepoHere::Unknown);
     };
-    let mut known = std::collections::HashSet::new();
+    // The host doesn't name the repo by the name it was listed under.
+    info.workspaces
+        .retain(|w| w.slug == workspace && w.archived_at.is_none());
+    let Ok([hosted]) = <[Hosted; 1]>::try_from(info.workspaces) else {
+        return Ok(RepoHere::Unknown);
+    };
     for path in here {
-        known.extend(origin::of(path).await);
+        if origin::of(path).await.as_ref() == Some(&hosted.origin) {
+            return Ok(RepoHere::Yes);
+        }
     }
-    // Workspaces of two repos can share a name, and which is meant isn't
-    // known: only say so when it is true of each.
-    let mut origins = info
-        .workspaces
-        .into_iter()
-        .filter(|w| w.slug == workspace && w.archived_at.is_none())
-        .map(|w| w.origin)
-        .peekable();
-    let first = origins.peek().cloned();
-    Ok(first.filter(|_| origins.all(|o| !known.contains(&o))))
+    Ok(RepoHere::No {
+        origin: hosted.origin,
+    })
 }
 
 /// Whether `host` has the workspace. An error when it can't be asked.

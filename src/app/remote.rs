@@ -1049,8 +1049,9 @@ pub(crate) async fn reconcile_remote_sync(
     selected: usize,
     dest: String,
     (repo, workspace): (String, String),
-    result: Result<Option<String>>,
+    result: Result<crate::commands::sync::RepoHere>,
 ) {
+    use crate::commands::sync::RepoHere;
     let mut g = app.lock().await;
     if result.is_ok() {
         if let Some(rec) = remote_record_mut(&mut g, &dest, &repo, &workspace) {
@@ -1068,8 +1069,14 @@ pub(crate) async fn reconcile_remote_sync(
         return;
     }
     let notice = match result {
-        Ok(None) => format!("sync is on for {repo}/{workspace}; pick it up from the dashboard"),
-        Ok(Some(origin)) => format!(
+        Ok(RepoHere::Yes) => {
+            format!("sync is on for {repo}/{workspace}; pick it up from the dashboard")
+        }
+        Ok(RepoHere::Unknown) => format!(
+            "sync is on for {repo}/{workspace}; the dashboard shows it if its repo is \
+             registered here"
+        ),
+        Ok(RepoHere::No { origin }) => format!(
             "sync is on for {repo}/{workspace}; to see it on the dashboard, add a clone of \
              {origin} here (wsx repo add)"
         ),

@@ -1031,6 +1031,36 @@ async fn sync_is_turned_on_at_the_host_from_the_list() {
     }
 }
 
+/// The host may have a synced workspace of the same name in another repo.
+/// Which origin is the right one isn't known then, so none is named.
+#[tokio::test]
+async fn a_name_synced_twice_on_the_host_names_no_repo() {
+    use crossterm::event::KeyCode;
+    let dir = tempfile::tempdir().unwrap();
+    let ws =
+        |id: &str| format!(r#"{{"uuid":"{id}","origin":"example.com/{id}","slug":"w","epoch":1}}"#);
+    let (app, _env, _tmp) = app_on_shareable_list(
+        dir.path(),
+        &format!(
+            r#"echo '{{"machine":{{"id":"i","name":"mini"}},"workspaces":[{},{}]}}'"#,
+            ws("alpha"),
+            ws("beta")
+        ),
+    );
+    key(&app, KeyCode::Char('Y')).await;
+    key(&app, KeyCode::Char('y')).await;
+    wait_until(&app, "sync to be on", |g| g.pending_remote_gen.is_none()).await;
+    match &app.lock().await.modal {
+        Some(Modal::RemoteWorkspaceList {
+            notice: Some(n), ..
+        }) => {
+            assert!(n.contains("if its repo is registered here"), "{n}");
+            assert!(!n.contains("example.com"), "{n}");
+        }
+        other => panic!("expected the list, got {other:?}"),
+    }
+}
+
 #[tokio::test]
 async fn sync_that_the_host_refuses_leaves_the_workspace_unsynced() {
     use crossterm::event::KeyCode;

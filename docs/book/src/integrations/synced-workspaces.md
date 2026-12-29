@@ -25,6 +25,8 @@ wsx workspace create <repo> --sync
 wsx workspace sync off <repo> <slug>
 ```
 
+To turn it on for a workspace on another machine, press `H`, open that machine and press `Y` on the workspace. That machine becomes the host, the same as if you had turned sync on there. The workspace shows on your dashboard, but isn't picked up until you do so.
+
 Turning sync on doesn't restart the agents. Turn it off on the host, while the workspace is active there. The workspace carries on as an ordinary one, and copies on other machines become stale.
 
 While a dashboard runs on the active machine, it syncs when an agent's turn ends, every 30 seconds if something changed, and when you quit.

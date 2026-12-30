@@ -107,6 +107,7 @@ impl App {
             dashboard_unfocus_rect: None,
             procs_link_rect: None,
             pr_last_poll_ms: std::collections::HashMap::new(),
+            pr_last_lookup: std::collections::HashMap::new(),
             pr_no_pr_streak: std::collections::HashMap::new(),
             pr_no_pr_refs: std::collections::HashMap::new(),
             dormant_tail_live: std::collections::HashSet::new(),
@@ -811,6 +812,10 @@ pub struct App {
     pub procs_link_rect: Option<(crate::data::store::WorkspaceId, ratatui::layout::Rect)>,
     /// Last epoch-ms we attempted a PR fetch per workspace (throttle key).
     pub pr_last_poll_ms: std::collections::HashMap<crate::data::store::WorkspaceId, i64>,
+    /// How each workspace's PR was looked up on that attempt; a workspace
+    /// whose lookup has changed since is fetched again at once.
+    pub pr_last_lookup:
+        std::collections::HashMap<crate::data::store::WorkspaceId, crate::git::forge::PrLookup>,
     /// Consecutive polls that found no PR for the branch; stretches its PR
     /// poll interval. Absent = the last poll found a PR, or none ran yet.
     pub pr_no_pr_streak: std::collections::HashMap<crate::data::store::WorkspaceId, u32>,

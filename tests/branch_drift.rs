@@ -202,8 +202,8 @@ async fn drift_does_not_repoll_pr_for_the_superseded_branch() {
     ));
     let poll = tokio::spawn(wsx::app::branch_drift_poll_with(
         app.clone(),
-        |_path: std::path::PathBuf, branch: String| async move {
-            Ok(match branch.as_str() {
+        |_path: std::path::PathBuf, lookup: wsx::git::forge::PrLookup| async move {
+            Ok(match lookup.branch.as_str() {
                 "wsx/placeholder" => Some(PrStatus {
                     lifecycle: BranchLifecycle::PrOpen,
                     number: Some(111),

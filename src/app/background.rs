@@ -1498,7 +1498,7 @@ where
                     };
                     // Read before the fetch, so a push racing it moves the
                     // refs past this baseline rather than into it.
-                    let refs = if maybe_no_pr {
+                    let refs = if maybe_no_pr || t.lookup.review {
                         pr_refs(&t.path, &t.lookup).await
                     } else {
                         None
@@ -1509,7 +1509,8 @@ where
                     if let Ok(Some(status)) = fetch_pr(t.path.clone(), t.lookup.clone()).await {
                         // Before the commit, so a push just ahead of this
                         // fetch resets the streak instead of extending it.
-                        if status.lifecycle == crate::git::forge::BranchLifecycle::NoPr
+                        if (status.lifecycle == crate::git::forge::BranchLifecycle::NoPr
+                            || t.lookup.review)
                             && let Some(refs) = refs
                         {
                             record_no_pr_refs(
@@ -1521,6 +1522,9 @@ where
                             );
                         }
                         commit_pr_status(&app, t.id, &t.lookup, status, started_ms).await;
+                    } else if t.lookup.review {
+                        // Not answered yet, so a dormant row must stay due.
+                        app.lock().await.pr_last_lookup.remove(&t.id);
                     }
                 }
             })
@@ -1547,9 +1551,11 @@ fn lookup_changed(g: &crate::app::App, id: WorkspaceId, lookup: &PrLookup) -> bo
     g.pr_last_lookup.get(&id).is_some_and(|last| last != lookup)
 }
 
-/// What has to move before a no-PR result is worth re-asking early: the
+/// What has to move before a known result is worth re-asking early: the
 /// branch's remote-tracking refs and, for a review workspace, the checked-out
-/// commit, since checking a PR out pushes nothing.
+/// commit, since checking a PR out pushes nothing. An ordinary workspace is
+/// only re-asked early about having no PR; a review one about any result, as
+/// the next checkout can be of another PR.
 async fn pr_refs(path: &std::path::Path, lookup: &PrLookup) -> Option<String> {
     let mut refs = crate::git::remote_branch_refs(path, &lookup.branch).await?;
     if lookup.review {
@@ -1559,7 +1565,8 @@ async fn pr_refs(path: &std::path::Path, lookup: &PrLookup) -> Option<String> {
 }
 
 /// Baseline for [`record_ref_probe`]: `id`'s remote-tracking refs as read
-/// just before a fetch that found no PR. Refs that moved since the previous
+/// just before a fetch that found no PR, or any fetch for a review workspace
+/// (see [`pr_refs`]). Refs that moved since the previous
 /// baseline drop the streak, so this miss counts as the first.
 fn record_no_pr_refs(
     g: &mut crate::app::App,
@@ -1583,7 +1590,10 @@ fn record_no_pr_refs(
 }
 
 /// The workspaces due a PR fetch, selected one first. A dormant workspace
-/// keeps its known PR state; one with none yet is fetched once.
+/// keeps its known PR state; one with none yet is fetched once. A dormant
+/// review workspace is also fetched once per run: its state was read back
+/// from `scm_cache`, which doesn't say what lookup it answers, and the tag or
+/// name may have changed while no dashboard was running.
 fn pr_targets(g: &crate::app::App, now_ms: i64) -> Vec<PollTarget> {
     let selected = g.selected_target();
     let mut due: Vec<PollTarget> = poll_targets(g)
@@ -1591,7 +1601,9 @@ fn pr_targets(g: &crate::app::App, now_ms: i64) -> Vec<PollTarget> {
         .filter(|t| {
             lookup_changed(g, t.id, &t.lookup)
                 || (pr_poll_due(g, t.id, t.focused, now_ms)
-                    && !(t.dormant && g.pr_lifecycle.contains_key(&t.id)))
+                    && !(t.dormant
+                        && g.pr_lifecycle.contains_key(&t.id)
+                        && (!t.lookup.review || g.pr_last_lookup.contains_key(&t.id))))
         })
         .collect();
     due.sort_by_key(|t| selected != Some(crate::app::SelectionTarget::Workspace(t.id)));
@@ -1666,13 +1678,20 @@ fn pr_poll_due(g: &crate::app::App, id: WorkspaceId, focused: bool, now_ms: i64)
 
 /// The backed-off no-PR workspaces whose remote-tracking refs are due a
 /// local re-read: unfocused, not yet due a fetch, and unprobed for a base
-/// interval. See [`record_ref_probe`].
+/// interval. Dormant review workspaces too, whatever PR they have, since
+/// nothing else would notice another PR being checked out there.
+/// See [`record_ref_probe`].
 fn ref_probe_targets(g: &crate::app::App, now_ms: i64) -> Vec<PollTarget> {
     poll_targets(g)
         .into_iter()
-        .filter(|t| !t.dormant && !t.focused)
-        .filter(|t| g.pr_no_pr_streak.contains_key(&t.id))
-        .filter(|t| !pr_poll_due(g, t.id, false, now_ms))
+        .filter(|t| {
+            if t.dormant {
+                return t.lookup.review;
+            }
+            !t.focused
+                && g.pr_no_pr_streak.contains_key(&t.id)
+                && !pr_poll_due(g, t.id, false, now_ms)
+        })
         .filter(|t| {
             g.pr_no_pr_refs
                 .get(&t.id)
@@ -1683,7 +1702,8 @@ fn ref_probe_targets(g: &crate::app::App, now_ms: i64) -> Vec<PollTarget> {
 
 /// Record a re-read of `id`'s remote-tracking refs. Refs that moved since
 /// the last no-PR fetch mean a push, so the backoff is dropped and the
-/// workspace is due a fetch at the base interval.
+/// workspace is due a fetch at the base interval. A review workspace may now
+/// have another PR checked out, so what's known is dropped with it.
 fn record_ref_probe(
     g: &mut crate::app::App,
     id: WorkspaceId,
@@ -1699,6 +1719,10 @@ fn record_ref_probe(
     };
     probe.probed_ms = now_ms;
     if refs.is_some_and(|r| r != probe.refs) {
+        if lookup.review {
+            forget_pr_state(g, id);
+            return;
+        }
         g.pr_no_pr_refs.remove(&id);
         g.pr_no_pr_streak.remove(&id);
     }
@@ -1753,7 +1777,9 @@ async fn commit_pr_status(
         *g.pr_no_pr_streak.entry(id).or_insert(0) += 1;
     } else {
         g.pr_no_pr_streak.remove(&id);
-        g.pr_no_pr_refs.remove(&id);
+        if !fetched.review {
+            g.pr_no_pr_refs.remove(&id);
+        }
     }
     match status.number {
         Some(n) => {
@@ -1901,6 +1927,61 @@ mod pr_commit_tests {
         assert!(!app.lock().await.pr_number.contains_key(&ws));
         commit_pr_status(&app, ws, &lookup, open_pr(12), 0).await;
         assert_eq!(app.lock().await.pr_number.get(&ws), Some(&12));
+    }
+
+    /// A `review` workspace merged into dormancy, with the cursor elsewhere,
+    /// as a fresh start reads it back from `scm_cache`.
+    fn seeded_merged_review(name: &str) -> (crate::app::App, WorkspaceId) {
+        let dir = std::path::PathBuf::from("/tmp/wsx-test");
+        let store = crate::data::store::Store::open_in_memory().unwrap();
+        let mut app = crate::app::App::new(store, dir).unwrap();
+        let ws = app.test_workspace(name);
+        app.store.add_workspace_tag(ws, "review").unwrap();
+        let merged = PrStatus {
+            lifecycle: BranchLifecycle::PrMerged,
+            ..open_pr(3)
+        };
+        app.store.upsert_scm_pr(ws, &merged, 1).unwrap();
+        app.refresh().unwrap();
+        // Seeding skips a workspace whose worktree is gone.
+        app.workspaces[0].1.worktree_path = std::env::temp_dir();
+        app.seed_from_scm_cache();
+        assert_eq!(app.pr_number.get(&ws), Some(&3));
+        (app, ws)
+    }
+
+    #[tokio::test]
+    async fn a_merged_review_row_from_the_cache_is_fetched_once_per_run() {
+        let (mut app, ws) = seeded_merged_review("pr-12");
+        let lookup = pr_targets(&app, 0)
+            .pop()
+            .expect("due despite dormancy")
+            .lookup;
+        let at = claim_pr_poll(&mut app, ws, &lookup, false).unwrap();
+        assert!(pr_targets(&app, at + PR_POLL_INTERVAL_MS).is_empty());
+    }
+
+    #[tokio::test]
+    async fn checking_out_another_pr_wakes_a_merged_review_workspace() {
+        let (mut app, ws) = seeded_merged_review("looking");
+        let lookup = current_lookup(&app, ws).unwrap();
+        let at = claim_pr_poll(&mut app, ws, &lookup, false).unwrap();
+        record_no_pr_refs(&mut app, ws, &lookup, "aaa".into(), at);
+        let app = Arc::new(Mutex::new(app));
+        let merged = PrStatus {
+            lifecycle: BranchLifecycle::PrMerged,
+            ..open_pr(10)
+        };
+        commit_pr_status(&app, ws, &lookup, merged, at).await;
+
+        let mut g = app.lock().await;
+        let at = at + PR_POLL_INTERVAL_MS;
+        assert_eq!(ref_probe_targets(&g, at).len(), 1);
+        record_ref_probe(&mut g, ws, &lookup, Some("aaa".into()), at);
+        assert!(pr_targets(&g, at).is_empty(), "same commit stays dormant");
+        record_ref_probe(&mut g, ws, &lookup, Some("bbb".into()), at);
+        assert!(!g.pr_number.contains_key(&ws));
+        assert_eq!(pr_targets(&g, at).len(), 1);
     }
 }
 

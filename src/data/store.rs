@@ -349,6 +349,15 @@ impl Store {
             "INSERT OR IGNORE INTO workspace_tags (workspace_id, tag) VALUES (?1, ?2)",
             rusqlite::params![id.0, tag],
         )?;
+        self.forget_pr_if_review_changed(id, tag)
+    }
+
+    /// The `review` tag decides which PR a workspace is about, so after a
+    /// change to it the cached PR may be the wrong one.
+    fn forget_pr_if_review_changed(&self, id: WorkspaceId, tag: &str) -> Result<()> {
+        if tag == crate::data::tags::REVIEW_TAG && self.conn.changes() > 0 {
+            self.clear_scm_pr(id)?;
+        }
         Ok(())
     }
 
@@ -357,7 +366,7 @@ impl Store {
             "DELETE FROM workspace_tags WHERE workspace_id = ?1 AND tag = ?2",
             rusqlite::params![id.0, tag],
         )?;
-        Ok(())
+        self.forget_pr_if_review_changed(id, tag)
     }
 
     /// Every tag in use, sorted, with how many workspaces carry it.
@@ -2333,6 +2342,46 @@ mod tests {
             tag_names(&store.all_workspaces().unwrap()[0]),
             ["parked", "spike"]
         );
+    }
+
+    #[test]
+    fn changing_the_review_tag_forgets_the_cached_pr() {
+        let store = Store::open_in_memory().unwrap();
+        let repo = store.add_repo(Path::new("/tmp/r"), "r", "x").unwrap();
+        let id = store
+            .insert_workspace(&NewWorkspace {
+                repo_id: repo,
+                name: "w",
+                branch: "x/w",
+                worktree_path: Path::new("/tmp/r/w"),
+                yolo: false,
+                agent: AgentKind::Claude,
+                shared: false,
+            })
+            .unwrap();
+        let cache = || {
+            let pr = crate::git::forge::PrStatus {
+                lifecycle: crate::git::forge::BranchLifecycle::PrMerged,
+                number: Some(3),
+                url: None,
+                review: None,
+                unresolved: None,
+                comments: None,
+            };
+            store.upsert_scm_pr(id, &pr, 1).unwrap();
+        };
+        let number = || store.all_scm_cache().unwrap()[&id].pr_number;
+
+        cache();
+        store.add_workspace_tag(id, "ui").unwrap();
+        assert_eq!(number(), Some(3), "other tags don't matter");
+        store.add_workspace_tag(id, "review").unwrap();
+        assert_eq!(number(), None);
+        cache();
+        store.add_workspace_tag(id, "review").unwrap();
+        assert_eq!(number(), Some(3), "already tagged");
+        store.remove_workspace_tag(id, "review").unwrap();
+        assert_eq!(number(), None);
     }
 
     #[test]

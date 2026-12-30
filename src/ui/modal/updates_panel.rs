@@ -2020,7 +2020,8 @@ mod ordering_tests {
             order(&repos, &ws, &maps),
             vec![WorkspaceId(3), WorkspaceId(2), WorkspaceId(1)]
         );
-        // Status: question outranks idle; equal idle rows keep input order.
+        // Status: thinking outranks idle, however recently each ran.
+        maps.statuses.insert(WorkspaceId(1), Status::Thinking);
         maps.sort_mode = Some(SortMode::Status);
         assert_eq!(
             order(&repos, &ws, &maps),

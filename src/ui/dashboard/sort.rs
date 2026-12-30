@@ -45,8 +45,8 @@ pub enum SortMode {
     /// agent changes state, and what you were reaching for moves.
     #[default]
     Recency,
-    /// Most urgent first by status priority. The pre-recency behaviour,
-    /// kept as the escape hatch for triage-by-position.
+    /// Most urgent first by status priority, newest first within a status.
+    /// The escape hatch for triage-by-position.
     Status,
 }
 
@@ -136,35 +136,31 @@ pub trait SortRow {
     fn sort_name(&self) -> &str;
 }
 
-/// Order a repo's workspaces for display.
+/// Order a repo's workspaces for display. Both modes order rows that tie on
+/// their leading key by recency, then name, so neither leaks input order.
 pub fn order_workspaces<T: SortRow>(items: &mut [T], mode: SortMode, pin_max_age_secs: u64) {
-    match mode {
-        SortMode::Status => {
-            items.sort_by_key(|w| std::cmp::Reverse(w.sort_status().priority()));
-        }
-        SortMode::Recency => {
-            // `false` sorts before `true`, so an un-pinned row ranks below a
-            // pinned one. Tier 0 ignores exact age so live rows hold still.
-            let key = |w: &T| {
-                let tier = recency_tier(w.sort_ago_secs());
-                let newest_first = if tier == 0 {
-                    None
-                } else {
-                    w.sort_last_active_ms()
-                };
-                (
-                    !is_pinned(w.sort_status(), w.sort_ago_secs(), pin_max_age_secs),
-                    tier,
-                    std::cmp::Reverse(newest_first),
-                )
-            };
-            items.sort_by(|a, b| {
-                key(a)
-                    .cmp(&key(b))
-                    .then_with(|| a.sort_name().cmp(b.sort_name()))
-            });
-        }
-    }
+    // Tier 0 ignores exact age so live rows hold still.
+    let recency = |w: &T| {
+        let tier = recency_tier(w.sort_ago_secs());
+        let newest_first = if tier == 0 {
+            None
+        } else {
+            w.sort_last_active_ms()
+        };
+        (tier, std::cmp::Reverse(newest_first))
+    };
+    // Lower sorts first: urgent statuses, or pinned rows.
+    let lead = |w: &T| match mode {
+        SortMode::Status => std::cmp::Reverse(w.sort_status().priority()),
+        SortMode::Recency => std::cmp::Reverse(
+            is_pinned(w.sort_status(), w.sort_ago_secs(), pin_max_age_secs).into(),
+        ),
+    };
+    items.sort_by(|a, b| {
+        (lead(a), recency(a))
+            .cmp(&(lead(b), recency(b)))
+            .then_with(|| a.sort_name().cmp(b.sort_name()))
+    });
 }
 
 /// Default fold state for a repo. `true` = folded by default.
@@ -255,6 +251,26 @@ mod tests {
             ordered(rows, SortMode::Status),
             vec!["stalled", "question", "thinking", "idle"]
         );
+    }
+
+    #[test]
+    fn status_mode_orders_equal_statuses_newest_first() {
+        let rows = vec![
+            with_status("a-oldest", Status::Idle, 40 * 24 * HOUR),
+            with_status("b-older", Status::Idle, 20 * HOUR),
+            with_status("c-newest", Status::Idle, 7 * HOUR),
+            with_status("question", Status::Question, 50 * 24 * HOUR),
+        ];
+        assert_eq!(
+            ordered(rows, SortMode::Status),
+            vec!["question", "c-newest", "b-older", "a-oldest"]
+        );
+    }
+
+    #[test]
+    fn status_mode_keeps_name_order_inside_the_active_tier() {
+        let rows = vec![row("zebra", 5), row("alpha", 100)];
+        assert_eq!(ordered(rows, SortMode::Status), vec!["alpha", "zebra"]);
     }
 
     #[test]

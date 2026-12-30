@@ -6,6 +6,7 @@ use crate::data::store::ReportedState;
 use crate::data::store::ReportedStatus;
 use crate::data::store::Store;
 use crate::error::Result;
+use crate::git::forge::PrLookup;
 use std::path::PathBuf;
 
 /// Skip `gh` for a workspace whose PR state was fetched more recently than
@@ -246,8 +247,8 @@ pub fn unix_now() -> i64 {
 /// Sequentially refresh PR state for every workspace outside the throttle
 /// window. Silent by contract: improves the cache or does nothing.
 pub async fn run_refresh_prs(store: &Store) -> Result<()> {
-    run_refresh_prs_with(store, |path, branch| async move {
-        crate::git::forge::fetch_pr_status(&path, &branch).await
+    run_refresh_prs_with(store, |path, lookup| async move {
+        crate::git::forge::fetch_workspace_pr(&path, &lookup).await
     })
     .await
 }
@@ -262,7 +263,7 @@ pub async fn run_refresh_prs(store: &Store) -> Result<()> {
 /// blip would drop the ✓ off a PR that is still approved.
 pub async fn run_refresh_prs_with<F, Fut>(store: &Store, fetch: F) -> Result<()>
 where
-    F: Fn(std::path::PathBuf, String) -> Fut,
+    F: Fn(std::path::PathBuf, PrLookup) -> Fut,
     Fut: std::future::Future<Output = Result<Option<crate::git::forge::PrStatus>>>,
 {
     let caches = store.all_scm_cache()?;
@@ -272,7 +273,7 @@ where
             if !is_stale(fetched, unix_now(), PR_REFRESH_THROTTLE_SECS) {
                 continue;
             }
-            if let Ok(Some(status)) = fetch(ws.worktree_path.clone(), ws.branch.clone()).await {
+            if let Ok(Some(status)) = fetch(ws.worktree_path.clone(), PrLookup::of(&ws)).await {
                 let _ = store.upsert_scm_pr(ws.id, &status, unix_now());
             }
             // Err / Ok(None): leave cached state alone (transient failure
@@ -347,7 +348,7 @@ mod tests {
 
     #[tokio::test]
     async fn a_failed_pr_fetch_leaves_the_cached_verdict_intact() {
-        // `fetch_pr_status` folds every failure it can survive — gh missing,
+        // `fetch_workspace_pr` folds every failure it can survive — gh missing,
         // not authenticated, no network, non-GitHub remote, unparseable
         // output — into `Ok(None)`, and a hard error into `Err`. Neither may
         // reach the store: blanking a good verdict on a network blip would

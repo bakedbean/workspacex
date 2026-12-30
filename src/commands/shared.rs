@@ -310,7 +310,7 @@ const PR_ENRICH_CONCURRENCY: usize = 8;
 const PR_ENRICH_TIMEOUT: std::time::Duration = std::time::Duration::from_secs(5);
 
 /// Populate each record's `lifecycle` and `pr_number` by asking `gh` for the
-/// branch's PR status, with bounded concurrency and a per-record timeout.
+/// workspace's PR status, with bounded concurrency and a per-record timeout.
 /// Best-effort and degrades gracefully rather than erroring or hanging:
 /// - a branch with **no PR** resolves to `Some(BranchLifecycle::NoPr)` with
 ///   `pr_number = None` (dim, no `#<num>`);
@@ -326,7 +326,7 @@ pub async fn enrich_with_pr_status(records: &mut [SharedWorkspaceRecord]) {
 
     let fetches = records.iter().map(|rec| {
         let path = std::path::PathBuf::from(&rec.worktree_path);
-        let branch = rec.branch.clone();
+        let lookup = crate::git::forge::PrLookup::new(&rec.workspace, &rec.branch, &rec.tags);
         async move {
             // The basic fetch: only lifecycle/pr_number are consumed here,
             // and the full fetch's follow-up probes (review gate, unresolved
@@ -334,7 +334,7 @@ pub async fn enrich_with_pr_status(records: &mut [SharedWorkspaceRecord]) {
             // view` had already answered.
             match tokio::time::timeout(
                 PR_ENRICH_TIMEOUT,
-                crate::git::forge::fetch_pr_status_basic(&path, &branch),
+                crate::git::forge::fetch_workspace_pr_basic(&path, &lookup),
             )
             .await
             {

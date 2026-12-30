@@ -2,7 +2,7 @@
 
 use super::common::shared_app;
 use super::*;
-use crate::app::input::dashboard::selected_pr_workspace;
+use crate::app::input::dashboard::{pr_selector, selected_pr_workspace};
 use crate::data::store::{NewWorkspace, Store, WorkspaceId};
 use crate::ui::dashboard::sort::SortMode;
 use crate::ui::modal::Modal;
@@ -48,6 +48,15 @@ fn only_a_selected_workspace_with_a_pr_is_a_target() {
 
     app.select_index(0);
     assert_eq!(selected_pr_workspace(&app), None, "repo header");
+}
+
+#[test]
+fn a_known_pr_opens_by_number_rather_than_branch() {
+    let (mut app, ws_id) = app_with_workspace();
+    let ws = app.workspaces[0].1.clone();
+    assert_eq!(pr_selector(&app, &ws), "repo/alpha");
+    app.pr_number.insert(ws_id, 42);
+    assert_eq!(pr_selector(&app, &ws), "42");
 }
 
 #[tokio::test]

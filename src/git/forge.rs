@@ -241,13 +241,16 @@ pub(crate) fn parse_pr_is_draft(stdout: &str) -> bool {
 }
 
 /// Heuristic: `gh pr view` exits 1 with a stderr line like
-/// `no pull requests found for branch "foo"` when the branch has no PR.
+/// `no pull requests found for branch "foo"` when the branch has no PR, or
+/// `Could not resolve to a PullRequest with the number of 9` for a number
+/// that isn't one.
 /// This is distinct from auth errors, network errors, or "no remote".
 pub(crate) fn stderr_means_no_pr(stderr: &str) -> bool {
     stderr.contains("no pull requests found")
+        || stderr.contains("Could not resolve to a PullRequest with the number")
 }
 
-/// The comma-separated `--json` field list `fetch_pr_status` asks `gh` for.
+/// The comma-separated `--json` field list `fetch_pr_status_probed` asks `gh` for.
 /// Split out so a test can assert the list stays in sync with what
 /// [`parse_gh_pr_status`] reads — a field dropped here parses as absent
 /// rather than erroring, which would silently blank an indicator.
@@ -469,32 +472,207 @@ async fn fetch_requires_approval(worktree: &Path, slug: &str, base: &str) -> Opt
     Some(gated)
 }
 
-/// A branch's full PR status: the `gh pr view` payload plus the follow-up
-/// probes (review gate, unresolved-thread and comment counts) that make the
-/// chip accurate. Callers that only consume lifecycle/number — especially under
-/// a deadline — should use [`fetch_pr_status_basic`] instead.
-pub async fn fetch_pr_status(worktree: &Path, branch: &str) -> Result<Option<PrStatus>> {
-    fetch_pr_status_probed(worktree, branch, true).await
+/// How to find the pull request a workspace is about. Normally that's the
+/// one its branch opened. A workspace tagged `review` is about someone else's:
+/// its own branch is often a local name GitHub has never seen, so the PR is
+/// looked for by the number in the workspace's name, then the branch, then
+/// the commit that's checked out.
+#[derive(Debug, Clone, PartialEq, Eq)]
+pub struct PrLookup {
+    pub branch: String,
+    /// The workspace carries [`REVIEW_TAG`](crate::data::tags::REVIEW_TAG).
+    pub review: bool,
+    /// The PR number a review workspace's name spells out.
+    pub number: Option<u32>,
 }
 
-/// [`fetch_pr_status`] minus the follow-up subprocesses: one `gh pr view`,
-/// nothing else. `review` still carries whatever verdict that payload
-/// reported, but no gate probe fills in a missing one and `unresolved` and
-/// `comments` stay `None`. For callers like shared-workspace enrichment that wrap the
-/// fetch in a hard timeout and read only lifecycle/number — a slow, unused
-/// probe there would burn the deadline and discard an already-known status.
-pub async fn fetch_pr_status_basic(worktree: &Path, branch: &str) -> Result<Option<PrStatus>> {
-    fetch_pr_status_probed(worktree, branch, false).await
+impl PrLookup {
+    pub fn new(name: &str, branch: &str, tags: &[impl AsRef<str>]) -> Self {
+        let review = tags
+            .iter()
+            .any(|t| t.as_ref() == crate::data::tags::REVIEW_TAG);
+        Self {
+            branch: branch.to_string(),
+            review,
+            number: if review {
+                pr_number_in_name(name)
+            } else {
+                None
+            },
+        }
+    }
+
+    pub fn of(ws: &crate::data::store::Workspace) -> Self {
+        Self::new(&ws.name, &ws.branch, &ws.tags)
+    }
+}
+
+/// The PR number in a name like `pr-123`, `review-pr-123` or
+/// `pr-123-login-fix`. Only at the start, so a contributor's branch that
+/// mentions some other PR (`fix-pr-9-regression`) isn't taken for it.
+fn pr_number_in_name(name: &str) -> Option<u32> {
+    let rest = name.strip_prefix("review-").unwrap_or(name);
+    let digits = rest.strip_prefix("pr-")?.split('-').next()?;
+    digits.parse().ok().filter(|n| *n > 0)
+}
+
+/// A workspace's full PR status: the `gh pr view` payload plus the follow-up
+/// probes (review gate, unresolved-thread and comment counts) that make the
+/// chip accurate. Callers that only consume lifecycle/number — especially under
+/// a deadline — should use [`fetch_workspace_pr_basic`] instead.
+pub async fn fetch_workspace_pr(worktree: &Path, lookup: &PrLookup) -> Result<Option<PrStatus>> {
+    fetch_workspace_pr_probed(worktree, lookup, true).await
+}
+
+/// [`fetch_workspace_pr`] minus the follow-up probes. `review` still carries
+/// whatever verdict `gh pr view` reported, but no gate probe fills in a
+/// missing one and `unresolved` and `comments` stay `None`. For callers like
+/// shared-workspace enrichment that wrap the fetch in a hard timeout and read
+/// only lifecycle/number — a slow, unused probe there would burn the deadline
+/// and discard an already-known status.
+pub async fn fetch_workspace_pr_basic(
+    worktree: &Path,
+    lookup: &PrLookup,
+) -> Result<Option<PrStatus>> {
+    fetch_workspace_pr_probed(worktree, lookup, false).await
+}
+
+/// The status of the PR `selector` (a branch or a PR number) names, without
+/// the follow-up probes.
+pub async fn fetch_pr_status_basic(worktree: &Path, selector: &str) -> Result<Option<PrStatus>> {
+    fetch_pr_status_probed(worktree, selector, false).await
+}
+
+async fn fetch_workspace_pr_probed(
+    worktree: &Path,
+    lookup: &PrLookup,
+    probes: bool,
+) -> Result<Option<PrStatus>> {
+    resolve_pr(
+        lookup,
+        |selector| async move { fetch_pr_status_probed(worktree, &selector, probes).await },
+        || fetch_pr_for_head(worktree),
+    )
+    .await
+}
+
+/// [`fetch_workspace_pr`]'s order of lookups, with the `gh` calls injected.
+/// A lookup that fails ends the search with `Ok(None)`: falling through to
+/// the next one on a network blip could swap the PR for a different answer.
+async fn resolve_pr<V, VF, H, HF>(
+    lookup: &PrLookup,
+    view: V,
+    for_head: H,
+) -> Result<Option<PrStatus>>
+where
+    V: Fn(String) -> VF,
+    VF: std::future::Future<Output = Result<Option<PrStatus>>>,
+    H: FnOnce() -> HF,
+    HF: std::future::Future<Output = HeadPr>,
+{
+    let no_pr = |s: &Option<PrStatus>| {
+        s.as_ref()
+            .is_some_and(|s| s.lifecycle == BranchLifecycle::NoPr)
+    };
+    if let Some(n) = lookup.number {
+        let by_number = view(n.to_string()).await?;
+        if !no_pr(&by_number) {
+            return Ok(by_number);
+        }
+    }
+    let by_branch = view(lookup.branch.clone()).await?;
+    if !lookup.review || !no_pr(&by_branch) {
+        return Ok(by_branch);
+    }
+    match for_head().await {
+        HeadPr::Found(n) => view(n.to_string()).await,
+        HeadPr::NotFound => Ok(by_branch),
+        HeadPr::Unknown => Ok(None),
+    }
+}
+
+/// What GitHub says about the PR the checked-out commit belongs to.
+#[derive(Debug, Clone, Copy, PartialEq, Eq)]
+enum HeadPr {
+    Found(u32),
+    NotFound,
+    /// The question couldn't be answered: no `gh`, no auth, no network.
+    Unknown,
+}
+
+#[derive(Debug, Deserialize)]
+struct GhCommitPr {
+    number: u32,
+    state: String,
+    head: GhCommitPrHead,
+}
+#[derive(Debug, Deserialize)]
+struct GhCommitPrHead {
+    sha: String,
+}
+
+/// Pick the PR `head` is a checkout of from the PRs GitHub associates with
+/// that commit. A PR whose tip it is wins, open ones first. Otherwise the PR
+/// has moved on since the checkout, and only a sole open PR is unambiguous:
+/// every layer of a stack contains the commits below it. Any other merged PR
+/// is how the commit reached the base branch, which is what a workspace that
+/// hasn't checked anything out yet sits on.
+fn parse_head_pr(stdout: &str, head: &str) -> HeadPr {
+    let Ok(prs) = serde_json::from_str::<Vec<GhCommitPr>>(stdout.trim()) else {
+        return HeadPr::Unknown;
+    };
+    let open = |p: &&GhCommitPr| p.state == "open";
+    let tip = |p: &&GhCommitPr| p.head.sha == head;
+    if let Some(p) = prs
+        .iter()
+        .filter(tip)
+        .find(open)
+        .or_else(|| prs.iter().find(tip))
+    {
+        return HeadPr::Found(p.number);
+    }
+    let mut opened = prs.iter().filter(open);
+    match (opened.next(), opened.next()) {
+        (Some(p), None) => HeadPr::Found(p.number),
+        _ => HeadPr::NotFound,
+    }
+}
+
+async fn fetch_pr_for_head(worktree: &Path) -> HeadPr {
+    let Ok(head) = crate::git::head_commit(worktree).await else {
+        return HeadPr::Unknown;
+    };
+    let head = head.trim();
+    let Ok(out) = Command::new("gh")
+        .current_dir(worktree)
+        // `gh` fills in `{owner}/{repo}` from the worktree's remote.
+        .args([
+            "api",
+            &format!("repos/{{owner}}/{{repo}}/commits/{head}/pulls"),
+        ])
+        .output()
+        .await
+    else {
+        return HeadPr::Unknown;
+    };
+    if out.status.success() {
+        return parse_head_pr(&String::from_utf8_lossy(&out.stdout), head);
+    }
+    // 422: GitHub has never seen this commit, so no PR has it.
+    if String::from_utf8_lossy(&out.stderr).contains("HTTP 422") {
+        return HeadPr::NotFound;
+    }
+    HeadPr::Unknown
 }
 
 async fn fetch_pr_status_probed(
     worktree: &Path,
-    branch: &str,
+    selector: &str,
     probes: bool,
 ) -> Result<Option<PrStatus>> {
     let out = Command::new("gh")
         .current_dir(worktree)
-        .args(["pr", "view", branch, "--json", pr_view_json_fields()])
+        .args(["pr", "view", selector, "--json", pr_view_json_fields()])
         .output()
         .await;
 
@@ -566,31 +744,157 @@ async fn fetch_pr_status_probed(
     Ok(None)
 }
 
-/// The argv (after the `gh` program name) that opens `branch`'s PR in the
-/// browser. Split out as a pure function so it can be unit-tested. Borrows
-/// `branch` to match the `&[&str]` argv style used by `fetch_pr_status`.
-pub(crate) fn pr_web_argv(branch: &str) -> Vec<&str> {
-    vec!["pr", "view", branch, "--web"]
+/// The argv (after the `gh` program name) that opens the PR `selector` (a
+/// branch or a PR number) names in the browser. Split out as a pure function
+/// so it can be unit-tested. Borrows `selector` to match the `&[&str]` argv style used by `fetch_pr_status_probed`.
+pub(crate) fn pr_web_argv(selector: &str) -> Vec<&str> {
+    vec!["pr", "view", selector, "--web"]
 }
 
-/// Open the PR for `branch` in the default browser via `gh pr view --web`.
+/// Open the PR `selector` names in the default browser via `gh pr view --web`.
 /// Fire-and-forget: spawns detached and only logs spawn failures (gh itself
 /// handles "no PR" / auth errors and we don't surface them on a click).
-pub(crate) fn open_pr_in_browser(worktree: &Path, branch: &str) {
+pub(crate) fn open_pr_in_browser(worktree: &Path, selector: &str) {
     let mut cmd = std::process::Command::new("gh");
-    cmd.args(pr_web_argv(branch))
+    cmd.args(pr_web_argv(selector))
         .current_dir(worktree)
         .stdin(std::process::Stdio::null())
         .stdout(std::process::Stdio::null())
         .stderr(std::process::Stdio::null());
     if let Err(e) = cmd.spawn() {
-        tracing::warn!(error = %e, branch, "failed to open PR in browser");
+        tracing::warn!(error = %e, selector, "failed to open PR in browser");
     }
 }
 
 #[cfg(test)]
 mod tests {
     use super::*;
+
+    fn found(number: u32) -> PrStatus {
+        PrStatus {
+            lifecycle: BranchLifecycle::PrOpen,
+            number: Some(number),
+            url: None,
+            review: None,
+            unresolved: None,
+            comments: None,
+        }
+    }
+
+    fn no_pr() -> PrStatus {
+        PrStatus {
+            lifecycle: BranchLifecycle::NoPr,
+            number: None,
+            ..found(0)
+        }
+    }
+
+    /// Resolve `lookup` where only `known` selectors name a PR, returning
+    /// the number found (`Some(None)` for "no PR") and the selectors tried.
+    async fn resolve(
+        lookup: &PrLookup,
+        known: &[&str],
+        head: HeadPr,
+    ) -> (Option<Option<u32>>, Vec<String>) {
+        let tried = std::sync::Mutex::new(Vec::new());
+        let status = resolve_pr(
+            lookup,
+            |sel| {
+                let hit = known.contains(&sel.as_str());
+                let n = sel.parse().unwrap_or(1);
+                tried.lock().unwrap().push(sel);
+                async move { Ok(Some(if hit { found(n) } else { no_pr() })) }
+            },
+            || async move { head },
+        )
+        .await
+        .unwrap();
+        (status.map(|s| s.number), tried.into_inner().unwrap())
+    }
+
+    #[test]
+    fn only_review_workspaces_read_a_number_from_their_name() {
+        let num = |name| PrLookup::new(name, "b", &["review"]).number;
+        assert_eq!(num("pr-123"), Some(123));
+        assert_eq!(num("review-pr-123"), Some(123));
+        assert_eq!(num("pr-123-login-fix"), Some(123));
+        for name in ["fix-pr-9-regression", "review-2", "pr-12x", "pr-0", "pr-"] {
+            assert_eq!(num(name), None, "{name}");
+        }
+        let own = PrLookup::new("pr-123", "b", &["ui"]);
+        assert_eq!((own.review, own.number), (false, None));
+    }
+
+    #[tokio::test]
+    async fn a_review_lookup_tries_number_then_branch_then_head() {
+        let ws = PrLookup::new("pr-7", "x/pr-7", &["review"]);
+        assert_eq!(
+            resolve(&ws, &["7", "x/pr-7"], HeadPr::Unknown).await,
+            (Some(Some(7)), vec!["7".into()])
+        );
+        assert_eq!(
+            resolve(&ws, &["x/pr-7"], HeadPr::Unknown).await,
+            (Some(Some(1)), vec!["7".into(), "x/pr-7".into()])
+        );
+        let named = PrLookup::new("look", "x/look", &["review"]);
+        assert_eq!(
+            resolve(&named, &["9"], HeadPr::Found(9)).await,
+            (Some(Some(9)), vec!["x/look".into(), "9".into()])
+        );
+        assert_eq!(resolve(&named, &[], HeadPr::NotFound).await.0, Some(None));
+        // "Couldn't ask" must not be reported as "no PR".
+        assert_eq!(resolve(&named, &[], HeadPr::Unknown).await.0, None);
+    }
+
+    #[tokio::test]
+    async fn an_ordinary_lookup_only_uses_the_branch() {
+        let ws = PrLookup::new("pr-7", "x/pr-7", &["ui"]);
+        assert_eq!(
+            resolve(&ws, &["7"], HeadPr::Found(7)).await,
+            (Some(None), vec!["x/pr-7".into()])
+        );
+    }
+
+    #[test]
+    fn head_pr_prefers_the_tip_then_a_sole_open_pr() {
+        let pr = |n: u32, state: &str, sha: &str| {
+            format!(r#"{{"number":{n},"state":"{state}","head":{{"sha":"{sha}"}}}}"#)
+        };
+        let pick = |prs: &[String]| parse_head_pr(&format!("[{}]", prs.join(",")), "aaa");
+        assert_eq!(
+            pick(&[pr(2, "open", "bbb"), pr(1, "open", "aaa")]),
+            HeadPr::Found(1),
+            "a stack: the layer whose tip is checked out"
+        );
+        assert_eq!(
+            pick(&[pr(1, "closed", "aaa"), pr(2, "open", "aaa")]),
+            HeadPr::Found(2)
+        );
+        assert_eq!(pick(&[pr(1, "closed", "aaa")]), HeadPr::Found(1));
+        assert_eq!(pick(&[pr(1, "open", "bbb")]), HeadPr::Found(1));
+        assert_eq!(
+            pick(&[pr(1, "open", "bbb"), pr(2, "open", "ccc")]),
+            HeadPr::NotFound,
+            "ambiguous"
+        );
+        assert_eq!(
+            pick(&[pr(1, "closed", "bbb")]),
+            HeadPr::NotFound,
+            "the PR that put a base-branch commit there"
+        );
+        assert_eq!(pick(&[]), HeadPr::NotFound);
+        assert_eq!(
+            parse_head_pr(r#"{"message":"Bad credentials"}"#, "aaa"),
+            HeadPr::Unknown
+        );
+    }
+
+    #[test]
+    fn stderr_for_an_unknown_number_means_no_pr() {
+        assert!(stderr_means_no_pr(
+            "GraphQL: Could not resolve to a PullRequest with the number of 999999. (repository.pullRequest)"
+        ));
+    }
 
     #[test]
     fn pr_web_argv_builds_expected() {
@@ -831,7 +1135,7 @@ mod tests {
     #[tokio::test]
     async fn fetch_returns_none_on_non_git_path() {
         let tmp = tempfile::TempDir::new().unwrap();
-        let result = fetch_pr_status(tmp.path(), "main").await;
+        let result = fetch_pr_status_basic(tmp.path(), "main").await;
         assert!(matches!(result, Ok(None)), "got {result:?}");
     }
 

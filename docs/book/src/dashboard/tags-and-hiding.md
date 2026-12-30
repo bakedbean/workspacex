@@ -35,6 +35,18 @@ See [`wsx workspace tag`](../cli-reference/workspace.md#wsx-workspace-tag) for t
 
 Tags show dimmed after the branch name: `⎇ wsx/my-slug #parked #ui`. They use only the space left in the branch column, and tags that don't fit collapse to a count like `+2`. To make room, widen the column with the `dashboard_branch_width` [setting](../configuration/settings.md). Attached to a workspace, local or remote, its tags show after its name in the top bar; when the bar is too narrow they drop as a group rather than folding to a count.
 
+### Review workspaces
+
+Tag a workspace `review` when you're using it to review someone's pull request. wsx then treats that PR as the workspace's own: its number, state, review verdict, unresolved threads, and comment count show wherever a PR you opened would, clicking the number or pressing `o` opens it, and hide rules for PR states apply.
+
+wsx finds the PR by trying, in order:
+
+1. The number in the workspace name, when it starts with `pr-<number>` or `review-pr-<number>`.
+2. The workspace's branch, as for any workspace.
+3. The checked-out commit: the PR it's the latest commit of, or else the only open PR that contains it.
+
+If none match, for example because nothing is checked out yet, no PR shows. Adding or removing the tag looks the PR up again right away.
+
 Workspace tags are unrelated to [prompt tags](../attached-view/prompt-tags.md).
 
 ## Hiding workspaces

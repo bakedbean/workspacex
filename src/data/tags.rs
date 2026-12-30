@@ -4,6 +4,10 @@ pub const MAX_TAG_LEN: usize = 32;
 /// The tag grammar in words, for error messages.
 pub const TAG_RULE: &str = "use 1-32 of a-z 0-9 - _, starting with a letter or digit";
 
+/// Marks a workspace as reviewing someone's pull request, so its PR state is
+/// that PR's (see `crate::git::forge::PrLookup`).
+pub const REVIEW_TAG: &str = "review";
+
 /// Trimmed, lowercased `[a-z0-9][a-z0-9_-]{0,31}`, or `None`. Keeps tags safe
 /// inside the `tag:<name>` hide-rule token and unmistakable for CLI flags.
 pub fn normalize_tag(raw: &str) -> Option<String> {

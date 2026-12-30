@@ -108,8 +108,16 @@ pub(in crate::app::input) fn open_pr_for_workspace(
     ws_id: crate::data::store::WorkspaceId,
 ) {
     if let Some((_, ws)) = app.workspaces.iter().find(|(_, w)| w.id == ws_id) {
-        crate::git::forge::open_pr_in_browser(&ws.worktree_path, &ws.branch);
+        crate::git::forge::open_pr_in_browser(&ws.worktree_path, &pr_selector(app, ws));
     }
+}
+
+/// What names `ws`'s PR to `gh`. The number when it's known: a review
+/// workspace's branch may not be the PR's.
+pub(in crate::app::input) fn pr_selector(app: &App, ws: &crate::data::store::Workspace) -> String {
+    app.pr_number
+        .get(&ws.id)
+        .map_or_else(|| ws.branch.clone(), u32::to_string)
 }
 
 /// The selected workspace, if it has a PR. Unlike a click on a drawn PR

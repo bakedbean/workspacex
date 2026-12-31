@@ -9,6 +9,26 @@ use crate::app::{RemoteExpanded, RemoteItem, RemoteList, remote_items, remote_ro
 use crate::ui::dashboard::synced::SYNC_ICON;
 use crate::ui::text::{display_width, fit_tags, truncate, truncate_pad};
 
+/// Cells a group's rows step in under its header.
+const GROUP_INDENT: usize = 2;
+
+/// Branch cells to keep before the PR column gives up its state word.
+const MIN_BRANCH_BESIDE_PR_STATE: usize = 16;
+
+/// A row's PR cell, the dashboard's chip: `⏺ #42 open`, or `⏺ #42` without
+/// `with_state`. Empty when there's no PR or its state is unknown. The host
+/// doesn't send review verdicts or comment counts, so there are none to show.
+fn pr_text(row: &crate::app::remote::RemoteRow<'_>, with_state: bool) -> String {
+    let chip = row.lifecycle.and_then(|lc| {
+        crate::ui::theme::pr_chip(lc, row.pr_number, None, Default::default(), usize::MAX)
+    });
+    let text = chip.map(|c| c.lifecycle_text).unwrap_or_default();
+    match text.rsplit_once(' ') {
+        Some((number, _state)) if !with_state => number.to_string(),
+        _ => text,
+    }
+}
+
 /// Render the floating remote-workspace-list modal, laid out like the host's
 /// dashboard: a header per repo, its rows, then its hidden groups. Items come
 /// from `crate::app::remote_items` — the helper behind the `remote_entries`
@@ -84,24 +104,25 @@ pub fn render_remote_workspace_list(
         // Columns are sized on every row, folded groups' included, so they
         // don't jump when a group opens.
         let rows = remote_rows(list);
-        // Four aligned columns: agent | <glyph> #<num> branch | workspace | #tags,
-        // under a header per repo. The branch cell keeps the dashboard's
-        // lifecycle glyph + color (dim when status is unknown / no PR) and gains
-        // the PR number when known. A dormant row (no live session; Enter shares
-        // it) names its state in the agent column instead and is drawn dim, all
-        // but its status prefix.
+        // Five aligned columns: agent | <glyph> branch | PR | workspace | #tags,
+        // under a header per repo. Each column has its own color, so the eye can
+        // follow one down the list: the agent's identity color, the branch name
+        // in `path`, the PR and the branch glyph in the PR's lifecycle color (as
+        // on the dashboard), the workspace in the
+        // terminal's foreground, tags in `code`. A dormant row (no live session;
+        // Enter shares it) names its state in the agent column instead, and its
+        // workspace name isn't bold; its other cells keep their colors, since a
+        // host's list can be mostly dormant rows.
         //
-        // The branch prefix (glyph + `#<num>`) is kept separate from the branch
-        // name so truncation trims the *name* first; the prefix is cut only
-        // when the column is narrower than the prefix itself. Tags are dim, as on
-        // the dashboard row, and rightmost so dropping them on a narrow panel never
-        // shifts another column; with no tags on any row the column is omitted.
+        // The branch glyph is kept separate from the branch name so truncation
+        // trims the *name* first. Tags are rightmost so dropping them on a
+        // narrow panel never shifts another column; with no tags, or no PR, on
+        // any row, that column is omitted.
         let prefix = |r: &crate::app::remote::RemoteRow| {
-            let glyph = crate::ui::theme::branch_glyph(r.lifecycle, nerd_fonts);
-            match r.pr_number {
-                Some(n) => format!("{glyph} #{n} "),
-                None => format!("{glyph} "),
-            }
+            format!(
+                "{} ",
+                crate::ui::theme::branch_glyph(r.lifecycle, nerd_fonts)
+            )
         };
         let agent_cell = |r: &crate::app::remote::RemoteRow<'_>| -> String {
             match (r.attach_session(), r.shared) {
@@ -113,7 +134,8 @@ pub fn render_remote_workspace_list(
 
         // Desired column widths derive from content (capped) so rows line up,
         // then shrink to fit the panel. Layout per row:
-        // indent(1) + agent + gap(2) [+ sync(2)] + branch + gap(2) + ws [+ gap(2) + tags].
+        // indent(1) [+ group indent(2)] + agent + gap(2) [+ sync(2)] + branch
+        // [+ gap(2) + PR] + gap(2) + ws [+ gap(2) + tags].
         let agent_desired = rows
             .iter()
             .map(|r| display_width(&agent_cell(r)))
@@ -144,8 +166,29 @@ pub fn render_remote_workspace_list(
         // `⇄` left of the branch, as on the dashboard; no room is kept for it
         // when nothing is synced.
         let sync_w = if rows.iter().any(|r| r.synced) { 2 } else { 0 };
-        let budget = (body_area.width as usize).saturating_sub(1 + 2 + 2 + sync_w);
+        // Rows in a group step in under its header. The step is taken from the
+        // agent column, widened on every row, so the later columns stay aligned
+        // in and out of groups.
+        let group_w = if rows.iter().any(|r| r.group.is_some()) {
+            GROUP_INDENT
+        } else {
+            0
+        };
+        let room = (body_area.width as usize).saturating_sub(1 + 2 + 2 + sync_w + group_w);
         let desired = [agent_desired, branch_desired, ws_desired, tags_desired];
+        // The PR column is as wide as its widest cell. It drops the state word
+        // (its color still tells) rather than squeeze branch names past reading.
+        let pr_width = |with_state| {
+            rows.iter()
+                .map(|r| display_width(&pr_text(r, with_state)))
+                .max()
+                .unwrap_or(0)
+        };
+        let after_pr = |pr_w: usize| room.saturating_sub(if pr_w > 0 { pr_w + 2 } else { 0 });
+        let pr_state = fit_columns(after_pr(pr_width(true)), desired)[1]
+            >= branch_desired.min(MIN_BRANCH_BESIDE_PR_STATE);
+        let pr_w = pr_width(pr_state).min(room.saturating_sub(2));
+        let budget = after_pr(pr_w);
         // The tags column brings its own gap; once squeezed too narrow to show
         // any row's tags it gives that room back, so the other columns lay out
         // as on an untagged host.
@@ -182,58 +225,82 @@ pub fn render_remote_workspace_list(
                     continue;
                 }
                 RemoteItem::Group(g) => {
-                    crate::ui::dashboard::hidden::group_line(
+                    let mut spans = crate::ui::dashboard::hidden::group_line(
                         &g.rule, g.expanded, g.count, None, nerd_fonts, theme,
                     )
-                    .spans
+                    .spans;
+                    // The dashboard's line leads with two cells; rows here
+                    // lead with one, and the header lines up with them.
+                    if let Some(fold) = spans.first_mut()
+                        && let Some(rest) = fold.content.strip_prefix(' ')
+                    {
+                        fold.content = rest.to_string().into();
+                    }
+                    if g.expanded {
+                        for s in &mut spans {
+                            s.style = s.style.add_modifier(Modifier::BOLD);
+                        }
+                    }
+                    spans
                 }
                 RemoteItem::Row(row) => {
-                    let dormant = row.attach_session().is_none();
-                    // The glyph + `#<num>` prefix keeps its PR-status color even
-                    // on a dormant row, so a stopped workspace's PR still reads at
-                    // a glance; only the branch name dims with the rest of the row.
-                    let prefix_style = theme
+                    let live = row.attach_session().is_some();
+                    let agent_style = match (live, row.agent, row.shared) {
+                        (true, Some(kind), _) => theme.agent_style(kind),
+                        (true, None, _) => Style::default(),
+                        // Shared, but its agents died: worth noticing.
+                        (false, _, true) => theme.warn_style(),
+                        (false, _, false) => theme.dim_style(),
+                    };
+                    let pr_style = theme
                         .lifecycle_style(row.lifecycle)
                         .unwrap_or_else(|| theme.dim_style());
-                    let name_style = if dormant {
-                        theme.dim_style()
-                    } else {
-                        prefix_style
-                    };
-                    let rest_style = if dormant {
-                        theme.dim_style()
+                    let workspace_style = if live {
+                        Style::default().add_modifier(Modifier::BOLD)
                     } else {
                         Style::default()
                     };
-                    // Truncate the branch *name* to the room left after the
-                    // prefix, so the glyph and `#<num>` survive unless the column
-                    // can't fit even them.
+                    let indent = if row.group.is_some() { group_w } else { 0 };
                     let prefix = truncate(&prefix(row), branch_w);
                     let name_room = branch_w.saturating_sub(display_width(&prefix));
                     let name = truncate_pad(row.branch, name_room);
                     let mut spans = vec![
                         Span::styled(
-                            format!(" {}  ", truncate_pad(&agent_cell(row), agent_w)),
-                            rest_style,
+                            format!(
+                                " {}{}  ",
+                                " ".repeat(indent),
+                                // The cut is at `agent_w` in or out of a group.
+                                truncate_pad(
+                                    &truncate(&agent_cell(row), agent_w),
+                                    agent_w + group_w - indent,
+                                ),
+                            ),
+                            agent_style,
                         ),
                         Span::styled(
                             truncate_pad(if row.synced { SYNC_ICON } else { "" }, sync_w),
                             theme.header_style(),
                         ),
-                        Span::styled(prefix, prefix_style),
-                        Span::styled(name, name_style),
-                        Span::styled(
-                            format!("  {}", truncate_pad(row.workspace, ws_w)),
-                            rest_style,
-                        ),
+                        Span::styled(prefix, pr_style),
+                        Span::styled(name, theme.path_style()),
                     ];
+                    if pr_w > 0 {
+                        spans.push(Span::styled(
+                            format!("  {}", truncate_pad(&pr_text(row, pr_state), pr_w)),
+                            pr_style,
+                        ));
+                    }
+                    spans.push(Span::styled(
+                        format!("  {}", truncate_pad(row.workspace, ws_w)),
+                        workspace_style,
+                    ));
                     if tags_w > 0 {
                         // `fit_tags` leads with a space; the gap already separates.
                         let tags = fit_tags(row.tags, tags_w + 1);
                         let tags = tags.strip_prefix(' ').unwrap_or(&tags);
                         spans.push(Span::styled(
                             format!("  {}", truncate_pad(tags, tags_w)),
-                            theme.row_dim_style(),
+                            theme.md_code_style(),
                         ));
                     }
                     spans
@@ -299,7 +366,8 @@ pub fn render_remote_workspace_list(
 /// fits `budget` (the panel's inner width minus the fixed indent + gaps).
 /// Sacrifices tags first — down to nothing, as the least important cell — then
 /// workspace, then the branch, then the agent, keeping the agent (row
-/// identifier) and branch (primary data, carrying the PR #) legible longest.
+/// identifier) and branch legible longest. The PR column is taken out of `budget`
+/// beforehand.
 /// Guarantees the returned widths sum to at most `budget`, so the row never
 /// overflows and gets clipped by Ratatui. In the common wide-panel case
 /// everything fits and the desired widths pass through unchanged.
@@ -616,7 +684,7 @@ mod tests {
     }
 
     #[test]
-    fn unknown_and_no_pr_branches_render_dim() {
+    fn unknown_and_no_pr_branch_glyphs_render_dim() {
         use crate::git::forge::BranchLifecycle::*;
         let theme = Theme::wsx();
         let dim = theme.dim_style().fg.unwrap();
@@ -629,7 +697,7 @@ mod tests {
     }
 
     #[test]
-    fn dormant_rows_keep_the_pr_status_color_on_the_number() {
+    fn dormant_rows_keep_the_pr_status_color() {
         use crate::commands::shared::{SharedAgentRecord, SharedWorkspaceRecord};
         use crate::git::forge::BranchLifecycle::PrOpen;
         let theme = Theme::wsx();
@@ -692,7 +760,9 @@ mod tests {
             panic!("{needle:?} not found in render");
         };
         assert_eq!(fg_of("#42"), theme.ok_style().fg.unwrap());
-        assert_eq!(fg_of("feature"), theme.dim_style().fg.unwrap());
+        assert_eq!(fg_of("open"), theme.ok_style().fg.unwrap());
+        assert_eq!(fg_of("feature"), theme.path_style().fg.unwrap());
+        assert_eq!(fg_of("not shared"), theme.dim_style().fg.unwrap());
     }
 
     /// Build a list of shared workspaces with varying branch lengths / PR
@@ -729,17 +799,47 @@ mod tests {
     }
 
     #[test]
-    fn pr_number_renders_next_to_branch() {
-        let text = render_to_string(&layout_list(), usize::MAX, None);
-        assert!(text.contains("#42 short"), "pr #42 next to branch:\n{text}");
-        assert!(
-            text.contains("#2087 a-much-longer-branch-name"),
-            "pr #2087 next to branch:\n{text}"
-        );
+    fn prs_get_their_own_aligned_column_with_number_and_state() {
+        use crate::git::forge::BranchLifecycle::{NoPr, PrMerged};
+        let mut list = layout_list();
+        list.records[1].lifecycle = Some(PrMerged);
+        let mut none = list.records[0].clone();
+        none.workspace = "gamma".into();
+        none.lifecycle = Some(NoPr);
+        none.pr_number = None;
+        list.records.push(none);
+        let lines = render_lines(&list, 90);
+        let joined = lines.join("\n");
+        let line = |ws: &str| lines.iter().find(|l| l.contains(ws)).unwrap();
+        let col = |l: &str, needle: &str| l[..l.find(needle).unwrap()].chars().count();
+        assert!(line("alpha").contains("#42 open"), "{joined}");
+        assert!(line("beta").contains("#2087 merged"), "{joined}");
+        assert_eq!(col(line("alpha"), "#42"), col(line("beta"), "#2087"));
+        assert!(col(line("beta"), "#2087") > col(line("beta"), "a-much-longer-branch-name"));
+        // A row with no PR leaves the cell blank and stays aligned.
+        assert!(!line("gamma").contains('#'), "{joined}");
+        assert_eq!(col(line("gamma"), "gamma"), col(line("alpha"), "alpha"));
     }
 
     #[test]
-    fn no_pr_number_omits_the_hash_prefix() {
+    fn a_narrow_panel_drops_the_pr_state_before_the_number() {
+        let wide = render_lines(&layout_list(), 90).join("\n");
+        assert!(wide.contains("#2087 open"), "{wide}");
+        for width in 36..=90 {
+            let text = render_lines(&layout_list(), width).join("\n");
+            assert!(text.contains("#2087"), "width {width}:\n{text}");
+            // The word goes whole, on every row, or not at all.
+            assert_eq!(
+                text.contains("#42 open"),
+                text.contains("#2087 open"),
+                "width {width}:\n{text}"
+            );
+            assert!(!text.contains("#42 o…"), "width {width}:\n{text}");
+        }
+    }
+
+    #[test]
+    fn no_pr_on_any_row_means_no_pr_column() {
         use crate::commands::shared::{SharedAgentRecord, SharedWorkspaceRecord};
         let list = RemoteList {
             host_name: "mini".into(),
@@ -877,6 +977,74 @@ mod tests {
         let col = |l: &str, needle: &str| l[..l.find(needle).unwrap()].chars().count();
         assert_eq!(col(&line(&folded, "alpha"), "alpha"), col(&beta, "beta"));
         assert_eq!(line(&folded, "alpha"), line(&opened, "alpha"));
+
+        // The group's header lines up with the ungrouped rows, and its own
+        // rows step in from both.
+        let alpha = line(&opened, "alpha");
+        assert_eq!(
+            col(&line(&opened, "merged"), "▾"),
+            col(&alpha, "claude"),
+            "{joined}"
+        );
+        assert_eq!(
+            col(&beta, "claude"),
+            col(&alpha, "claude") + GROUP_INDENT,
+            "{joined}"
+        );
+        // The branch column doesn't step in with them.
+        assert_eq!(col(&beta, "⎇"), col(&alpha, "⎇"), "{joined}");
+    }
+
+    #[test]
+    fn each_column_has_its_own_color() {
+        let mut list = tagged_layout_list();
+        for r in &mut list.records {
+            r.lifecycle = None;
+        }
+        list.can_share = true;
+        list.records[1].agents[0].alive = false;
+        for theme in [Theme::wsx(), Theme::ansi(), Theme::jellybeans()] {
+            let mut term = Terminal::new(TestBackend::new(90, 14)).unwrap();
+            term.draw(|f| {
+                render_remote_workspace_list(
+                    f,
+                    f.area(),
+                    &list,
+                    &Default::default(),
+                    usize::MAX,
+                    None,
+                    &theme,
+                    false,
+                );
+            })
+            .unwrap();
+            let buf = term.backend().buffer();
+            let style_of = |needle: &str| {
+                (0..buf.area.height)
+                    .find_map(|y| {
+                        let line: String =
+                            (0..buf.area.width).map(|x| buf[(x, y)].symbol()).collect();
+                        line.find(needle)
+                            .map(|b| buf[(line[..b].chars().count() as u16, y)].style())
+                    })
+                    .unwrap_or_else(|| panic!("{needle:?} not drawn"))
+            };
+            let live = [
+                style_of("claude").fg,
+                style_of("short").fg,
+                style_of("alpha").fg,
+                style_of("#infra").fg,
+            ];
+            for (i, a) in live.iter().enumerate() {
+                assert!(!live[i + 1..].contains(a), "{live:?}");
+            }
+            // A stopped row stands out by its state, and keeps the rest.
+            assert_eq!(style_of("stopped").fg, theme.warn_style().fg);
+            assert_eq!(style_of("a-much-longer").fg, style_of("short").fg);
+            assert_eq!(style_of("beta").fg, style_of("alpha").fg);
+            assert!(style_of("alpha").add_modifier.contains(Modifier::BOLD));
+            assert!(!style_of("beta").add_modifier.contains(Modifier::BOLD));
+        }
     }
 
     #[test]
@@ -989,7 +1157,7 @@ mod tests {
         // The column sits past the workspace one, not inside the branch cell.
         assert!(infra_x > find("alpha").0);
         let cell = &buf[(infra_x, y)];
-        assert_eq!(cell.style().fg, theme.row_dim_style().fg);
+        assert_eq!(cell.style().fg, theme.md_code_style().fg);
         // Selected row: the tags take the selection bg like every other span.
         assert_eq!(cell.style().bg, theme.selected_bg_style().bg);
     }
@@ -1180,9 +1348,9 @@ mod tests {
     }
 
     #[test]
-    fn narrow_panel_keeps_pr_prefix_and_does_not_overflow() {
-        // At a tight width the branch name truncates but the glyph + `#<num>`
-        // prefix survive, and no row overflows the panel (which would clip).
+    fn narrow_panel_keeps_pr_number_and_does_not_overflow() {
+        // At a tight width the branch name truncates but the PR
+        // number survives, and no row overflows the panel (which would clip).
         let list = layout_list();
         let theme = Theme::wsx();
         let width: u16 = 44;
@@ -1209,13 +1377,10 @@ mod tests {
             })
             .collect();
         let joined = lines.join("\n");
-        // The PR-number prefix is preserved despite the tight width (the branch
-        // *name* truncates instead of the glyph/#num).
-        assert!(joined.contains("#42"), "pr #42 prefix dropped:\n{joined}");
-        assert!(
-            joined.contains("#2087"),
-            "pr #2087 prefix dropped:\n{joined}"
-        );
+        // The PR number is preserved despite the tight width (the branch
+        // *name* truncates instead).
+        assert!(joined.contains("#42"), "pr #42 dropped:\n{joined}");
+        assert!(joined.contains("#2087"), "pr #2087 dropped:\n{joined}");
         // The workspace column is the rightmost and the first thing an
         // overflowing row would clip; its (truncated) presence proves the row
         // fits and `fit_columns` shrank rather than letting Ratatui clip.

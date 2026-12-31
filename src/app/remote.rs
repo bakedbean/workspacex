@@ -215,6 +215,9 @@ pub(crate) struct RemoteRow<'a> {
     pub repo: &'a str,
     pub branch: &'a str,
     pub label: &'a str,
+    /// The labelled agent's kind; `None` when the host names one this wsx
+    /// doesn't know.
+    pub agent: Option<crate::pty::session::AgentKind>,
     pub tmux_session: Option<&'a str>,
     pub alive: bool,
     /// Whether the workspace is tmux-shared on the host. Tells a dormant row's
@@ -222,15 +225,15 @@ pub(crate) struct RemoteRow<'a> {
     pub shared: bool,
     /// The workspace's PR lifecycle as computed on the remote host (see
     /// `SharedWorkspaceRecord::lifecycle`). `None` = unknown
-    /// (older host, or `gh` unavailable) → the renderer draws the branch dim,
+    /// (older host, or `gh` unavailable) → the renderer draws the branch
     /// with no lifecycle color.
     pub lifecycle: Option<crate::git::forge::BranchLifecycle>,
     /// The workspace branch's PR number (see `SharedWorkspaceRecord::pr_number`),
     /// per-workspace like `lifecycle`. `None` when there is no PR or `gh`
-    /// couldn't answer → the renderer omits the `#<num>` prefix.
+    /// couldn't answer → the renderer leaves the PR cell blank.
     pub pr_number: Option<u32>,
-    /// The workspace's tags (see `SharedWorkspaceRecord::tags`), drawn dim
-    /// after the branch name when there's room.
+    /// The workspace's tags (see `SharedWorkspaceRecord::tags`), drawn
+    /// in the last column when there's room.
     pub tags: &'a [String],
     /// Whether it is synced (see `SharedWorkspaceRecord::synced`).
     pub synced: bool,
@@ -395,6 +398,13 @@ pub(crate) fn remote_rows(list: &RemoteList) -> Vec<RemoteRow<'_>> {
         .collect()
 }
 
+/// The agent kind a host calls `name`, if this wsx has it.
+fn known_agent(name: &str) -> Option<crate::pty::session::AgentKind> {
+    let kind = crate::pty::session::AgentKind::from_str_or_default(Some(name));
+    // An unknown name parses as the default kind.
+    (kind.store_value() == name).then_some(kind)
+}
+
 /// The rows of `recs`: live workspaces first, then (when the host can share)
 /// one dormant row per workspace without one. See `remote_items`.
 fn record_rows<'a>(
@@ -405,11 +415,12 @@ fn record_rows<'a>(
     let mut live = Vec::new();
     let mut dormant = Vec::new();
     for &rec in recs {
-        let row = |label, tmux_session, alive| RemoteRow {
+        let row = |label, agent: Option<&str>, tmux_session, alive| RemoteRow {
             workspace: &rec.workspace,
             repo: &rec.repo,
             branch: &rec.branch,
             label,
+            agent: agent.and_then(known_agent),
             tmux_session,
             alive,
             shared: rec.shared,
@@ -429,10 +440,16 @@ fn record_rows<'a>(
                 .map(|t| (a, t))
         });
         if let Some((agent, tmux_session)) = attachable {
-            live.push(row(&agent.label, Some(tmux_session), true));
+            live.push(row(
+                &agent.label,
+                Some(&agent.agent),
+                Some(tmux_session),
+                true,
+            ));
         } else if list.can_share {
-            let label = rec.agents.first().map_or("-", |a| a.label.as_str());
-            dormant.push(row(label, None, false));
+            let agent = rec.agents.first();
+            let label = agent.map_or("-", |a| a.label.as_str());
+            dormant.push(row(label, agent.map(|a| a.agent.as_str()), None, false));
         }
     }
     live.extend(dormant);

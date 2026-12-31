@@ -607,12 +607,18 @@ async fn updates_panel_shift_o_cycles_the_dashboard_sort_mode_and_follows_select
     use crate::ui::dashboard::SORT_MODE_SETTING;
     use crate::ui::dashboard::sort::SortMode;
     let store = Store::open_in_memory().unwrap();
-    // Inserted zeta-first on purpose. Under the default recency sort both
-    // rows are never-active and tie, so the name tiebreak puts alpha first;
-    // the status sort is a stable sort on equal (idle) priority, so it
-    // keeps insertion order — zeta first. Cycling therefore flips the rows.
+    // Neither row was ever active, so recency falls to the name tiebreak and
+    // lists alpha first; zeta is blocked, so the status sort lists it first.
     let ids = seed_workspaces(&store, &["zeta", "alpha"]);
     let (zeta, alpha) = (ids[0], ids[1]);
+    store
+        .set_workspace_status(
+            zeta,
+            crate::data::store::ReportedState::Blocked,
+            None,
+            "test",
+        )
+        .unwrap();
     let mut app = App::new(store, PathBuf::from("/tmp/wsx-test")).unwrap();
     assert_eq!(app.dashboard.sort_mode, SortMode::Recency);
     assert_eq!(panel_ids(&app, None), vec![alpha, zeta]);

@@ -230,7 +230,7 @@ pub(crate) struct RemoteRow<'a> {
     pub lifecycle: Option<crate::git::forge::BranchLifecycle>,
     /// The workspace branch's PR number (see `SharedWorkspaceRecord::pr_number`),
     /// per-workspace like `lifecycle`. `None` when there is no PR or `gh`
-    /// couldn't answer → the renderer omits the `#<num>` prefix.
+    /// couldn't answer → the renderer leaves the PR cell blank.
     pub pr_number: Option<u32>,
     /// The workspace's tags (see `SharedWorkspaceRecord::tags`), drawn
     /// in the last column when there's room.

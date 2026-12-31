@@ -39,8 +39,8 @@ pub struct SharedWorkspaceRecord {
     /// The workspace branch's PR number, populated alongside `lifecycle` by
     /// `enrich_with_pr_status`. `#[serde(default)]` keeps the wire contract
     /// additive (older hosts decode it as `None`). `None` when there is no PR,
-    /// when `gh` couldn't answer, or on a legacy host — the picker just omits
-    /// the `#<num>` prefix in those cases.
+    /// when `gh` couldn't answer, or on a legacy host — the picker leaves
+    /// its PR cell blank in those cases.
     #[serde(default)]
     pub pr_number: Option<u32>,
     /// The workspace's tags, sorted. `#[serde(default)]` keeps the wire

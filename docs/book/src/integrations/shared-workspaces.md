@@ -76,7 +76,7 @@ lab=user@lab.example.com
 
 Press `H` on the dashboard to pick a host. For one-click access, add the `$hosts` segment to your dashboard footer (see [Themes](../configuration/themes.md)).
 
-wsx lists the host's workspaces grouped by repo, in the host dashboard's repo order. Under each repo come its live agents (agent, branch with PR number, workspace, tags), then rows marked `not shared` or `stopped`. Agents have their own colors, a branch takes its PR status color, and a workspace with a live agent is bold.
+wsx lists the host's workspaces grouped by repo, in the host dashboard's repo order. Under each repo come its live agents (agent, branch, PR number and state, workspace, tags), then rows marked `not shared` or `stopped`. Agents have their own colors, a PR takes its [state's color](../dashboard/status-indicators.md#pr-chip), and a workspace with a live agent is bold. On a narrow terminal the PR's state word is dropped, leaving the number in the state's color.
 
 Workspaces that the host's [hide rules](../dashboard/tags-and-hiding.md#hiding-workspaces) keep off its dashboard collapse into the same group rows here, such as `▸ ⏺ merged  ·  4 hidden` or `▸ #parked  ·  2 hidden`. An open group's workspaces are indented under it.
 
